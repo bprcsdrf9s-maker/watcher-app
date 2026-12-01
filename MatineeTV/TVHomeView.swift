@@ -79,7 +79,7 @@ struct TVHomeView: View {
 
     private var heroInfo: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if let hero {
+            if let hero = hero.map({ TitleDetails.shared.enriched($0) }) {
                 if let logo = hero.logo {
                     RemoteImage(url: logo, contentMode: .fit)
                         .frame(maxWidth: 560, maxHeight: 160, alignment: .leading)
@@ -92,7 +92,7 @@ struct TVHomeView: View {
                 if !line.isEmpty {
                     Text(line).font(.callout.weight(.medium)).foregroundStyle(.secondary)
                 }
-                if let d = hero.description, !d.isEmpty {
+                if let d = TitleDetails.shared.summary(for: hero) {
                     Text(d)
                         .font(.callout)
                         .foregroundStyle(.secondary)
@@ -103,6 +103,9 @@ struct TVHomeView: View {
         }
         .frame(maxWidth: .infinity, minHeight: 330, alignment: .bottomLeading)
         .animation(.easeInOut(duration: 0.3), value: hero?.id)
+        .task(id: hero?.id) {
+            if let hero { await TitleDetails.shared.ensure(hero, addons: model.addons) }
+        }
     }
 
     // MARK: Continue Watching

@@ -39,7 +39,10 @@ struct TVPosterArt: View {
                 }
             }
             .onChange(of: focused) { _, isFocused in
-                if isFocused { onFocus?(meta) }
+                if isFocused {
+                    TVFocus.shared.meta = meta
+                    onFocus?(meta)
+                }
             }
             .accessibilityLabel(meta.name)
     }

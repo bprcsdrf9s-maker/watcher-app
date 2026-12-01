@@ -15,7 +15,7 @@ struct DetailView: View {
     @State private var showFullDescription = false
     @State private var similar: [MetaItem] = []
 
-    private var current: MetaItem { meta ?? preview }
+    private var current: MetaItem { meta ?? TitleDetails.shared.enriched(preview) }
     private var entry: LibraryEntry? { model.entry(for: preview.id) }
 
     var body: some View {
@@ -158,12 +158,25 @@ struct DetailView: View {
                     }
                 }
             }
-            if let d = current.description, !d.isEmpty {
-                Text(d)
+            if let d = current.summary {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(d)
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(showFullDescription ? nil : 4)
+                        .onTapGesture { withAnimation { showFullDescription.toggle() } }
+                    if d.count > 180 {
+                        Button(showFullDescription ? "Less" : "More") {
+                            withAnimation { showFullDescription.toggle() }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    }
+                }
+            } else if loaded {
+                Text("No summary available.")
                     .font(.body)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(showFullDescription ? nil : 4)
-                    .onTapGesture { withAnimation { showFullDescription.toggle() } }
+                    .foregroundStyle(.tertiary)
             }
             if let entry, entry.progress > 0, !current.hasEpisodes {
                 VStack(alignment: .leading, spacing: 6) {
@@ -217,6 +230,15 @@ struct DetailView: View {
                                    regular: sizing.regular)
                     }
                     .buttonStyle(.plain)
+                    .contextMenu {
+                        Button {
+                            target = StreamTarget(meta: current, video: video)
+                        } label: {
+                            Label(video.isUpcoming ? "Find Streams" : "Play", systemImage: "play.fill")
+                        }
+                    } preview: {
+                        EpisodePreview(video: video)
+                    }
                 }
             }
         }
@@ -250,6 +272,7 @@ struct DetailView: View {
         if meta == nil {
             let base = preview.id
             meta = await AddonClient.meta(addons: model.addons, type: preview.type, id: base)
+            if let meta { TitleDetails.shared.remember(meta) }
             loaded = true
             if let v = resumeVideo { season = v.season ?? 1 }
             else if let first = current.seasons.first { season = first }
@@ -308,7 +331,7 @@ struct EpisodeRow: View {
                     Text(overview)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(regular ? 3 : 2)
+                        .lineLimit(regular ? 4 : 3)
                 }
             }
             Spacer(minLength: 0)
@@ -320,5 +343,41 @@ struct EpisodeRow: View {
     private var titleLine: String {
         if let e = video.episode { return video.title.isEmpty ? "Episode \(e)" : "\(e). \(video.title)" }
         return video.title
+    }
+}
+
+/// Press and hold an episode for its full summary.
+struct EpisodePreview: View {
+    let video: Video
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if video.thumbnail != nil {
+                RemoteImage(url: video.thumbnail)
+                    .frame(width: 320, height: 180)
+                    .clipped()
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text(video.episodeLabel)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(video.title.isEmpty ? video.episodeLabel : video.title)
+                    .font(.headline)
+                    .lineLimit(2)
+                if let overview = video.overview?.trimmingCharacters(in: .whitespacesAndNewlines), !overview.isEmpty {
+                    Text(overview)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("No summary available.")
+                        .font(.subheadline)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(14)
+        }
+        .frame(width: 320, alignment: .leading)
+        .background(Theme.background)
     }
 }

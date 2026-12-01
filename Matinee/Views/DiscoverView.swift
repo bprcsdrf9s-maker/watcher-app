@@ -97,6 +97,7 @@ struct DiscoverView: View {
                                 PosterCard(meta: meta)
                             }
                             .buttonStyle(.plain)
+                            .titlePreviewMenu(meta, model: model)
                             .onAppear {
                                 if meta == items.last { Task { await loadMore() } }
                             }

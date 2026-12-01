@@ -167,23 +167,23 @@ struct ManifestCatalog: Decodable, Hashable {
 struct MetaItem: Decodable, Identifiable, Hashable {
     let id: String
     let type: String
-    let name: String
-    let poster: URL?
-    let background: URL?
-    let logo: URL?
-    let posterShape: String?
-    let description: String?
-    let releaseInfo: String?
-    let runtime: String?
-    let imdbRating: String?
-    let genres: [String]
-    let videos: [Video]
-    let defaultVideoId: String?
+    var name: String
+    var poster: URL?
+    var background: URL?
+    var logo: URL?
+    var posterShape: String?
+    var description: String?
+    var releaseInfo: String?
+    var runtime: String?
+    var imdbRating: String?
+    var genres: [String]
+    var videos: [Video]
+    var defaultVideoId: String?
     /// People and popularity, used to recommend similar titles (Cinemeta sends these).
-    let directors: [String]
-    let writers: [String]
-    let cast: [String]
-    let popularity: Double?
+    var directors: [String]
+    var writers: [String]
+    var cast: [String]
+    var popularity: Double?
 
     struct BehaviorHints: Decodable { let defaultVideoId: String? }
     struct Link: Decodable { let name: String?; let category: String? }
@@ -302,12 +302,12 @@ struct MetaItem: Decodable, Identifiable, Hashable {
 
 struct Video: Decodable, Identifiable, Hashable {
     let id: String
-    let title: String
+    var title: String
     let season: Int?
     let episode: Int?
     let released: String?
-    let thumbnail: URL?
-    let overview: String?
+    var thumbnail: URL?
+    var overview: String?
 
     enum CodingKeys: String, CodingKey { case id, title, name, season, episode, number, released, thumbnail, overview, description }
 

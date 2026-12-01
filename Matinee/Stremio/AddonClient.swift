@@ -53,13 +53,31 @@ enum AddonClient {
 
     // MARK: Meta
 
-    /// Asks each addon that serves meta for this id, in addon order, and returns the first answer.
+    static let cinemetaBase = "https://v3-cinemeta.strem.io"
+
+    /// Asks each addon that serves meta for this id, in addon order. The first answer wins, and later
+    /// addons (then Cinemeta, for IMDb ids) only fill in what it left out: the summary, episode
+    /// summaries, artwork, rating and cast.
     static func meta(addons: [AddonDescriptor], type: String, id: String) async -> MetaItem? {
+        var result: MetaItem?
+        var askedCinemeta = false
+        var extraLookups = 0
         for addon in addons where addon.supports(resource: "meta", type: type, id: id) {
+            // Don't hold the page up asking every addon for one missing episode summary.
+            if result != nil { extraLookups += 1; if extraLookups > 2 { break } }
             guard let url = resourceURL(addon, resource: "meta", type: type, id: id) else { continue }
-            if let meta = try? await fetch(MetaResponse.self, from: url).meta { return meta }
+            guard let meta = try? await fetch(MetaResponse.self, from: url).meta else { continue }
+            if addon.transportUrl.hasPrefix(cinemetaBase) { askedCinemeta = true }
+            result = result.map { $0.filling(from: meta) } ?? meta
+            if result?.needsDetails == false { return result }
         }
-        return nil
+        // Cinemeta has a summary for nearly every IMDb title, even if it isn't installed.
+        if !askedCinemeta, result?.needsDetails ?? true, id.hasPrefix("tt"), type == "movie" || type == "series",
+           let url = URL(string: "\(cinemetaBase)/meta/\(encode(type))/\(encode(id)).json"),
+           let meta = try? await fetch(MetaResponse.self, from: url).meta {
+            result = result.map { $0.filling(from: meta) } ?? meta
+        }
+        return result
     }
 
     // MARK: Streams

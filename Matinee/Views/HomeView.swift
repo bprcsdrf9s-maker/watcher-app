@@ -114,10 +114,7 @@ struct HomeView: View {
                                    progress: entry.progress > 0 ? entry.progress : nil)
                     }
                     .buttonStyle(.plain)
-                    .contextMenu {
-                        NavigationLink(value: Route.meta(entry.asMeta)) {
-                            Label("Details", systemImage: "info.circle")
-                        }
+                    .titlePreviewMenu(entry.asMeta, model: model) {
                         Button(role: .destructive) {
                             model.dismissFromContinueWatching(entry)
                         } label: {
@@ -143,7 +140,10 @@ struct HeroBanner: View {
             if sizing.regular { wide } else { card }
         }
         .animation(.easeInOut(duration: 0.3), value: meta.id)
+        .task(id: meta.id) { await TitleDetails.shared.ensure(meta, addons: model.addons) }
     }
+
+    private var summary: String? { TitleDetails.shared.summary(for: meta) }
 
     // MARK: iPhone: poster card
 
@@ -160,6 +160,13 @@ struct HeroBanner: View {
                     let line = HeroArt.metaLine(meta)
                     if !line.isEmpty {
                         Text(line).font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
+                    }
+                    if let summary {
+                        Text(summary)
+                            .font(.footnote)
+                            .foregroundStyle(.white.opacity(0.8))
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
                     }
                     buttons
                 }
@@ -202,7 +209,7 @@ struct HeroBanner: View {
                     if !line.isEmpty {
                         Text(line).font(.subheadline.weight(.semibold)).foregroundStyle(.white.opacity(0.85))
                     }
-                    if let d = meta.description, !d.isEmpty {
+                    if let d = summary {
                         Text(d).font(.subheadline).foregroundStyle(.white.opacity(0.8)).lineLimit(3)
                             .frame(maxWidth: 520, alignment: .leading)
                     }

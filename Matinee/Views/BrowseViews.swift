@@ -135,7 +135,7 @@ struct LibraryView: View {
                             PosterCard(meta: entry.asMeta, progress: entry.progress > 0 ? entry.progress : nil)
                         }
                         .buttonStyle(.plain)
-                        .contextMenu {
+                        .titlePreviewMenu(entry.asMeta, model: model, showsLibraryToggle: false) {
                             Button(role: .destructive) {
                                 model.toggleLibrary(LibrarySeed(entry.asMeta))
                             } label: {
@@ -222,6 +222,7 @@ struct CatalogGridView: View {
                         PosterCard(meta: meta)
                     }
                     .buttonStyle(.plain)
+                    .titlePreviewMenu(meta, model: model)
                     .onAppear {
                         if meta == items.last { Task { await loadMore() } }
                     }

@@ -13,9 +13,10 @@ struct TVDetailView: View {
     @State private var target: StreamTarget?
     @State private var didAutoplay = false
     @State private var similar: [MetaItem] = []
+    @State private var showSummary = false
     @FocusState private var playFocused: Bool
 
-    private var current: MetaItem { meta ?? preview }
+    private var current: MetaItem { meta ?? TitleDetails.shared.enriched(preview) }
     private var entry: LibraryEntry? { model.entry(for: preview.id) }
 
     var body: some View {
@@ -65,11 +66,29 @@ struct TVDetailView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
-            if let d = current.description, !d.isEmpty {
-                Text(d)
-                    .font(.callout)
-                    .lineLimit(4)
+            if let d = current.summary {
+                // Select the summary to read all of it, like the Apple TV app.
+                Button { showSummary = true } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(d)
+                            .font(.callout)
+                            .lineLimit(4)
+                            .multilineTextAlignment(.leading)
+                        if d.count > 260 {
+                            Text("MORE").font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                        }
+                    }
                     .frame(maxWidth: 1050, alignment: .leading)
+                    .padding(.vertical, 6)
+                }
+                .buttonStyle(.plain)
+                .sheet(isPresented: $showSummary) {
+                    TVSummarySheet(meta: current)
+                }
+            } else if loaded {
+                Text("No summary available.")
+                    .font(.callout)
+                    .foregroundStyle(.tertiary)
             }
             if let entry, entry.progress > 0, !current.hasEpisodes {
                 HStack(spacing: 16) {
@@ -171,6 +190,7 @@ struct TVDetailView: View {
     private func load() async {
         if meta == nil {
             meta = await AddonClient.meta(addons: model.addons, type: preview.type, id: preview.id)
+            if let meta { TitleDetails.shared.remember(meta) }
             loaded = true
             if let v = resumeVideo { season = v.season ?? 1 }
             else if let first = current.seasons.first { season = first }
@@ -246,5 +266,37 @@ struct TVEpisodeCard: View {
     private var titleLine: String {
         if let e = video.episode { return video.title.isEmpty ? "Episode \(e)" : "\(e). \(video.title)" }
         return video.title
+    }
+}
+
+/// The whole summary, opened from a title's page.
+struct TVSummarySheet: View {
+    let meta: MetaItem
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                Text(meta.name)
+                    .font(.title2.weight(.bold))
+                let line = TVText.metaLine(meta)
+                if !line.isEmpty {
+                    Text(line).font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                }
+                if let summary = meta.summary {
+                    Text(summary).font(.body)
+                }
+                if !meta.directors.isEmpty {
+                    Text("Directed by \(meta.directors.prefix(3).joined(separator: ", "))")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                if !meta.cast.isEmpty {
+                    Text("Starring \(meta.cast.prefix(5).joined(separator: ", "))")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: 1200, alignment: .leading)
+            .padding(60)
+            .focusable()
+        }
     }
 }

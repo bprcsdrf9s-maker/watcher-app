@@ -28,6 +28,7 @@ struct TVSearchView: View {
             }
         }
         .background(Theme.background.ignoresSafeArea())
+        .tvFocusSummary()
         .task(id: query) {
             let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard q.count >= 2 else { sections = []; return }
@@ -129,6 +130,7 @@ struct TVDiscoverView: View {
             .padding(.bottom, 60)
         }
         .background(Theme.background.ignoresSafeArea())
+        .tvFocusSummary()
         .task(id: "\(currentSource?.key ?? "")|\(currentGenre ?? "")") {
             await reload()
         }
@@ -292,6 +294,7 @@ struct TVLibraryView: View {
             .padding(.bottom, 60)
         }
         .background(Theme.background.ignoresSafeArea())
+        .tvFocusSummary()
         .task { await model.refreshLibrary() }
     }
 }
@@ -345,6 +348,7 @@ struct TVCatalogGridView: View {
             .padding(.bottom, 60)
         }
         .background(Theme.background.ignoresSafeArea())
+        .tvFocusSummary()
         .task(id: genre) {
             items = []
             reachedEnd = false

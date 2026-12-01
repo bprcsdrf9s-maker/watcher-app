@@ -115,6 +115,7 @@ struct RowHeader: View {
 struct PosterRow: View {
     let items: [MetaItem]
     @Environment(\.sizing) private var sizing
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -125,6 +126,7 @@ struct PosterRow: View {
                                    width: meta.posterShape == "landscape" ? sizing.landscapeWidth : sizing.posterWidth)
                     }
                     .buttonStyle(.plain)
+                    .titlePreviewMenu(meta, model: model)
                 }
             }
             .padding(.horizontal, sizing.hPad)
