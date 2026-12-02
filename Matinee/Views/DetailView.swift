@@ -14,6 +14,7 @@ struct DetailView: View {
     @State private var didAutoplay = false
     @State private var showFullDescription = false
     @State private var similar: [MetaItem] = []
+    @State private var people: [Person] = []
 
     private var current: MetaItem { meta ?? TitleDetails.shared.enriched(preview) }
     private var entry: LibraryEntry? { model.entry(for: preview.id) }
@@ -35,6 +36,9 @@ struct DetailView: View {
                     }
                     .frame(maxWidth: 820, alignment: .leading)
                     .padding(.horizontal, sizing.hPad)
+                }
+                if !people.isEmpty {
+                    CastRow(people: people).padding(.top, 36)
                 }
                 if !similar.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
@@ -60,6 +64,10 @@ struct DetailView: View {
             guard loaded, similar.isEmpty else { return }
             let known = Set(model.library.filter { $0.isWatched || $0.isInLibrary }.map(\.id))
             similar = await TasteRecommender.similar(to: current, known: known)
+        }
+        .task(id: loaded) {
+            guard loaded, people.isEmpty else { return }
+            people = await People.shared.castAndCrew(for: current)
         }
     }
 

@@ -13,6 +13,7 @@ struct TVDetailView: View {
     @State private var target: StreamTarget?
     @State private var didAutoplay = false
     @State private var similar: [MetaItem] = []
+    @State private var people: [Person] = []
     @State private var showSummary = false
     @FocusState private var playFocused: Bool
 
@@ -24,6 +25,7 @@ struct TVDetailView: View {
             VStack(alignment: .leading, spacing: 40) {
                 header
                 if current.hasEpisodes { episodes }
+                if !people.isEmpty { TVCastRow(people: people) }
                 if !similar.isEmpty {
                     TVPosterRow(title: "More Like This", items: similar)
                 }
@@ -39,6 +41,10 @@ struct TVDetailView: View {
             guard loaded, similar.isEmpty else { return }
             let known = Set(model.library.filter { $0.isWatched || $0.isInLibrary }.map(\.id))
             similar = await TasteRecommender.similar(to: current, known: known)
+        }
+        .task(id: loaded) {
+            guard loaded, people.isEmpty else { return }
+            people = await People.shared.castAndCrew(for: current)
         }
         .onAppear { playFocused = true }
     }

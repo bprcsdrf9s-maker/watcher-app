@@ -98,6 +98,7 @@ struct TVTabs: View {
 enum TVRoute: Hashable {
     case meta(MetaItem, autoplayVideoId: String? = nil)
     case catalog(addonUrl: String, type: String, id: String, title: String)
+    case person(Person)
 }
 
 extension View {
@@ -108,6 +109,8 @@ extension View {
                 TVDetailView(preview: meta, autoplayVideoId: videoId)
             case let .catalog(addonUrl, type, id, title):
                 TVCatalogGridView(addonUrl: addonUrl, type: type, catalogId: id, title: title)
+            case let .person(person):
+                TVPersonView(person: person)
             }
         }
     }

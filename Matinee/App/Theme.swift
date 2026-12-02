@@ -18,6 +18,7 @@ enum Route: Hashable {
     case meta(MetaItem, autoplayVideoId: String? = nil)
     case catalog(addonUrl: String, type: String, id: String, title: String)
     case search
+    case person(Person)
 }
 
 #if os(iOS)
@@ -31,6 +32,8 @@ extension View {
                 CatalogGridView(addonUrl: addonUrl, type: type, catalogId: id, title: title)
             case .search:
                 SearchView()
+            case let .person(person):
+                PersonView(person: person)
             }
         }
     }
