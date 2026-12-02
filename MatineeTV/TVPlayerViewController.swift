@@ -1,6 +1,8 @@
 import SwiftUI
 import UIKit
 import Combine
+import AVKit
+import CoreMedia
 
 /// Full-screen mpv player for Apple TV, driven by the Siri Remote:
 /// click or Play/Pause to pause, left/right to skip, swipe left/right to scrub the whole timeline
@@ -18,6 +20,8 @@ final class MPVPlayerViewController: UIViewController {
     private var closed = false
     private var addedSubtitles = false
     private var errorWatch: AnyCancellable?
+    private var frameRateWatch: AnyCancellable?
+    private weak var displayManager: AVDisplayManager?
     private lazy var scrub = TVScrubber(player: player)
     private var headphones: HeadphoneControls?
 
@@ -102,6 +106,10 @@ final class MPVPlayerViewController: UIViewController {
             .compactMap { $0 }
             .first()
             .sink { _ in BadStreams.mark(failedURL) }
+        frameRateWatch = player.$videoFrameRate
+            .filter { $0 > 1 }
+            .removeDuplicates()
+            .sink { [weak self] fps in self?.matchFrameRate(fps) }
         player.start(url: request.url, headers: request.headers, startAt: startAt, options: options)
 
         // AirPods connected to the Apple TV: press the stem to play or pause.
@@ -179,9 +187,32 @@ final class MPVPlayerViewController: UIViewController {
         player.setVideoEnabled(true)
     }
 
+    /// Switches the TV to the video's frame rate (24p, 25p, 30p…) the way the Apple TV app does,
+    /// so motion is smooth instead of juddering at 60 Hz. Uses an SDR mode because mpv
+    /// tone-maps HDR to SDR here. Needs Settings > Video and Audio > Match Content > Match Frame Rate.
+    private func matchFrameRate(_ fps: Double) {
+        guard #available(tvOS 17.0, *), !closed, let manager = view.window?.avDisplayManager,
+              manager.isDisplayCriteriaMatchingEnabled else { return }
+        let extensions: [CFString: Any] = [
+            kCMFormatDescriptionExtension_ColorPrimaries: kCMFormatDescriptionColorPrimaries_ITU_R_709_2,
+            kCMFormatDescriptionExtension_TransferFunction: kCMFormatDescriptionTransferFunction_ITU_R_709_2,
+            kCMFormatDescriptionExtension_YCbCrMatrix: kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2,
+        ]
+        var format: CMVideoFormatDescription?
+        CMVideoFormatDescriptionCreate(allocator: nil, codecType: kCMVideoCodecType_HEVC,
+                                       width: 3840, height: 2160,
+                                       extensions: extensions as CFDictionary,
+                                       formatDescriptionOut: &format)
+        guard let format else { return }
+        displayManager = manager
+        manager.preferredDisplayCriteria = AVDisplayCriteria(refreshRate: Float(fps), formatDescription: format)
+    }
+
     private func teardown() {
         guard !closed else { return }
         closed = true
+        frameRateWatch = nil
+        displayManager?.preferredDisplayCriteria = nil // back to the home screen's mode
         scrub.stopHold()
         scrub.closePreviews()
         report()

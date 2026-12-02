@@ -45,6 +45,8 @@ final class MPVPlayer: ObservableObject {
     @Published private(set) var started = false
     @Published private(set) var ended = false
     @Published private(set) var speed: Double = 1
+    /// The video's own frame rate (23.976, 25, 29.97…), once mpv knows it.
+    @Published private(set) var videoFrameRate: Double = 0
     @Published private(set) var audioTracks: [MPVTrack] = []
     @Published private(set) var subtitleTracks: [MPVTrack] = []
     @Published var errorMessage: String?
@@ -99,6 +101,12 @@ final class MPVPlayer: ObservableObject {
         set("cache", "yes")
         set("demuxer-max-bytes", "300MiB")
         set("demuxer-max-back-bytes", "100MiB")
+        #if os(tvOS)
+        // Older Apple TVs (A12) drop frames on 4K with mpv's default high-quality scalers and
+        // per-frame HDR peak detection. The "fast" profile keeps playback smooth.
+        set("profile", "fast")
+        set("hdr-compute-peak", "no")
+        #endif
         set("network-timeout", "30")
         set("alang", options.audioLanguages)
         set("audio-exclusive", "yes")
@@ -126,6 +134,7 @@ final class MPVPlayer: ObservableObject {
         mpv_observe_property(h, 0, "paused-for-cache", MPV_FORMAT_FLAG)
         mpv_observe_property(h, 0, "eof-reached", MPV_FORMAT_FLAG)
         mpv_observe_property(h, 0, "speed", MPV_FORMAT_DOUBLE)
+        mpv_observe_property(h, 0, "container-fps", MPV_FORMAT_DOUBLE)
         mpv_observe_property(h, 0, "track-list/count", MPV_FORMAT_NONE)
         mpv_observe_property(h, 0, "aid", MPV_FORMAT_NONE)
         mpv_observe_property(h, 0, "sid", MPV_FORMAT_NONE)
@@ -294,6 +303,8 @@ final class MPVPlayer: ObservableObject {
                 if let v = double(prop) { onMain { self.duration = v } }
             case "speed":
                 if let v = double(prop) { onMain { self.speed = v } }
+            case "container-fps":
+                if let v = double(prop) { onMain { self.videoFrameRate = v } }
             case "pause":
                 if let v = flag(prop) { onMain { self.paused = v } }
             case "paused-for-cache":

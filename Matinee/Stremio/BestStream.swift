@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import VideoToolbox
 #if os(iOS)
 import UIKit
 #endif
@@ -14,6 +15,9 @@ import UIKit
 /// 5. Audio: TrueHD Atmos, DTS:X, TrueHD, DTS-HD MA, DD+ Atmos, DTS-HD, DD+, DTS, DD, AAC; more channels win ties.
 /// 6. Bigger file (more bitrate), then the addon's own order.
 enum BestStream {
+    /// A12-era Apple TVs and older iPhones/iPads decode AV1 in software, which stutters at 4K.
+    static let hardwareAV1 = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
+
     static func pick(_ streams: [StreamItem]) -> StreamItem? {
         let target = targetHeight
         let scored = streams.enumerated().map { ($0.offset, $0.element, Score($0.element, target: target)) }
@@ -34,6 +38,7 @@ enum BestStream {
 
     struct Score: Comparable {
         let notJunk: Int
+        let decodable: Int
         let resolution: Int
         let hdr: Int
         let source: Int
@@ -42,7 +47,7 @@ enum BestStream {
         let bytes: Int64
 
         private var tuple: [Int64] {
-            [Int64(notJunk), Int64(resolution), Int64(hdr), Int64(source), Int64(audio), Int64(channels), bytes]
+            [Int64(notJunk), Int64(decodable), Int64(resolution), Int64(hdr), Int64(source), Int64(audio), Int64(channels), bytes]
         }
 
         static func < (a: Score, b: Score) -> Bool {
@@ -62,6 +67,9 @@ enum BestStream {
             let junk = word("cam|camrip|hdcam|ts|hdts|telesync|tc|telecine|scr|screener|dvdscr")
                 || has("upscale", "upscaling", "ai-enhanced", "ai enhanced")
             notJunk = junk ? 0 : 1
+
+            // Streams this device can't hardware-decode lose to any that it can.
+            decodable = (word("av1") && !BestStream.hardwareAV1) ? 0 : 1
 
             let height: Int?
             if has("2160p", "4k", "uhd") { height = 2160 }
