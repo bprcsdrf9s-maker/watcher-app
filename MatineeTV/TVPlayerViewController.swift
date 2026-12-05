@@ -23,6 +23,7 @@ final class MPVPlayerViewController: UIViewController {
     private var frameRateWatch: AnyCancellable?
     private weak var displayManager: AVDisplayManager?
     private lazy var scrub = TVScrubber(player: player)
+    private let skipState = SkipState()
     private var headphones: HeadphoneControls?
 
     init(session: PlaybackSession, startAt: Double, notice: String?) {
@@ -62,7 +63,9 @@ final class MPVPlayerViewController: UIViewController {
             canHandOff: !request.url.isFileURL,
             onClose: { [weak self] in self?.close() },
             onOpenInInfuse: { [weak self] in self?.openInInfuse() },
-            onSeek: { [weak self] seconds in self?.session.seeked(to: seconds) }
+            onSeek: { [weak self] seconds in self?.session.seeked(to: seconds) },
+            skipState: skipState,
+            onSkipSegment: { [weak self] segment in self?.skipPast(segment) }
         )
         let host = UIHostingController(rootView: controls)
         host.view.backgroundColor = .clear
@@ -99,7 +102,10 @@ final class MPVPlayerViewController: UIViewController {
             subtitleLanguages: defaults.string(forKey: Pref.subtitleLanguages) ?? "en,eng",
             autoSubtitles: defaults.bool(forKey: Pref.autoSubtitles)
         )
-        player.onFileLoaded = { [weak self] in self?.loadAddonSubtitles() }
+        player.onFileLoaded = { [weak self] in
+            self?.loadAddonSubtitles()
+            self?.loadChapterSkips()
+        }
         // A stream that fails here is hidden from the stream list for a week.
         let failedURL = request.url
         errorWatch = player.$errorMessage
@@ -159,6 +165,25 @@ final class MPVPlayerViewController: UIViewController {
                      keepAwake: !player.paused)
         headphones?.update(position: player.position, duration: player.duration,
                            playing: !player.paused && !player.buffering)
+        updateSkip()
+    }
+
+    private func updateSkip() {
+        let position = player.position
+        if let auto = session.autoSkip(at: position) { skipPast(auto); return }
+        skipState.update(session.activeSkip(at: position))
+    }
+
+    private func skipPast(_ segment: SkipSegment) {
+        player.seek(to: segment.end)
+        session.seeked(to: segment.end)
+        skipState.update(nil)
+    }
+
+    /// Intro/recap chapters in the file itself (common in MKVs), as a fallback for TheIntroDB.
+    private func loadChapterSkips() {
+        guard !session.isMovie else { return }
+        session.addChapterSegments(IntroDB.segments(fromChapters: player.chapters(), duration: player.duration))
     }
 
     private func loadAddonSubtitles() {
@@ -420,6 +445,20 @@ final class TVScrubber: ObservableObject {
 }
 
 /// Draws nothing for a button that only exists to receive remote presses.
+/// White capsule when focused, like the Apple TV app's "Skip Intro".
+private struct SkipButtonStyle: ButtonStyle {
+    @Environment(\.isFocused) private var focused
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.headline)
+            .padding(.horizontal, 30).padding(.vertical, 16)
+            .foregroundStyle(focused ? Color.black : Color.white)
+            .background(focused ? Color.white : Color.black.opacity(0.55), in: Capsule())
+            .scaleEffect(configuration.isPressed ? 0.96 : (focused ? 1.08 : 1))
+            .animation(.easeOut(duration: 0.15), value: focused)
+    }
+}
+
 private struct InvisibleButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -436,6 +475,8 @@ struct TVMPVControlsView: View {
     let onClose: () -> Void
     let onOpenInInfuse: () -> Void
     let onSeek: (Double) -> Void
+    @ObservedObject var skipState: SkipState
+    let onSkipSegment: (SkipSegment) -> Void
 
     @AppStorage(Pref.skipSeconds) private var skipSeconds = 10
     @State private var overlay = true
@@ -449,6 +490,7 @@ struct TVMPVControlsView: View {
         case surface
         case option(String)
         case errorClose
+        case skip
     }
 
     var body: some View {
@@ -490,6 +532,27 @@ struct TVMPVControlsView: View {
                 bottomBar.transition(.opacity)
             }
 
+            if let segment = skipState.segment, player.errorMessage == nil, !panel, !scrub.active {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        Button {
+                            HeadphoneControls.noteLocalPress()
+                            onSkipSegment(segment)
+                        } label: {
+                            Label(segment.label, systemImage: "forward.end.fill")
+                        }
+                        .buttonStyle(SkipButtonStyle())
+                        .focused($focus, equals: .skip)
+                        .onMoveCommand(perform: move)
+                    }
+                }
+                .padding(.trailing, 90)
+                .padding(.bottom, overlay ? 230 : 90)
+                .transition(.opacity)
+            }
+
             if panel {
                 HStack {
                     Spacer()
@@ -529,6 +592,14 @@ struct TVMPVControlsView: View {
         }
         .onExitCommand(perform: exit)
         .onAppear { focus = .surface }
+        .onChange(of: skipState.segment) { _, segment in
+            // The skip button takes focus when it appears, so one click skips; it hands focus back after.
+            if segment != nil, !panel, player.errorMessage == nil, focus == .surface || focus == nil {
+                focus = .skip
+            } else if segment == nil, focus == .skip {
+                focus = .surface
+            }
+        }
         .onChange(of: player.errorMessage) { _, message in
             if message != nil { focus = .errorClose; scrub.cancel() }
             scrub.blocked = panel || message != nil

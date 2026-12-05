@@ -6,6 +6,7 @@ import Combine
 final class MPVPlayerViewController: UIViewController {
     let session: PlaybackSession
     let player = MPVPlayer()
+    private let skipState = SkipState()
     var onClose: (() -> Void)?
 
     private let startAt: Double
@@ -62,7 +63,9 @@ final class MPVPlayerViewController: UIViewController {
             canHandOff: !request.url.isFileURL,
             onClose: { [weak self] in self?.close() },
             onOpenIn: { [weak self] app in self?.openIn(app) },
-            onSeek: { [weak self] seconds in self?.session.seeked(to: seconds) }
+            onSeek: { [weak self] seconds in self?.session.seeked(to: seconds) },
+            skipState: skipState,
+            onSkipSegment: { [weak self] segment in self?.skipPast(segment) }
         )
         let host = UIHostingController(rootView: controls)
         host.view.backgroundColor = .clear
@@ -82,7 +85,10 @@ final class MPVPlayerViewController: UIViewController {
             subtitleLanguages: defaults.string(forKey: Pref.subtitleLanguages) ?? "en,eng",
             autoSubtitles: defaults.bool(forKey: Pref.autoSubtitles)
         )
-        player.onFileLoaded = { [weak self] in self?.loadAddonSubtitles() }
+        player.onFileLoaded = { [weak self] in
+            self?.loadAddonSubtitles()
+            self?.loadChapterSkips()
+        }
         // A stream that fails here is hidden from the stream list for a week.
         let failedURL = request.url
         errorWatch = player.$errorMessage
@@ -174,6 +180,25 @@ final class MPVPlayerViewController: UIViewController {
         headphones?.update(position: player.position, duration: player.duration,
                            playing: !player.paused && !player.buffering)
         moreButton.setShown(session.showsMoreLikeThisButton)
+        updateSkip()
+    }
+
+    private func updateSkip() {
+        let position = player.position
+        if let auto = session.autoSkip(at: position) { skipPast(auto); return }
+        skipState.update(session.activeSkip(at: position))
+    }
+
+    private func skipPast(_ segment: SkipSegment) {
+        player.seek(to: segment.end)
+        session.seeked(to: segment.end)
+        skipState.update(nil)
+    }
+
+    /// Intro/recap chapters in the file itself (common in MKVs), as a fallback for TheIntroDB.
+    private func loadChapterSkips() {
+        guard !session.isMovie else { return }
+        session.addChapterSegments(IntroDB.segments(fromChapters: player.chapters(), duration: player.duration))
     }
 
     private func loadAddonSubtitles() {
@@ -241,6 +266,8 @@ struct MPVControlsView: View {
     let onClose: () -> Void
     let onOpenIn: (MPVPlayerViewController.ExternalApp) -> Void
     let onSeek: (Double) -> Void
+    @ObservedObject var skipState: SkipState
+    let onSkipSegment: (SkipSegment) -> Void
 
     @AppStorage(Pref.skipSeconds) private var skipSeconds = 10
     @State private var visible = true
@@ -282,6 +309,25 @@ struct MPVControlsView: View {
                 if visible && player.errorMessage == nil {
                     controls(geo)
                         .transition(.opacity)
+                }
+
+                if let segment = skipState.segment, player.errorMessage == nil {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Spacer()
+                            Button { onSkipSegment(segment) } label: {
+                                Label(segment.label, systemImage: "forward.end.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .padding(.horizontal, 18).padding(.vertical, 12)
+                                    .foregroundStyle(Color.black)
+                                    .background(Color.white, in: Capsule())
+                            }
+                        }
+                    }
+                    .padding(.trailing, 20)
+                    .padding(.bottom, visible ? 110 : 36)
+                    .transition(.opacity)
                 }
 
                 if let error = player.errorMessage {

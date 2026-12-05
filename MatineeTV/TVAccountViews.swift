@@ -146,6 +146,7 @@ struct TVSettingsView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(Pref.engine) private var engine = PlayerEngine.automatic.rawValue
     @AppStorage(Pref.hardwareDecoding) private var hwdec = true
+    @AppStorage(Pref.autoSkipIntros) private var autoSkip = false
     @AppStorage(Pref.skipSeconds) private var skip = 10
     @AppStorage(Pref.audioLanguages) private var alang = "en,eng"
     @AppStorage(Pref.subtitleLanguages) private var slang = "en,eng"
@@ -205,6 +206,7 @@ struct TVSettingsView: View {
                 Section {
                     Toggle("Hardware Decoding", isOn: $hwdec)
                     Toggle("Turn On Subtitles Automatically", isOn: $autoSubs)
+                    Toggle("Skip Intros and Recaps Automatically", isOn: $autoSkip)
                     LabeledContent("Audio Languages") {
                         TextField("en,eng", text: $alang)
                             .autocorrectionDisabled()

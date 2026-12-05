@@ -26,6 +26,7 @@ enum PlayerEngine: String, CaseIterable, Identifiable {
 enum Pref {
     static let engine = "player.engine"
     static let hardwareDecoding = "player.hwdec"
+    static let autoSkipIntros = "player.autoskip"
     static let skipSeconds = "player.skip"
     static let audioLanguages = "player.alang"
     static let subtitleLanguages = "player.slang"
@@ -38,6 +39,7 @@ enum Pref {
         UserDefaults.standard.register(defaults: [
             engine: PlayerEngine.automatic.rawValue,
             hardwareDecoding: true,
+            autoSkipIntros: false,
             skipSeconds: 10,
             audioLanguages: "en,eng",
             subtitleLanguages: "en,eng",

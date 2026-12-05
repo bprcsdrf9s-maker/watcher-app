@@ -165,6 +165,7 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(Pref.engine) private var engine = PlayerEngine.automatic.rawValue
     @AppStorage(Pref.hardwareDecoding) private var hwdec = true
+    @AppStorage(Pref.autoSkipIntros) private var autoSkip = false
     @AppStorage(Pref.skipSeconds) private var skip = 10
     @AppStorage(Pref.audioLanguages) private var alang = "en,eng"
     @AppStorage(Pref.subtitleLanguages) private var slang = "en,eng"
@@ -220,6 +221,7 @@ struct SettingsView: View {
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                 }
                 Toggle("Turn on subtitles automatically", isOn: $autoSubs)
+                Toggle("Skip intros and recaps automatically", isOn: $autoSkip)
             } header: {
                 Text("mpv")
             } footer: {

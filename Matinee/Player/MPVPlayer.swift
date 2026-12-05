@@ -227,6 +227,18 @@ final class MPVPlayer: ObservableObject {
         setString("vid", enabled ? "auto" : "no")
     }
 
+    /// The file's chapter markers: (title, start time in seconds).
+    func chapters() -> [(title: String, time: Double)] {
+        guard let h = mpv else { return [] }
+        let count = min(getInt(h, "chapter-list/count"), 200)
+        guard count > 0 else { return [] }
+        return (0..<count).map { i in
+            var t: Double = 0
+            mpv_get_property(h, "chapter-list/\(i)/time", MPV_FORMAT_DOUBLE, &t)
+            return (getString(h, "chapter-list/\(i)/title") ?? "", t)
+        }
+    }
+
     // MARK: libmpv plumbing
 
     private func set(_ name: String, _ value: String) {

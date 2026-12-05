@@ -80,6 +80,46 @@ final class PlaybackSession {
         requestClose?()
     }
 
+    // MARK: Skip Intro / Recap
+
+    private var introDBSegments: [SkipSegment] = []
+    private var chapterSegments: [SkipSegment] = []
+    private var introDBRequested = false
+    private var autoSkipped: Set<SkipSegment> = []
+
+    /// Intro and recap times: TheIntroDB first, the file's own chapters for anything it doesn't have.
+    var skipSegments: [SkipSegment] {
+        let kinds = Set(introDBSegments.map(\.kind))
+        return (introDBSegments + chapterSegments.filter { !kinds.contains($0.kind) }).sorted { $0.start < $1.start }
+    }
+
+    func addChapterSegments(_ segments: [SkipSegment]) { chapterSegments = segments }
+
+    /// The intro or recap playing right now, until its last second.
+    func activeSkip(at position: Double) -> SkipSegment? {
+        skipSegments.first { position >= $0.start - 0.5 && position < $0.end - 1 }
+    }
+
+    /// With "Skip intros and recaps automatically" on: the segment to jump past right now.
+    /// Each one once, and only when playback runs into it, so seeking back to watch an intro isn't undone.
+    func autoSkip(at position: Double) -> SkipSegment? {
+        guard UserDefaults.standard.bool(forKey: Pref.autoSkipIntros),
+              let segment = activeSkip(at: position), !autoSkipped.contains(segment),
+              position - segment.start < 5 else { return nil }
+        autoSkipped.insert(segment)
+        return segment
+    }
+
+    private func loadIntroDB() {
+        guard !introDBRequested, let ep = IntroDB.episode(from: request.videoId) else { return }
+        introDBRequested = true
+        let durationMs = duration > 0 ? Int(duration * 1000) : nil
+        Task { [weak self] in
+            let found = await IntroDB.segments(imdb: ep.imdb, season: ep.season, episode: ep.episode, durationMs: durationMs)
+            await MainActor.run { self?.introDBSegments = found }
+        }
+    }
+
     /// Called about once a second by the player.
     func tick(position: Double, duration: Double, playing: Bool, keepAwake: Bool? = nil) {
         // Keep the screen from dimming and locking while the video is playing; a paused video can sleep as usual.
@@ -93,6 +133,7 @@ final class PlaybackSession {
         lastPosition = position
         self.position = position
         if duration.isFinite, duration > 0 { self.duration = duration }
+        if self.duration > 0 { loadIntroDB() }
         if Date().timeIntervalSince(lastSync) > 60 { sync(closing: false) }
         // The movie reached its end: go to More Like This.
         if isMovie, !playing, self.duration > 300, position >= self.duration - 2 { openMoreLikeThis() }
@@ -261,10 +302,12 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
     private var handingOff = false
     private var closed = false
     private var appeared = false
+    private var contextKey = ""
     private var failedBeforeAppearing = false
     #if os(iOS)
     private var headphones: HeadphoneControls?
     private let moreButton = PostPlayButton.make()
+    private let skipButton = PostPlayButton.make()
     #endif
     private var endObserver: NSObjectProtocol?
 
@@ -332,6 +375,8 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
         #if os(iOS)
         moreButton.pin(in: view)
         moreButton.onTap = { [weak self] in self?.session.openMoreLikeThis() }
+        skipButton.configuration?.image = UIImage(systemName: "forward.end.fill")
+        skipButton.pin(in: view)
         #endif
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1, preferredTimescale: 600),
                                                       queue: .main) { [weak self] _ in
@@ -402,14 +447,39 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
         #if os(iOS)
         headphones?.update(position: pos, duration: dur, playing: player.rate > 0)
         moreButton.setShown(session.showsMoreLikeThisButton)
-        #else
-        // Apple TV: a "More Like This" button in the corner while the credits roll.
-        let wantsAction = session.showsMoreLikeThisButton
-        if wantsAction != !contextualActions.isEmpty {
-            contextualActions = wantsAction ? [UIAction(title: "More Like This", image: UIImage(systemName: "square.grid.2x2.fill")) { [weak self] _ in
-                self?.session.openMoreLikeThis()
-            }] : []
+        #endif
+        if let auto = session.autoSkip(at: pos) { skipPast(auto); return }
+        let segment = session.activeSkip(at: pos)
+        #if os(iOS)
+        if let segment {
+            skipButton.configuration?.title = segment.label
+            skipButton.onTap = { [weak self] in self?.skipPast(segment) }
         }
+        skipButton.setShown(segment != nil)
+        #else
+        // Apple TV: "Skip Intro" / "Skip Recap", or "More Like This" while a movie's credits roll, in the corner.
+        let key = segment?.label ?? (session.showsMoreLikeThisButton ? "more" : "")
+        guard key != contextKey else { return }
+        contextKey = key
+        if let segment {
+            contextualActions = [UIAction(title: segment.label, image: UIImage(systemName: "forward.end.fill")) { [weak self] _ in
+                self?.skipPast(segment)
+            }]
+        } else if key == "more" {
+            contextualActions = [UIAction(title: "More Like This", image: UIImage(systemName: "square.grid.2x2.fill")) { [weak self] _ in
+                self?.session.openMoreLikeThis()
+            }]
+        } else {
+            contextualActions = []
+        }
+        #endif
+    }
+
+    private func skipPast(_ segment: SkipSegment) {
+        player?.seek(to: CMTime(seconds: segment.end, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        session.seeked(to: segment.end)
+        #if os(iOS)
+        skipButton.setShown(false)
         #endif
     }
 
@@ -445,5 +515,81 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
     func playerViewController(_ playerViewController: AVPlayerViewController,
                               restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
         completionHandler(true)
+    }
+}
+
+
+// MARK: - Skip Intro / Recap
+
+struct SkipSegment: Hashable {
+    enum Kind: String { case intro, recap }
+    let kind: Kind
+    /// Seconds.
+    let start: Double
+    let end: Double
+    var label: String { kind == .intro ? "Skip Intro" : "Skip Recap" }
+}
+
+/// What the player's skip button shows right now.
+final class SkipState: ObservableObject {
+    @Published private(set) var segment: SkipSegment?
+
+    func update(_ new: SkipSegment?) {
+        guard new != segment else { return }
+        withAnimation(.easeInOut(duration: 0.25)) { segment = new }
+    }
+}
+
+/// Intro and recap times from TheIntroDB (theintrodb.org): community-submitted, free, no key needed.
+enum IntroDB {
+    /// "tt0903747:1:2" -> (imdb, season, episode). Movies and local files give nil.
+    static func episode(from videoId: String?) -> (imdb: String, season: Int, episode: Int)? {
+        guard let parts = videoId?.split(separator: ":"), parts.count == 3, parts[0].hasPrefix("tt"),
+              let season = Int(parts[1]), let episode = Int(parts[2]) else { return nil }
+        return (String(parts[0]), season, episode)
+    }
+
+    static func segments(imdb: String, season: Int, episode: Int, durationMs: Int?) async -> [SkipSegment] {
+        guard var components = URLComponents(string: "https://api.theintrodb.org/v4/media") else { return [] }
+        var query = [URLQueryItem(name: "imdb_id", value: imdb),
+                     URLQueryItem(name: "season", value: String(season)),
+                     URLQueryItem(name: "episode", value: String(episode))]
+        // The file's length picks the right cut when an episode has more than one version.
+        if let durationMs, durationMs >= 300_000 { query.append(URLQueryItem(name: "duration_ms", value: String(durationMs))) }
+        components.queryItems = query
+        guard let url = components.url else { return [] }
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.setValue("Watcher", forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return [] }
+        var out: [SkipSegment] = []
+        for kind in [SkipSegment.Kind.recap, .intro] {
+            for t in json[kind.rawValue] as? [[String: Any]] ?? [] {
+                let start = ((t["start_ms"] as? NSNumber)?.doubleValue ?? 0) / 1000  // null start = from 0:00
+                guard let endMs = (t["end_ms"] as? NSNumber)?.doubleValue else { continue }
+                let end = endMs / 1000
+                guard end > start + 3, end - start < 600 else { continue }
+                out.append(SkipSegment(kind: kind, start: start, end: end))
+            }
+        }
+        return out
+    }
+
+    /// The file's own chapters named like an intro or recap, for episodes TheIntroDB doesn't have.
+    static func segments(fromChapters chapters: [(title: String, time: Double)], duration: Double) -> [SkipSegment] {
+        var out: [SkipSegment] = []
+        for (i, chapter) in chapters.enumerated() {
+            let t = chapter.title.lowercased().trimmingCharacters(in: .whitespaces)
+            let kind: SkipSegment.Kind
+            if t.contains("recap") || t.contains("previously") { kind = .recap }
+            else if t.contains("intro") || t.contains("opening") || t == "op" || t.contains("title sequence")
+                        || t.contains("theme song") { kind = .intro }
+            else { continue }
+            let end = i + 1 < chapters.count ? chapters[i + 1].time : duration
+            guard end > chapter.time + 3, end - chapter.time < 600 else { continue }
+            out.append(SkipSegment(kind: kind, start: chapter.time, end: end))
+        }
+        return out
     }
 }
