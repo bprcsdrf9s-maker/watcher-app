@@ -65,7 +65,10 @@ final class MPVPlayerViewController: UIViewController {
             onOpenInInfuse: { [weak self] in self?.openInInfuse() },
             onSeek: { [weak self] seconds in self?.session.seeked(to: seconds) },
             skipState: skipState,
-            onSkipSegment: { [weak self] segment in self?.skipPast(segment) }
+            onSkipSegment: { [weak self] segment in self?.skipPast(segment) },
+            upNext: session.upNext,
+            onPlayNext: { [weak self] in self?.session.playNext() },
+            onDismissUpNext: { [weak self] in self?.session.dismissUpNext() }
         )
         let host = UIHostingController(rootView: controls)
         host.view.backgroundColor = .clear
@@ -477,6 +480,9 @@ struct TVMPVControlsView: View {
     let onSeek: (Double) -> Void
     @ObservedObject var skipState: SkipState
     let onSkipSegment: (SkipSegment) -> Void
+    @ObservedObject var upNext: UpNextState
+    let onPlayNext: () -> Void
+    let onDismissUpNext: () -> Void
 
     @AppStorage(Pref.skipSeconds) private var skipSeconds = 10
     @State private var overlay = true
@@ -491,6 +497,8 @@ struct TVMPVControlsView: View {
         case option(String)
         case errorClose
         case skip
+        case upNextPlay
+        case upNextDismiss
     }
 
     var body: some View {
@@ -530,6 +538,41 @@ struct TVMPVControlsView: View {
 
             if (overlay || scrub.active) && !panel && player.errorMessage == nil {
                 bottomBar.transition(.opacity)
+            }
+
+            if upNext.visible, player.errorMessage == nil, !panel, !scrub.active {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 14) {
+                            Text("Up Next").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.7))
+                            Text(upNext.title).font(.headline).lineLimit(1)
+                            HStack(spacing: 24) {
+                                Button {
+                                    HeadphoneControls.noteLocalPress()
+                                    onDismissUpNext()
+                                } label: {
+                                    Text("Watch Credits")
+                                }
+                                .buttonStyle(SkipButtonStyle())
+                                .focused($focus, equals: .upNextDismiss)
+                                Button {
+                                    HeadphoneControls.noteLocalPress()
+                                    onPlayNext()
+                                } label: {
+                                    Label("Next Episode in \(upNext.secondsLeft)", systemImage: "play.fill").monospacedDigit()
+                                }
+                                .buttonStyle(SkipButtonStyle())
+                                .focused($focus, equals: .upNextPlay)
+                            }
+                        }
+                        .frame(maxWidth: 1000, alignment: .trailing)
+                    }
+                }
+                .padding(.trailing, 90)
+                .padding(.bottom, overlay ? 230 : 90)
+                .transition(.opacity)
             }
 
             if let segment = skipState.segment, player.errorMessage == nil, !panel, !scrub.active {
@@ -592,6 +635,14 @@ struct TVMPVControlsView: View {
         }
         .onExitCommand(perform: exit)
         .onAppear { focus = .surface }
+        .onChange(of: upNext.visible) { _, shown in
+            // Next Episode takes focus when the card appears, so one click plays it.
+            if shown, !panel, player.errorMessage == nil {
+                focus = .upNextPlay
+            } else if !shown, focus == .upNextPlay || focus == .upNextDismiss {
+                focus = .surface
+            }
+        }
         .onChange(of: skipState.segment) { _, segment in
             // The skip button takes focus when it appears, so one click skips; it hands focus back after.
             if segment != nil, !panel, player.errorMessage == nil, focus == .surface || focus == nil {

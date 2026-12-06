@@ -65,7 +65,10 @@ final class MPVPlayerViewController: UIViewController {
             onOpenIn: { [weak self] app in self?.openIn(app) },
             onSeek: { [weak self] seconds in self?.session.seeked(to: seconds) },
             skipState: skipState,
-            onSkipSegment: { [weak self] segment in self?.skipPast(segment) }
+            onSkipSegment: { [weak self] segment in self?.skipPast(segment) },
+            upNext: session.upNext,
+            onPlayNext: { [weak self] in self?.session.playNext() },
+            onDismissUpNext: { [weak self] in self?.session.dismissUpNext() }
         )
         let host = UIHostingController(rootView: controls)
         host.view.backgroundColor = .clear
@@ -268,6 +271,9 @@ struct MPVControlsView: View {
     let onSeek: (Double) -> Void
     @ObservedObject var skipState: SkipState
     let onSkipSegment: (SkipSegment) -> Void
+    @ObservedObject var upNext: UpNextState
+    let onPlayNext: () -> Void
+    let onDismissUpNext: () -> Void
 
     @AppStorage(Pref.skipSeconds) private var skipSeconds = 10
     @State private var visible = true
@@ -309,6 +315,41 @@ struct MPVControlsView: View {
                 if visible && player.errorMessage == nil {
                     controls(geo)
                         .transition(.opacity)
+                }
+
+                if upNext.visible, player.errorMessage == nil {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 8) {
+                                Text(upNext.title)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white.opacity(0.85))
+                                    .lineLimit(1)
+                                HStack(spacing: 8) {
+                                    Button(action: onDismissUpNext) {
+                                        Text("Watch Credits")
+                                            .font(.subheadline.weight(.semibold))
+                                            .padding(.horizontal, 14).padding(.vertical, 10)
+                                            .background(.ultraThinMaterial, in: Capsule())
+                                    }
+                                    Button(action: onPlayNext) {
+                                        Label("Next Episode in \(upNext.secondsLeft)", systemImage: "play.fill")
+                                            .font(.subheadline.weight(.semibold))
+                                            .monospacedDigit()
+                                            .padding(.horizontal, 16).padding(.vertical, 10)
+                                            .foregroundStyle(Color.black)
+                                            .background(Color.white, in: Capsule())
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: 380, alignment: .trailing)
+                        }
+                    }
+                    .padding(.trailing, 20)
+                    .padding(.bottom, visible ? 110 : 36)
+                    .transition(.opacity)
                 }
 
                 if let segment = skipState.segment, player.errorMessage == nil {

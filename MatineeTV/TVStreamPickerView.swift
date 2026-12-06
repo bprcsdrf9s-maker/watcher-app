@@ -179,6 +179,7 @@ struct TVStreamPickerView: View {
             seed: LibrarySeed(target.meta),
             videoId: videoId,
             nextVideoId: target.nextVideoId,
+            nextTarget: target.nextTarget,
             subtitleLoader: {
                 await AddonClient.subtitles(addons: addons, type: type, videoId: videoId,
                                             filename: filename, videoSize: size)

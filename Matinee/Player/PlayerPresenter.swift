@@ -14,6 +14,8 @@ struct PlaybackRequest {
     var seed: LibrarySeed? = nil
     var videoId: String? = nil
     var nextVideoId: String? = nil
+    /// The next episode, for the Next Episode countdown. Nil for movies and the last episode.
+    var nextTarget: StreamTarget? = nil
     var subtitleLoader: (() async -> [AddonSubtitle])? = nil
 
     /// Key for the on-device resume point.
@@ -80,6 +82,64 @@ final class PlaybackSession {
         requestClose?()
     }
 
+    // MARK: Next Episode
+
+    /// What the Next Episode card shows; the players observe it.
+    let upNext = UpNextState()
+    /// Set by PlayerPresenter: close this player and start the next episode.
+    var onPlayNext: ((PlaybackRequest) -> Void)?
+    private var introDBCredits: Double?
+    private var chapterCredits: Double?
+    private var nextLookup: Task<Void, Never>?
+    private var nextRequest: PlaybackRequest?
+    private var upNextDismissed = false
+
+    /// When the Next Episode card appears: when the end credits start, or 30 seconds before the end.
+    private var upNextStart: Double? {
+        guard request.nextTarget != nil, duration > 300 else { return nil }
+        if let credits = introDBCredits ?? chapterCredits, credits > duration * 0.5, credits < duration - 5 { return credits }
+        return duration - 30
+    }
+
+    private func updateUpNext(position: Double, playing: Bool) {
+        guard let start = upNextStart, !finished else { return }
+        // Find the next episode's stream a minute early, so it starts the moment it's needed.
+        if position >= start - 60, nextLookup == nil, let target = request.nextTarget, let model {
+            nextLookup = Task { @MainActor [weak self] in
+                let next = await UpNext.request(for: target, model: model)
+                self?.nextRequest = next
+            }
+        }
+        if position < start - 1 {
+            // Seeked back out of the credits: hide the card, and offer it again next time.
+            upNext.hide()
+            upNextDismissed = false
+            return
+        }
+        guard !upNextDismissed, let next = nextRequest else { return }
+        if position >= duration - 1.5 { playNext(); return }   // reached the very end
+        if !upNext.visible {
+            upNext.show(title: next.subtitle ?? "Next Episode", seconds: 10)
+        } else if playing {
+            upNext.countDown()
+            if upNext.secondsLeft <= 0 { playNext() }
+        }
+    }
+
+    /// Leaves this episode for the next one ("Next Episode" button, or the countdown running out).
+    func playNext() {
+        guard let next = nextRequest, !finished, let onPlayNext else { return }
+        nextRequest = nil
+        upNext.hide()
+        onPlayNext(next)
+    }
+
+    /// "Watch Credits": hide the card for the rest of this episode.
+    func dismissUpNext() {
+        upNextDismissed = true
+        upNext.hide()
+    }
+
     // MARK: Skip Intro / Recap
 
     private var introDBSegments: [SkipSegment] = []
@@ -93,7 +153,10 @@ final class PlaybackSession {
         return (introDBSegments + chapterSegments.filter { !kinds.contains($0.kind) }).sorted { $0.start < $1.start }
     }
 
-    func addChapterSegments(_ segments: [SkipSegment]) { chapterSegments = segments }
+    func addChapterSegments(_ result: IntroDB.Result) {
+        chapterSegments = result.segments
+        chapterCredits = result.creditsStart
+    }
 
     /// The intro or recap playing right now, until its last second.
     func activeSkip(at position: Double) -> SkipSegment? {
@@ -116,7 +179,10 @@ final class PlaybackSession {
         let durationMs = duration > 0 ? Int(duration * 1000) : nil
         Task { [weak self] in
             let found = await IntroDB.segments(imdb: ep.imdb, season: ep.season, episode: ep.episode, durationMs: durationMs)
-            await MainActor.run { self?.introDBSegments = found }
+            await MainActor.run {
+                self?.introDBSegments = found.segments
+                self?.introDBCredits = found.creditsStart
+            }
         }
     }
 
@@ -134,6 +200,7 @@ final class PlaybackSession {
         self.position = position
         if duration.isFinite, duration > 0 { self.duration = duration }
         if self.duration > 0 { loadIntroDB() }
+        updateUpNext(position: position, playing: playing)
         if Date().timeIntervalSince(lastSync) > 60 { sync(closing: false) }
         // The movie reached its end: go to More Like This.
         if isMovie, !playing, self.duration > 300, position >= self.duration - 2 { openMoreLikeThis() }
@@ -172,11 +239,18 @@ final class PlayerPresenter {
 
     private var session: PlaybackSession?
     private var scopedURL: URL?
+    private var pendingNext: PlaybackRequest?
 
     func play(_ request: PlaybackRequest, engine: PlayerEngine? = nil) {
         if let session { session.finish() }
         let session = PlaybackSession(request: request, model: model)
         self.session = session
+        session.onPlayNext = { [weak self, weak session] next in
+            guard let self, let session else { return }
+            // Close this player; end(_:) starts the next episode once it's gone.
+            self.pendingNext = next
+            if let close = session.requestClose { close() } else { self.pendingNext = nil; self.play(next) }
+        }
         try? AVAudioSession.sharedInstance().setActive(true)
 
         let choice = engine ?? Pref.currentEngine
@@ -245,6 +319,11 @@ final class PlayerPresenter {
             stopScopedAccess()
         }
         if postPlay { presentPostPlay(for: session) }
+        if let next = pendingNext {
+            pendingNext = nil
+            // Wait for the player to finish closing, then start the next episode.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in self?.play(next) }
+        }
     }
 
     private func presentPostPlay(for session: PlaybackSession) {
@@ -308,6 +387,7 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
     private var headphones: HeadphoneControls?
     private let moreButton = PostPlayButton.make()
     private let skipButton = PostPlayButton.make()
+    private let nextButton = PostPlayButton.make()
     #endif
     private var endObserver: NSObjectProtocol?
 
@@ -377,6 +457,9 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
         moreButton.onTap = { [weak self] in self?.session.openMoreLikeThis() }
         skipButton.configuration?.image = UIImage(systemName: "forward.end.fill")
         skipButton.pin(in: view)
+        nextButton.configuration?.image = UIImage(systemName: "play.fill")
+        nextButton.onTap = { [weak self] in self?.session.playNext() }
+        nextButton.pin(in: view)
         #endif
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1, preferredTimescale: 600),
                                                       queue: .main) { [weak self] _ in
@@ -450,18 +533,25 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
         #endif
         if let auto = session.autoSkip(at: pos) { skipPast(auto); return }
         let segment = session.activeSkip(at: pos)
+        let upNext = session.upNext.visible
         #if os(iOS)
         if let segment {
             skipButton.configuration?.title = segment.label
             skipButton.onTap = { [weak self] in self?.skipPast(segment) }
         }
-        skipButton.setShown(segment != nil)
+        skipButton.setShown(segment != nil && !upNext)
+        if upNext { nextButton.configuration?.title = "Next Episode in \(session.upNext.secondsLeft)" }
+        nextButton.setShown(upNext)
         #else
-        // Apple TV: "Skip Intro" / "Skip Recap", or "More Like This" while a movie's credits roll, in the corner.
-        let key = segment?.label ?? (session.showsMoreLikeThisButton ? "more" : "")
+        // Apple TV corner button: Next Episode, Skip Intro / Skip Recap, or More Like This during a movie's credits.
+        let key = upNext ? "next" : segment?.label ?? (session.showsMoreLikeThisButton ? "more" : "")
         guard key != contextKey else { return }
         contextKey = key
-        if let segment {
+        if upNext {
+            contextualActions = [UIAction(title: "Next Episode", image: UIImage(systemName: "play.fill")) { [weak self] _ in
+                self?.session.playNext()
+            }]
+        } else if let segment {
             contextualActions = [UIAction(title: segment.label, image: UIImage(systemName: "forward.end.fill")) { [weak self] _ in
                 self?.skipPast(segment)
             }]
@@ -540,8 +630,14 @@ final class SkipState: ObservableObject {
     }
 }
 
-/// Intro and recap times from TheIntroDB (theintrodb.org): community-submitted, free, no key needed.
+/// Intro, recap and credits times from TheIntroDB (theintrodb.org): community-submitted, free, no key needed.
 enum IntroDB {
+    struct Result {
+        var segments: [SkipSegment] = []
+        /// When the end credits start, in seconds.
+        var creditsStart: Double?
+    }
+
     /// "tt0903747:1:2" -> (imdb, season, episode). Movies and local files give nil.
     static func episode(from videoId: String?) -> (imdb: String, season: Int, episode: Int)? {
         guard let parts = videoId?.split(separator: ":"), parts.count == 3, parts[0].hasPrefix("tt"),
@@ -549,38 +645,48 @@ enum IntroDB {
         return (String(parts[0]), season, episode)
     }
 
-    static func segments(imdb: String, season: Int, episode: Int, durationMs: Int?) async -> [SkipSegment] {
-        guard var components = URLComponents(string: "https://api.theintrodb.org/v4/media") else { return [] }
+    static func segments(imdb: String, season: Int, episode: Int, durationMs: Int?) async -> Result {
+        guard var components = URLComponents(string: "https://api.theintrodb.org/v4/media") else { return Result() }
         var query = [URLQueryItem(name: "imdb_id", value: imdb),
                      URLQueryItem(name: "season", value: String(season)),
                      URLQueryItem(name: "episode", value: String(episode))]
         // The file's length picks the right cut when an episode has more than one version.
         if let durationMs, durationMs >= 300_000 { query.append(URLQueryItem(name: "duration_ms", value: String(durationMs))) }
         components.queryItems = query
-        guard let url = components.url else { return [] }
+        guard let url = components.url else { return Result() }
         var request = URLRequest(url: url, timeoutInterval: 10)
         request.setValue("Watcher", forHTTPHeaderField: "User-Agent")
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
-              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return [] }
-        var out: [SkipSegment] = []
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return Result() }
+        var out = Result()
         for kind in [SkipSegment.Kind.recap, .intro] {
             for t in json[kind.rawValue] as? [[String: Any]] ?? [] {
                 let start = ((t["start_ms"] as? NSNumber)?.doubleValue ?? 0) / 1000  // null start = from 0:00
                 guard let endMs = (t["end_ms"] as? NSNumber)?.doubleValue else { continue }
                 let end = endMs / 1000
                 guard end > start + 3, end - start < 600 else { continue }
-                out.append(SkipSegment(kind: kind, start: start, end: end))
+                out.segments.append(SkipSegment(kind: kind, start: start, end: end))
             }
+        }
+        if let credits = (json["credits"] as? [[String: Any]])?.first,
+           let startMs = (credits["start_ms"] as? NSNumber)?.doubleValue {
+            out.creditsStart = startMs / 1000
         }
         return out
     }
 
-    /// The file's own chapters named like an intro or recap, for episodes TheIntroDB doesn't have.
-    static func segments(fromChapters chapters: [(title: String, time: Double)], duration: Double) -> [SkipSegment] {
-        var out: [SkipSegment] = []
+    /// The file's own chapters named like an intro, recap or end credits, for episodes TheIntroDB doesn't have.
+    static func segments(fromChapters chapters: [(title: String, time: Double)], duration: Double) -> Result {
+        var out = Result()
+        let total = max(duration, chapters.last?.time ?? 0)
         for (i, chapter) in chapters.enumerated() {
             let t = chapter.title.lowercased().trimmingCharacters(in: .whitespaces)
+            if out.creditsStart == nil, i > 0, total > 0, chapter.time > total * 0.5,
+               t.contains("credits") || t.contains("ending") || t == "ed" || t.contains("outro") {
+                out.creditsStart = chapter.time
+                continue
+            }
             let kind: SkipSegment.Kind
             if t.contains("recap") || t.contains("previously") { kind = .recap }
             else if t.contains("intro") || t.contains("opening") || t == "op" || t.contains("title sequence")
@@ -588,8 +694,59 @@ enum IntroDB {
             else { continue }
             let end = i + 1 < chapters.count ? chapters[i + 1].time : duration
             guard end > chapter.time + 3, end - chapter.time < 600 else { continue }
-            out.append(SkipSegment(kind: kind, start: chapter.time, end: end))
+            out.segments.append(SkipSegment(kind: kind, start: chapter.time, end: end))
         }
         return out
+    }
+}
+
+/// What the Next Episode card shows right now.
+final class UpNextState: ObservableObject {
+    @Published private(set) var visible = false
+    @Published private(set) var secondsLeft = 10
+    @Published private(set) var title = ""
+
+    func show(title: String, seconds: Int) {
+        self.title = title
+        secondsLeft = seconds
+        withAnimation(.easeInOut(duration: 0.25)) { visible = true }
+    }
+
+    func countDown() { secondsLeft = max(0, secondsLeft - 1) }
+
+    func hide() {
+        guard visible else { return }
+        withAnimation(.easeInOut(duration: 0.25)) { visible = false }
+    }
+}
+
+/// Finds the stream for the next episode the same way Play Best Match does, and builds its request.
+@MainActor
+enum UpNext {
+    static func request(for target: StreamTarget, model: AppModel) async -> PlaybackRequest? {
+        let addons = model.addons
+        let streams = StreamsModel()
+        await streams.load(addons: addons, type: target.meta.type, videoId: target.videoId)
+        guard let stream = streams.best, let url = stream.playURL else { return nil }
+        let type = target.meta.type
+        let videoId = target.videoId
+        let filename = stream.filename
+        let size = stream.videoSize
+        return PlaybackRequest(
+            url: url,
+            headers: stream.requestHeaders,
+            title: target.meta.name,
+            subtitle: target.subtitle,
+            filenameHint: filename,
+            startAt: model.resumePosition(itemId: target.meta.id, videoId: videoId) ?? 0,
+            seed: LibrarySeed(target.meta),
+            videoId: videoId,
+            nextVideoId: target.nextVideoId,
+            nextTarget: target.nextTarget,
+            subtitleLoader: {
+                await AddonClient.subtitles(addons: addons, type: type, videoId: videoId,
+                                            filename: filename, videoSize: size)
+            }
+        )
     }
 }

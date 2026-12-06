@@ -12,4 +12,9 @@ struct StreamTarget: Identifiable {
         return video.title.isEmpty ? video.episodeLabel : "\(video.episodeLabel) · \(video.title)"
     }
     var nextVideoId: String? { video.flatMap { meta.video(after: $0.id)?.id } }
+    /// The episode after this one, for Next Episode.
+    var nextTarget: StreamTarget? {
+        guard let video, let next = meta.video(after: video.id) else { return nil }
+        return StreamTarget(meta: meta, video: next)
+    }
 }
