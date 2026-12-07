@@ -97,7 +97,7 @@ final class PlaybackSession {
     /// When the Next Episode card appears: when the end credits start, or 30 seconds before the end.
     private var upNextStart: Double? {
         guard request.nextTarget != nil, duration > 300 else { return nil }
-        if let credits = introDBCredits ?? chapterCredits, credits > duration * 0.5, credits < duration - 5 { return credits }
+        if let credits = chapterCredits ?? introDBCredits, credits > duration * 0.5, credits < duration - 5 { return credits }
         return duration - 30
     }
 
@@ -149,8 +149,10 @@ final class PlaybackSession {
 
     /// Intro and recap times: TheIntroDB first, the file's own chapters for anything it doesn't have.
     var skipSegments: [SkipSegment] {
-        let kinds = Set(introDBSegments.map(\.kind))
-        return (introDBSegments + chapterSegments.filter { !kinds.contains($0.kind) }).sorted { $0.start < $1.start }
+        // The file's own chapters are timed to this exact release; the databases are timed to
+        // one particular release and can be off by a few seconds on others.
+        let kinds = Set(chapterSegments.map(\.kind))
+        return (chapterSegments + introDBSegments.filter { !kinds.contains($0.kind) }).sorted { $0.start < $1.start }
     }
 
     func addChapterSegments(_ result: IntroDB.Result) {
@@ -645,7 +647,58 @@ enum IntroDB {
         return (String(parts[0]), season, episode)
     }
 
+    /// Both community databases, asked at once. TheIntroDB first; IntroDB.app fills whatever it lacks.
     static func segments(imdb: String, season: Int, episode: Int, durationMs: Int?) async -> Result {
+        async let primary = theIntroDB(imdb: imdb, season: season, episode: episode, durationMs: durationMs)
+        async let secondary = introDBApp(imdb: imdb, season: season, episode: episode)
+        var out = await primary
+        let extra = await secondary
+        let have = Set(out.segments.map(\.kind))
+        out.segments += extra.segments.filter { !have.contains($0.kind) }
+        if out.creditsStart == nil { out.creditsStart = extra.creditsStart }
+        return out
+    }
+
+    /// IntroDB.app (introdb.app): a second free, keyless community database.
+    private static func introDBApp(imdb: String, season: Int, episode: Int) async -> Result {
+        guard var components = URLComponents(string: "https://api.introdb.app/segments") else { return Result() }
+        components.queryItems = [URLQueryItem(name: "imdb_id", value: imdb),
+                                 URLQueryItem(name: "season", value: String(season)),
+                                 URLQueryItem(name: "episode", value: String(episode))]
+        guard let url = components.url else { return Result() }
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.setValue("Watcher", forHTTPHeaderField: "User-Agent")
+        guard let json = await fetchJSON(request) else { return Result() }
+        var out = Result()
+        for kind in [SkipSegment.Kind.recap, .intro] {
+            guard let t = json[kind.rawValue] as? [String: Any],
+                  let endMs = (t["end_ms"] as? NSNumber)?.doubleValue else { continue }
+            let start = ((t["start_ms"] as? NSNumber)?.doubleValue ?? 0) / 1000
+            let end = endMs / 1000
+            guard end > start + 3, end - start < 600 else { continue }
+            out.segments.append(SkipSegment(kind: kind, start: start, end: end))
+        }
+        if let outro = json["outro"] as? [String: Any], let startMs = (outro["start_ms"] as? NSNumber)?.doubleValue {
+            out.creditsStart = startMs / 1000
+        }
+        return out
+    }
+
+    /// A GET that returns a JSON object. One retry after a short pause: a single dropped
+    /// request would otherwise leave the whole episode without Skip Intro.
+    private static func fetchJSON(_ request: URLRequest) async -> [String: Any]? {
+        for attempt in 0..<2 {
+            if attempt > 0 { try? await Task.sleep(for: .seconds(2)) }
+            guard let (data, response) = try? await URLSession.shared.data(for: request) else { continue }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 404 { return nil }   // the database doesn't have this episode
+            guard status == 200, let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
+            return json
+        }
+        return nil
+    }
+
+    private static func theIntroDB(imdb: String, season: Int, episode: Int, durationMs: Int?) async -> Result {
         guard var components = URLComponents(string: "https://api.theintrodb.org/v4/media") else { return Result() }
         var query = [URLQueryItem(name: "imdb_id", value: imdb),
                      URLQueryItem(name: "season", value: String(season)),
@@ -656,9 +709,7 @@ enum IntroDB {
         guard let url = components.url else { return Result() }
         var request = URLRequest(url: url, timeoutInterval: 10)
         request.setValue("Watcher", forHTTPHeaderField: "User-Agent")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return Result() }
+        guard let json = await fetchJSON(request) else { return Result() }
         var out = Result()
         for kind in [SkipSegment.Kind.recap, .intro] {
             for t in json[kind.rawValue] as? [[String: Any]] ?? [] {
