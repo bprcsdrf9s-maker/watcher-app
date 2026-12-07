@@ -152,8 +152,15 @@ final class PlaybackSession {
         // The file's own chapters are timed to this exact release; the databases are timed to
         // one particular release and can be off by a few seconds on others.
         let kinds = Set(chapterSegments.map(\.kind))
-        return (chapterSegments + introDBSegments.filter { !kinds.contains($0.kind) }).sorted { $0.start < $1.start }
+        var list = chapterSegments + introDBSegments.filter { !kinds.contains($0.kind) }
+        // Found by recognising the theme music in this very file: the most exact of all.
+        if let detectedIntro { list = list.filter { $0.kind != .intro } + [detectedIntro] }
+        return list.sorted { $0.start < $1.start }
     }
+
+    /// The intro found by the theme-music detector, timed to this exact file.
+    private(set) var detectedIntro: SkipSegment?
+    func setDetectedIntro(_ segment: SkipSegment) { detectedIntro = segment }
 
     func addChapterSegments(_ result: IntroDB.Result) {
         chapterSegments = result.segments

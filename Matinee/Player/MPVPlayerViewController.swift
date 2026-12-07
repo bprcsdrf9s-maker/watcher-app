@@ -9,6 +9,7 @@ final class MPVPlayerViewController: UIViewController {
     let session: PlaybackSession
     let player = MPVPlayer()
     private let skipState = SkipState()
+    private var introDetector: IntroDetector?
     var onClose: (() -> Void)?
 
     private let startAt: Double
@@ -111,6 +112,7 @@ final class MPVPlayerViewController: UIViewController {
             .first()
             .sink { _ in BadStreams.mark(failedURL) }
         player.start(url: request.url, headers: request.headers, startAt: startAt, options: options)
+        startIntroDetection()
 
         // AirPods: press to play/pause, take one out to pause, put it back to resume.
         headphones = HeadphoneControls(
@@ -219,6 +221,19 @@ final class MPVPlayerViewController: UIViewController {
         session.addChapterSegments(IntroDB.segments(fromChapters: player.chapters(), duration: player.duration))
     }
 
+    /// Listens for the show's theme music in what the player has already downloaded, so
+    /// Skip Intro is timed to this exact file.
+    private func startIntroDetection() {
+        guard !session.isMovie, let videoId = session.request.videoId else { return }
+        let parts = videoId.split(separator: ":")
+        guard parts.count == 3 else { return }
+        let show = session.request.seed?.id ?? String(parts[0])
+        introDetector = IntroDetector(player: player, show: show, videoId: videoId, startAt: startAt) { [weak self] segment in
+            self?.session.setDetectedIntro(segment)
+        }
+        introDetector?.start()
+    }
+
     private func loadAddonSubtitles() {
         guard !addedSubtitles, let loader = session.request.subtitleLoader else { return }
         addedSubtitles = true
@@ -260,6 +275,7 @@ final class MPVPlayerViewController: UIViewController {
         headphones = nil
         NotificationCenter.default.removeObserver(self)
         pip?.stop()
+        introDetector?.stop()
         player.shutdown()
         onClose?()
         dismiss(animated: true)

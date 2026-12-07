@@ -24,6 +24,7 @@ final class MPVPlayerViewController: UIViewController {
     private weak var displayManager: AVDisplayManager?
     private lazy var scrub = TVScrubber(player: player)
     private let skipState = SkipState()
+    private var introDetector: IntroDetector?
     private var headphones: HeadphoneControls?
 
     init(session: PlaybackSession, startAt: Double, notice: String?) {
@@ -120,6 +121,7 @@ final class MPVPlayerViewController: UIViewController {
             .removeDuplicates()
             .sink { [weak self] fps in self?.matchFrameRate(fps) }
         player.start(url: request.url, headers: request.headers, startAt: startAt, options: options)
+        startIntroDetection()
 
         // AirPods connected to the Apple TV: press the stem to play or pause.
         headphones = HeadphoneControls(
@@ -189,6 +191,19 @@ final class MPVPlayerViewController: UIViewController {
         session.addChapterSegments(IntroDB.segments(fromChapters: player.chapters(), duration: player.duration))
     }
 
+    /// Listens for the show's theme music in what the player has already downloaded, so
+    /// Skip Intro is timed to this exact file.
+    private func startIntroDetection() {
+        guard !session.isMovie, let videoId = session.request.videoId else { return }
+        let parts = videoId.split(separator: ":")
+        guard parts.count == 3 else { return }
+        let show = session.request.seed?.id ?? String(parts[0])
+        introDetector = IntroDetector(player: player, show: show, videoId: videoId, startAt: startAt) { [weak self] segment in
+            self?.session.setDetectedIntro(segment)
+        }
+        introDetector?.start()
+    }
+
     private func loadAddonSubtitles() {
         guard !addedSubtitles, let loader = session.request.subtitleLoader else { return }
         addedSubtitles = true
@@ -249,6 +264,7 @@ final class MPVPlayerViewController: UIViewController {
         headphones?.invalidate()
         headphones = nil
         NotificationCenter.default.removeObserver(self)
+        introDetector?.stop()
         player.shutdown()
         onClose?()
     }

@@ -249,6 +249,42 @@ final class MPVPlayer: ObservableObject {
         }
     }
 
+    // MARK: Intro detection helpers (any thread; serialised with mpv's own shutdown)
+
+    /// How far into the file the player has downloaded (end of its demuxer cache), in seconds.
+    func cachedUntil() -> Double? {
+        eventQueue.sync {
+            guard let h = mpv else { return nil }
+            var value: Double = 0
+            return mpv_get_property(h, "demuxer-cache-time", MPV_FORMAT_DOUBLE, &value) >= 0 ? value : nil
+        }
+    }
+
+    /// Average bytes per second of the file, from its size and length.
+    func fileBytesPerSecond() -> Double? {
+        eventQueue.sync {
+            guard let h = mpv else { return nil }
+            var size: Int64 = 0
+            var length: Double = 0
+            guard mpv_get_property(h, "file-size", MPV_FORMAT_INT64, &size) >= 0,
+                  mpv_get_property(h, "duration", MPV_FORMAT_DOUBLE, &length) >= 0,
+                  size > 0, length > 0 else { return nil }
+            return Double(size) / length
+        }
+    }
+
+    /// Writes the already-downloaded part of the file between two times to a local file. No network.
+    func dumpCache(from: Double, to: Double, path: String) -> Bool {
+        eventQueue.sync {
+            guard let h = mpv else { return false }
+            let args = ["dump-cache", String(format: "%.3f", from), String(format: "%.3f", to), path]
+            var cargs: [UnsafePointer<CChar>?] = args.map { UnsafePointer(strdup($0)) }
+            cargs.append(nil)
+            defer { for p in cargs where p != nil { free(UnsafeMutablePointer(mutating: p)) } }
+            return mpv_command(h, &cargs) >= 0 && FileManager.default.fileExists(atPath: path)
+        }
+    }
+
     // MARK: Picture in Picture (iPhone/iPad)
     //
     // mpv normally draws straight into the Metal layer, which iOS can't float in a PiP window.
