@@ -215,6 +215,9 @@ final class MPVPlayer: ObservableObject {
         guard margins.x != x || margins.y != y else { return }
         margins = (x, y)
         guard let h = mpv else { return }
+        #if os(iOS)
+        if pipRender != nil { return }   // PiP frames have no margins; they come back when PiP ends
+        #endif
         applyMargins { name, value in mpv_set_property_string(h, name, value) }
         // Re-setting zoom forces mpv to recompute the video rect and redraw, even while paused.
         let zoom = getString(h, "video-zoom") ?? "0"
@@ -349,6 +352,11 @@ final class MPVPlayer: ObservableObject {
             guard self.mpv == h else { return }
             // Software rendering needs decoded frames in memory.
             mpv_set_property_string(h, "hwdec", hwdec ? "videotoolbox-copy" : "no")
+            // The margins only fit the picture into the square Metal layer; in PiP they would
+            // shrink it inside a black frame. The PiP frames are sized to the video itself.
+            for side in ["left", "right", "top", "bottom"] {
+                mpv_set_property_string(h, "video-margin-ratio-\(side)", "0")
+            }
             mpv_set_property_string(h, "vo", "libmpv")
         }
     }
@@ -358,6 +366,7 @@ final class MPVPlayer: ObservableObject {
         let hwdec = hardwareDecoding
         commandQueue.async {
             guard self.mpv == h else { return }
+            self.applyMargins { name, value in mpv_set_property_string(h, name, value) }
             mpv_set_property_string(h, "vo", "gpu-next")
             mpv_set_property_string(h, "hwdec", hwdec ? "videotoolbox" : "no")
             self.pipQueue.async { self.freePipRenderOnQueue() }
