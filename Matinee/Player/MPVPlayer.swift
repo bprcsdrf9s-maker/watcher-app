@@ -3,6 +3,7 @@ import UIKit
 import Combine
 import Libmpv
 import CoreVideo
+import Accelerate
 
 struct MPVTrack: Identifiable, Hashable {
     let id: Int
@@ -262,6 +263,73 @@ final class MPVPlayer: ObservableObject {
     private let pipFormat = strdup("bgra")
 
     var isRenderingForPip: Bool { pipRender != nil }
+
+    /// One still frame of the current video for the PiP layer, without leaving the Metal output.
+    /// With a frame already in place, iOS can start PiP by itself when the app is swiped away.
+    func capturePipPreview() {
+        pipQueue.async {
+            guard self.pipRender == nil, let h = self.mpv, let buffer = self.snapshot(h) else { return }
+            self.onPipFrame?(buffer)
+        }
+    }
+
+    private func snapshot(_ h: OpaquePointer) -> CVPixelBuffer? {
+        // Newer mpv takes a pixel format; older builds only know their default (bgr0).
+        guard let shot = screenshotRaw(h, ["screenshot-raw", "video", "bgra"]) ?? screenshotRaw(h, ["screenshot-raw", "video"])
+        else { return nil }
+        defer { shot.free() }
+        let width = min(shot.width, 1280) & ~1
+        let height = max(2, (width * shot.height / shot.width) & ~1)
+        guard let buffer = pipBuffer(width: width, height: height) else { return nil }
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        var src = vImage_Buffer(data: shot.data, height: vImagePixelCount(shot.height),
+                                width: vImagePixelCount(shot.width), rowBytes: shot.stride)
+        var dst = vImage_Buffer(data: CVPixelBufferGetBaseAddress(buffer), height: vImagePixelCount(height),
+                                width: vImagePixelCount(width), rowBytes: CVPixelBufferGetBytesPerRow(buffer))
+        guard vImageScale_ARGB8888(&src, &dst, nil, vImage_Flags(kvImageNoFlags)) == kvImageNoError else { return nil }
+        // bgr0 leaves the 4th byte at 0; make every pixel opaque.
+        if shot.format != "bgra" {
+            _ = vImageOverwriteChannelsWithScalar_ARGB8888(255, &dst, &dst, 0x1, vImage_Flags(kvImageNoFlags))
+        }
+        return buffer
+    }
+
+    private struct RawShot {
+        var node: mpv_node
+        let width: Int, height: Int, stride: Int
+        let data: UnsafeMutableRawPointer
+        let format: String
+        func free() { var n = node; mpv_free_node_contents(&n) }
+    }
+
+    private func screenshotRaw(_ h: OpaquePointer, _ args: [String]) -> RawShot? {
+        var cargs: [UnsafePointer<CChar>?] = args.map { UnsafePointer(strdup($0)) }
+        cargs.append(nil)
+        defer { for p in cargs where p != nil { free(UnsafeMutablePointer(mutating: p)) } }
+        var node = mpv_node()
+        guard mpv_command_ret(h, &cargs, &node) >= 0 else { return nil }
+        guard node.format == MPV_FORMAT_NODE_MAP, let list = node.u.list?.pointee,
+              let keys = list.keys, let values = list.values else {
+            mpv_free_node_contents(&node); return nil
+        }
+        var width = 0, height = 0, stride = 0, format = ""
+        var data: UnsafeMutableRawPointer?
+        for i in 0..<Int(list.num) {
+            guard let key = keys[i] else { continue }
+            let value = values[i]
+            switch String(cString: key) {
+            case "w": width = Int(value.u.int64)
+            case "h": height = Int(value.u.int64)
+            case "stride": stride = Int(value.u.int64)
+            case "format": if value.format == MPV_FORMAT_STRING, let s = value.u.string { format = String(cString: s) }
+            case "data": if value.format == MPV_FORMAT_BYTE_ARRAY, let ba = value.u.ba { data = ba.pointee.data }
+            default: break
+            }
+        }
+        guard width > 16, height > 16, stride >= width * 4, let data else { mpv_free_node_contents(&node); return nil }
+        return RawShot(node: node, width: width, height: height, stride: stride, data: data, format: format)
+    }
 
     func startPictureInPictureRendering() {
         guard let h = mpv, pipRender == nil else { return }

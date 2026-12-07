@@ -86,7 +86,9 @@ final class MPVPlayerViewController: UIViewController {
         moreButton.onTap = { [weak self] in self?.session.openMoreLikeThis() }
         if let pip {
             pip.displayLayer.frame = videoView.bounds
-            videoView.layer.addSublayer(pip.displayLayer)   // above the Metal layer; hidden unless PiP is on
+            // Under the Metal layer: out of sight, but on screen with a recent frame, so iOS can
+            // take it into PiP when the app is swiped away.
+            videoView.layer.insertSublayer(pip.displayLayer, below: player.layer)
             pip.onStop = { [weak self] _ in self?.view.setNeedsLayout() }
         }
         session.requestClose = { [weak self] in self?.close() }
@@ -196,6 +198,7 @@ final class MPVPlayerViewController: UIViewController {
         moreButton.setShown(session.showsMoreLikeThisButton)
         updateSkip()
         pip?.syncTimebase()
+        pip?.refreshPreview()
     }
 
     private func updateSkip() {
@@ -607,6 +610,8 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
     private var format: CMVideoFormatDescription?
     private var waitingToStart = false
     private var restoring = false
+    private var nextPreview = Date.distantPast
+    private var lastPaused: Bool?
 
     init?(player: MPVPlayer) {
         guard AVPictureInPictureController.isPictureInPictureSupported() else { return nil }
@@ -618,10 +623,11 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
         super.init()
         displayLayer.videoGravity = .resizeAspect
         displayLayer.controlTimebase = timebase
-        displayLayer.isHidden = true
         let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: displayLayer, playbackDelegate: self)
         let pip = AVPictureInPictureController(contentSource: source)
         pip.delegate = self
+        // Swipe home while a video plays and it goes into PiP, like Apple's player.
+        pip.canStartPictureInPictureAutomaticallyFromInline = true
         controller = pip
         player.onPipFrame = { [weak self] buffer in self?.enqueue(buffer) }
     }
@@ -630,7 +636,6 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
     func start() {
         guard let player, let controller, !controller.isPictureInPictureActive, !waitingToStart else { return }
         syncTimebase()
-        displayLayer.isHidden = false
         waitingToStart = true
         player.startPictureInPictureRendering()
         tryStart(attempt: 0)
@@ -646,8 +651,21 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
         guard let player else { return }
         CMTimebaseSetTime(timebase, time: CMTime(seconds: max(0, player.position), preferredTimescale: 600))
         CMTimebaseSetRate(timebase, rate: player.paused ? 0 : 1)
+        // iOS only offers automatic PiP while it knows the video is playing.
+        if lastPaused != player.paused {
+            lastPaused = player.paused
+            controller?.invalidatePlaybackState()
+        }
     }
 
+    /// Every few seconds of playback, puts a fresh still frame in the PiP layer, so a swipe home
+    /// has something to start from. Cheap: one downscaled frame per 4 s, only while playing.
+    func refreshPreview() {
+        guard let player, player.started, !player.paused, !isActive, !waitingToStart,
+              !player.isRenderingForPip, Date() >= nextPreview else { return }
+        nextPreview = Date().addingTimeInterval(4)
+        player.capturePipPreview()
+    }
     private func tryStart(attempt: Int) {
         guard waitingToStart, let controller else { return }
         if controller.isPictureInPicturePossible, displayLayer.sampleBufferRenderer.status != .failed, format != nil {
@@ -687,14 +705,22 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
     private func finish(restored: Bool) {
         player?.stopPictureInPictureRendering()
         displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
-        displayLayer.isHidden = true
         format = nil
+        nextPreview = .distantPast   // refill the layer so the next swipe home works too
         // Closing the PiP window with its X stops the video, like Apple's player.
         if !restored { player?.pause() }
         onStop?(restored)
     }
 
     // MARK: AVPictureInPictureControllerDelegate
+
+    func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        // Started by a swipe home (not the button): switch mpv to frames for the PiP window now.
+        guard let player, !player.isRenderingForPip else { return }
+        waitingToStart = false
+        syncTimebase()
+        player.startPictureInPictureRendering()
+    }
 
     func pictureInPictureController(_ controller: AVPictureInPictureController,
                                     failedToStartPictureInPictureWithError error: Error) {
