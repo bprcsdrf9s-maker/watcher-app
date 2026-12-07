@@ -1,6 +1,8 @@
 import SwiftUI
 import UIKit
 import Combine
+import AVKit
+import CoreMedia
 
 /// Full-screen mpv player: a Metal video layer with SwiftUI controls on top.
 final class MPVPlayerViewController: UIViewController {
@@ -21,6 +23,7 @@ final class MPVPlayerViewController: UIViewController {
     private var rotating = false
     private var headphones: HeadphoneControls?
     private let moreButton = PostPlayButton.make()
+    private lazy var pip: MPVPictureInPicture? = MPVPictureInPicture(player: player)
 
     init(session: PlaybackSession, startAt: Double, notice: String?) {
         self.session = session
@@ -68,7 +71,9 @@ final class MPVPlayerViewController: UIViewController {
             onSkipSegment: { [weak self] segment in self?.skipPast(segment) },
             upNext: session.upNext,
             onPlayNext: { [weak self] in self?.session.playNext() },
-            onDismissUpNext: { [weak self] in self?.session.dismissUpNext() }
+            onDismissUpNext: { [weak self] in self?.session.dismissUpNext() },
+            canPictureInPicture: pip != nil,
+            onPictureInPicture: { [weak self] in self?.pip?.start() }
         )
         let host = UIHostingController(rootView: controls)
         host.view.backgroundColor = .clear
@@ -79,6 +84,11 @@ final class MPVPlayerViewController: UIViewController {
         host.didMove(toParent: self)
         moreButton.pin(in: view)
         moreButton.onTap = { [weak self] in self?.session.openMoreLikeThis() }
+        if let pip {
+            pip.displayLayer.frame = videoView.bounds
+            videoView.layer.addSublayer(pip.displayLayer)   // above the Metal layer; hidden unless PiP is on
+            pip.onStop = { [weak self] _ in self?.view.setNeedsLayout() }
+        }
         session.requestClose = { [weak self] in self?.close() }
 
         let defaults = UserDefaults.standard
@@ -158,6 +168,7 @@ final class MPVPlayerViewController: UIViewController {
         player.layer.frame = frame
         player.layer.contentsScale = scale
         player.layer.drawableSize = pixels
+        pip?.displayLayer.frame = bounds
         CATransaction.commit()
         player.setVisibleMargins(x: Double((side - bounds.width) / 2 / side),
                                  y: Double((side - bounds.height) / 2 / side))
@@ -184,6 +195,7 @@ final class MPVPlayerViewController: UIViewController {
                            playing: !player.paused && !player.buffering)
         moreButton.setShown(session.showsMoreLikeThisButton)
         updateSkip()
+        pip?.syncTimebase()
     }
 
     private func updateSkip() {
@@ -223,11 +235,14 @@ final class MPVPlayerViewController: UIViewController {
     }
 
     @objc private func didEnterBackground() {
+        // Picture in Picture keeps playing outside the app.
+        if pip?.isActive == true || player.isRenderingForPip { return }
         player.pause()
         player.setVideoEnabled(false)
     }
 
     @objc private func willEnterForeground() {
+        if pip?.isActive == true || player.isRenderingForPip { return }
         player.setVideoEnabled(true)
         outputPixels = player.layer.drawableSize
     }
@@ -241,6 +256,7 @@ final class MPVPlayerViewController: UIViewController {
         headphones?.invalidate()
         headphones = nil
         NotificationCenter.default.removeObserver(self)
+        pip?.stop()
         player.shutdown()
         onClose?()
         dismiss(animated: true)
@@ -274,6 +290,8 @@ struct MPVControlsView: View {
     @ObservedObject var upNext: UpNextState
     let onPlayNext: () -> Void
     let onDismissUpNext: () -> Void
+    let canPictureInPicture: Bool
+    let onPictureInPicture: () -> Void
 
     @AppStorage(Pref.skipSeconds) private var skipSeconds = 10
     @State private var visible = true
@@ -429,6 +447,12 @@ struct MPVControlsView: View {
                     if let subtitle { Text(subtitle).font(.caption).opacity(0.75).lineLimit(1) }
                 }
                 Spacer()
+                if canPictureInPicture {
+                    Button(action: onPictureInPicture) {
+                        Image(systemName: "pip.enter").font(.title3).frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Picture in Picture")
+                }
                 trackMenu
                 speedMenu
                 if canHandOff {
@@ -563,5 +587,163 @@ struct MPVControlsView: View {
         .padding(30)
         .frame(maxWidth: 460)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
+    }
+}
+
+// MARK: - Picture in Picture for mpv
+
+/// Floats mpv's video in an iOS Picture in Picture window, with play/pause and skip buttons.
+/// mpv's frames go into an AVSampleBufferDisplayLayer, which iOS can move into the PiP window.
+final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
+                                 AVPictureInPictureSampleBufferPlaybackDelegate {
+    let displayLayer = AVSampleBufferDisplayLayer()
+    /// Called on the main thread when PiP ends; true when the user tapped "back to app".
+    var onStop: ((Bool) -> Void)?
+    var isActive: Bool { controller?.isPictureInPictureActive ?? false }
+
+    private weak var player: MPVPlayer?
+    private var controller: AVPictureInPictureController?
+    private let timebase: CMTimebase
+    private var format: CMVideoFormatDescription?
+    private var waitingToStart = false
+    private var restoring = false
+
+    init?(player: MPVPlayer) {
+        guard AVPictureInPictureController.isPictureInPictureSupported() else { return nil }
+        var tb: CMTimebase?
+        CMTimebaseCreateWithSourceClock(allocator: kCFAllocatorDefault, sourceClock: CMClockGetHostTimeClock(), timebaseOut: &tb)
+        guard let tb else { return nil }
+        timebase = tb
+        self.player = player
+        super.init()
+        displayLayer.videoGravity = .resizeAspect
+        displayLayer.controlTimebase = timebase
+        displayLayer.isHidden = true
+        let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: displayLayer, playbackDelegate: self)
+        let pip = AVPictureInPictureController(contentSource: source)
+        pip.delegate = self
+        controller = pip
+        player.onPipFrame = { [weak self] buffer in self?.enqueue(buffer) }
+    }
+
+    /// PiP button: switch mpv to frames for the PiP layer, then open the window once the first frame is up.
+    func start() {
+        guard let player, let controller, !controller.isPictureInPictureActive, !waitingToStart else { return }
+        syncTimebase()
+        displayLayer.isHidden = false
+        waitingToStart = true
+        player.startPictureInPictureRendering()
+        tryStart(attempt: 0)
+    }
+
+    func stop() {
+        waitingToStart = false
+        if controller?.isPictureInPictureActive == true { controller?.stopPictureInPicture() } else { finish(restored: true) }
+    }
+
+    /// Keeps the PiP window's progress bar in step with mpv. Cheap; called once a second.
+    func syncTimebase() {
+        guard let player else { return }
+        CMTimebaseSetTime(timebase, time: CMTime(seconds: max(0, player.position), preferredTimescale: 600))
+        CMTimebaseSetRate(timebase, rate: player.paused ? 0 : 1)
+    }
+
+    private func tryStart(attempt: Int) {
+        guard waitingToStart, let controller else { return }
+        if controller.isPictureInPicturePossible, displayLayer.sampleBufferRenderer.status != .failed, format != nil {
+            waitingToStart = false
+            controller.startPictureInPicture()
+        } else if attempt < 30 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.tryStart(attempt: attempt + 1) }
+        } else {
+            // Never got going (no video yet?): go back to the normal player.
+            waitingToStart = false
+            finish(restored: true)
+        }
+    }
+
+    private func enqueue(_ buffer: CVPixelBuffer) {
+        if format == nil || !CMVideoFormatDescriptionMatchesImageBuffer(format!, imageBuffer: buffer) {
+            var fd: CMVideoFormatDescription?
+            CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buffer, formatDescriptionOut: &fd)
+            format = fd
+        }
+        guard let format else { return }
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMTimebaseGetTime(timebase), decodeTimeStamp: .invalid)
+        var sample: CMSampleBuffer?
+        CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buffer, formatDescription: format,
+                                                 sampleTiming: &timing, sampleBufferOut: &sample)
+        guard let sample else { return }
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true), CFArrayGetCount(attachments) > 0 {
+            let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+            CFDictionarySetValue(dict, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                                 Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+        }
+        let renderer = displayLayer.sampleBufferRenderer
+        if renderer.requiresFlushToResumeDecoding { renderer.flush() }
+        renderer.enqueue(sample)
+    }
+
+    private func finish(restored: Bool) {
+        player?.stopPictureInPictureRendering()
+        displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        displayLayer.isHidden = true
+        format = nil
+        // Closing the PiP window with its X stops the video, like Apple's player.
+        if !restored { player?.pause() }
+        onStop?(restored)
+    }
+
+    // MARK: AVPictureInPictureControllerDelegate
+
+    func pictureInPictureController(_ controller: AVPictureInPictureController,
+                                    failedToStartPictureInPictureWithError error: Error) {
+        finish(restored: true)
+    }
+
+    func pictureInPictureController(_ controller: AVPictureInPictureController,
+                                    restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        restoring = true
+        completionHandler(true)
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
+        let restored = restoring
+        restoring = false
+        finish(restored: restored)
+    }
+
+    // MARK: AVPictureInPictureSampleBufferPlaybackDelegate
+
+    func pictureInPictureController(_ controller: AVPictureInPictureController, setPlaying playing: Bool) {
+        DispatchQueue.main.async {
+            if playing { self.player?.play() } else { self.player?.pause() }
+            CMTimebaseSetRate(self.timebase, rate: playing ? 1 : 0)
+            controller.invalidatePlaybackState()
+        }
+    }
+
+    func pictureInPictureControllerTimeRangeForPlayback(_ controller: AVPictureInPictureController) -> CMTimeRange {
+        let duration = player?.duration ?? 0
+        guard duration > 0 else { return CMTimeRange(start: .negativeInfinity, duration: .positiveInfinity) }
+        return CMTimeRange(start: .zero, duration: CMTime(seconds: duration, preferredTimescale: 600))
+    }
+
+    func pictureInPictureControllerIsPlaybackPaused(_ controller: AVPictureInPictureController) -> Bool {
+        player?.paused ?? true
+    }
+
+    func pictureInPictureController(_ controller: AVPictureInPictureController,
+                                    didTransitionToRenderSize newRenderSize: CMVideoDimensions) {}
+
+    func pictureInPictureController(_ controller: AVPictureInPictureController, skipByInterval skipInterval: CMTime,
+                                    completion completionHandler: @escaping () -> Void) {
+        DispatchQueue.main.async {
+            self.player?.skip(skipInterval.seconds)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                self.syncTimebase()
+                completionHandler()
+            }
+        }
     }
 }

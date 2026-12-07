@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import Combine
 import Libmpv
+import CoreVideo
 
 struct MPVTrack: Identifiable, Hashable {
     let id: Int
@@ -59,6 +60,7 @@ final class MPVPlayer: ObservableObject {
     private var mpv: OpaquePointer?
     private let eventQueue = DispatchQueue(label: "matinee.mpv.events", qos: .userInitiated)
     private let commandQueue = DispatchQueue(label: "matinee.mpv.commands", qos: .userInitiated)
+    private var hardwareDecoding = true
 
     struct Options {
         var hardwareDecoding = true
@@ -92,6 +94,7 @@ final class MPVPlayer: ObservableObject {
         set("vo", "gpu-next")
         set("gpu-api", "vulkan")
         set("gpu-context", "moltenvk")
+        hardwareDecoding = options.hardwareDecoding
         set("hwdec", options.hardwareDecoding ? "videotoolbox" : "no")
         set("video-rotate", "no")
         set("sub-use-margins", "no")
@@ -152,6 +155,9 @@ final class MPVPlayer: ObservableObject {
     /// so the wakeup callback never sees a freed object.
     func shutdown() {
         guard let h = mpv else { return }
+        #if os(iOS)
+        freePipRender()   // the renderer has to go before mpv itself
+        #endif
         mpv = nil
         eventQueue.async { [self] in
             mpv_set_wakeup_callback(h, nil, nil)
@@ -238,6 +244,126 @@ final class MPVPlayer: ObservableObject {
             return (getString(h, "chapter-list/\(i)/title") ?? "", t)
         }
     }
+
+    // MARK: Picture in Picture (iPhone/iPad)
+    //
+    // mpv normally draws straight into the Metal layer, which iOS can't float in a PiP window.
+    // While PiP is on, mpv switches to its software renderer and hands each frame to
+    // MPVPictureInPicture as a pixel buffer; turning PiP off switches back to the Metal output.
+
+    #if os(iOS)
+    /// Called on a background queue with each new frame while PiP rendering is on.
+    var onPipFrame: ((CVPixelBuffer) -> Void)?
+    private var pipRender: OpaquePointer?
+    private let pipQueue = DispatchQueue(label: "matinee.mpv.pip", qos: .userInteractive)
+    private var pipPool: CVPixelBufferPool?
+    private var pipPoolSize = (0, 0)
+    private let pipAPI = strdup("sw")
+    private let pipFormat = strdup("bgra")
+
+    var isRenderingForPip: Bool { pipRender != nil }
+
+    func startPictureInPictureRendering() {
+        guard let h = mpv, pipRender == nil else { return }
+        var params = [
+            mpv_render_param(type: MPV_RENDER_PARAM_API_TYPE, data: UnsafeMutableRawPointer(pipAPI)),
+            mpv_render_param(type: MPV_RENDER_PARAM_INVALID, data: nil),
+        ]
+        var ctx: OpaquePointer?
+        guard mpv_render_context_create(&ctx, h, &params) >= 0, let ctx else { return }
+        pipRender = ctx
+        mpv_render_context_set_update_callback(ctx, { raw in
+            guard let raw else { return }
+            Unmanaged<MPVPlayer>.fromOpaque(raw).takeUnretainedValue().pipFrameMayBeReady()
+        }, Unmanaged.passUnretained(self).toOpaque())
+        let hwdec = hardwareDecoding
+        commandQueue.async {
+            guard self.mpv == h else { return }
+            // Software rendering needs decoded frames in memory.
+            mpv_set_property_string(h, "hwdec", hwdec ? "videotoolbox-copy" : "no")
+            mpv_set_property_string(h, "vo", "libmpv")
+        }
+    }
+
+    func stopPictureInPictureRendering() {
+        guard let h = mpv, pipRender != nil else { return }
+        let hwdec = hardwareDecoding
+        commandQueue.async {
+            guard self.mpv == h else { return }
+            mpv_set_property_string(h, "vo", "gpu-next")
+            mpv_set_property_string(h, "hwdec", hwdec ? "videotoolbox" : "no")
+            self.pipQueue.async { self.freePipRenderOnQueue() }
+        }
+    }
+
+    private func freePipRender() {
+        pipQueue.sync { freePipRenderOnQueue() }
+    }
+
+    private func freePipRenderOnQueue() {
+        guard let ctx = pipRender else { return }
+        pipRender = nil
+        mpv_render_context_set_update_callback(ctx, nil, nil)
+        mpv_render_context_free(ctx)
+        pipPool = nil
+        pipPoolSize = (0, 0)
+    }
+
+    private func pipFrameMayBeReady() {
+        pipQueue.async {
+            guard let ctx = self.pipRender, let h = self.mpv else { return }
+            let flags = mpv_render_context_update(ctx)
+            guard flags & UInt64(MPV_RENDER_UPDATE_FRAME.rawValue) != 0 else { return }
+            self.renderPipFrame(ctx, h)
+        }
+    }
+
+    private func renderPipFrame(_ ctx: OpaquePointer, _ h: OpaquePointer) {
+        let dw = getInt(h, "dwidth"), dh = getInt(h, "dheight")
+        guard dw > 16, dh > 16 else { return }
+        // PiP windows are small: up to 1280 px wide keeps it sharp without much CPU.
+        let width = min(dw, 1280) & ~1
+        let height = max(2, (width * dh / dw) & ~1)
+        guard let buffer = pipBuffer(width: width, height: height) else { return }
+        CVPixelBufferLockBaseAddress(buffer, [])
+        var size: [Int32] = [Int32(width), Int32(height)]
+        var stride = CVPixelBufferGetBytesPerRow(buffer)
+        let base = CVPixelBufferGetBaseAddress(buffer)
+        size.withUnsafeMutableBufferPointer { sizePtr in
+            withUnsafeMutablePointer(to: &stride) { stridePtr in
+                var params = [
+                    mpv_render_param(type: MPV_RENDER_PARAM_SW_SIZE, data: UnsafeMutableRawPointer(sizePtr.baseAddress)),
+                    mpv_render_param(type: MPV_RENDER_PARAM_SW_FORMAT, data: UnsafeMutableRawPointer(pipFormat)),
+                    mpv_render_param(type: MPV_RENDER_PARAM_SW_STRIDE, data: UnsafeMutableRawPointer(stridePtr)),
+                    mpv_render_param(type: MPV_RENDER_PARAM_SW_POINTER, data: base),
+                    mpv_render_param(type: MPV_RENDER_PARAM_INVALID, data: nil),
+                ]
+                _ = mpv_render_context_render(ctx, &params)
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        onPipFrame?(buffer)
+    }
+
+    private func pipBuffer(width: Int, height: Int) -> CVPixelBuffer? {
+        if pipPool == nil || pipPoolSize != (width, height) {
+            let attrs: [CFString: Any] = [
+                kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey: width,
+                kCVPixelBufferHeightKey: height,
+                kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+            ]
+            var pool: CVPixelBufferPool?
+            CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &pool)
+            pipPool = pool
+            pipPoolSize = (width, height)
+        }
+        guard let pool = pipPool else { return nil }
+        var buffer: CVPixelBuffer?
+        CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer)
+        return buffer
+    }
+    #endif
 
     // MARK: libmpv plumbing
 
