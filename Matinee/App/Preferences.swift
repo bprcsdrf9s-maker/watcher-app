@@ -143,33 +143,37 @@ enum BadStreams {
     static func clear() { UserDefaults.standard.removeObject(forKey: key) }
 }
 
-/// Resume points for things that aren't in the Stremio library (local files) or when sync is off.
+/// Resume points kept on this device: for local files, when progress sync is off, and for a close
+/// that couldn't reach Stremio. Kept per profile, so one profile never resumes at another's spot.
 enum LocalResume {
-    private static let key = "resume.positions"
+    private static let key = "resume.positions.v2"
+    private static let unsyncedKey = "resume.unsynced.v2"
 
-    static func position(for id: String) -> Double? {
+    private static func k(_ id: String, _ profile: String?) -> String { (profile ?? "-") + "|" + id }
+
+    static func position(for id: String, profile: String?) -> Double? {
         let all = UserDefaults.standard.dictionary(forKey: key) as? [String: Double] ?? [:]
-        return all[id]
+        return all[k(id, profile)]
     }
 
-    static func save(_ seconds: Double?, for id: String) {
+    static func save(_ seconds: Double?, for id: String, profile: String?) {
         var all = UserDefaults.standard.dictionary(forKey: key) as? [String: Double] ?? [:]
-        all[id] = seconds
+        all[k(id, profile)] = seconds
         if all.count > 300 { all = Dictionary(uniqueKeysWithValues: all.suffix(200).map { ($0.key, $0.value) }) }
         UserDefaults.standard.set(all, forKey: key)
     }
 
-    private static let unsyncedKey = "resume.unsynced"
-
     /// Videos whose last close couldn't be saved to Stremio, so this device's position is the newest one.
-    static func isUnsynced(_ id: String) -> Bool {
-        (UserDefaults.standard.stringArray(forKey: unsyncedKey) ?? []).contains(id)
+    static func isUnsynced(_ id: String, profile: String?) -> Bool {
+        (UserDefaults.standard.stringArray(forKey: unsyncedKey) ?? []).contains(k(id, profile))
     }
 
-    static func setUnsynced(_ unsynced: Bool, for id: String) {
+    static func setUnsynced(_ unsynced: Bool, for id: String, profile: String?) {
+        let entry = k(id, profile)
         var list = UserDefaults.standard.stringArray(forKey: unsyncedKey) ?? []
-        guard list.contains(id) != unsynced else { return }
-        if unsynced { list.append(id) } else { list.removeAll { $0 == id } }
+        guard list.contains(entry) != unsynced else { return }
+        if unsynced { list.append(entry) } else { list.removeAll { $0 == entry } }
         UserDefaults.standard.set(Array(list.suffix(100)), forKey: unsyncedKey)
     }
 }
+

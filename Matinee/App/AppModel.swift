@@ -146,23 +146,44 @@ final class AppModel {
 
     // MARK: Session
 
-    func signIn(email: String, password: String) async throws {
-        // Remember which profile this sign-in is for before waiting on Stremio.
-        let target = activeProfileId
-        let account = try await StremioAPI.login(email: email, password: password)
-        await finishSignIn(account, for: target)
+    /// One sign-in attempt: the profile it's for, and how many sign-ins that profile had finished when it began.
+    struct SignInTicket {
+        let profileId: String?
+        let epoch: Int
     }
 
-    /// `target` is the profile that was on screen when the code sign-in started.
-    func signIn(linkAuthKey: String, for target: String?) async throws {
+    @ObservationIgnored private var signInEpochs: [String: Int] = [:]
+
+    /// Call when a sign-in screen or attempt starts.
+    func beginSignIn() -> SignInTicket {
+        SignInTicket(profileId: activeProfileId, epoch: signInEpochs[activeProfileId ?? "", default: 0])
+    }
+
+    func signIn(email: String, password: String) async throws {
+        // Remember which profile this sign-in is for before waiting on Stremio.
+        let ticket = beginSignIn()
+        let account = try await StremioAPI.login(email: email, password: password)
+        await finishSignIn(account, ticket: ticket)
+    }
+
+    /// `ticket` comes from beginSignIn() when the code sign-in screen opened.
+    func signIn(linkAuthKey: String, ticket: SignInTicket) async throws {
         // The link service hands back an auth key; confirm it and fetch the account email.
         let mail = try? await StremioAPI.getUserEmail(authKey: linkAuthKey)
-        await finishSignIn(.init(authKey: linkAuthKey, email: mail), for: target)
+        await finishSignIn(.init(authKey: linkAuthKey, email: mail), ticket: ticket)
     }
 
     /// Saves a finished sign-in to the profile it was started for, never to whichever profile
-    /// happens to be active when Stremio answers.
-    private func finishSignIn(_ account: StremioAPI.Account, for target: String?) async {
+    /// happens to be active when Stremio answers. The first attempt to finish wins: a slower,
+    /// older attempt (say, a code approved after a password sign-in went through) is dropped.
+    private func finishSignIn(_ account: StremioAPI.Account, ticket: SignInTicket) async {
+        let epochKey = ticket.profileId ?? ""
+        guard signInEpochs[epochKey, default: 0] == ticket.epoch else {
+            Task.detached { await StremioAPI.logout(authKey: account.authKey) }
+            return
+        }
+        signInEpochs[epochKey, default: 0] += 1
+        let target = ticket.profileId
         let profileId: String
         if let target {
             // That profile was cancelled or deleted while signing in: drop the session
@@ -271,9 +292,10 @@ final class AppModel {
             // The profile may have been switched while this was loading.
             guard activeProfileId == profileId else { return }
             addons = collection.addons
-            setLibrary(items.compactMap(LibraryEntry.init))
+            let merged = keepingNewer(items)
+            setLibrary(merged.compactMap(LibraryEntry.init))
             DiskCache.write(collection.raw, name: cacheName("addons"))
-            if let data = try? JSONSerialization.data(withJSONObject: items) {
+            if let data = try? JSONSerialization.data(withJSONObject: merged) {
                 DiskCache.write(data, name: cacheName("library"))
             }
             errorMessage = nil
@@ -291,10 +313,27 @@ final class AppModel {
         let profileId = activeProfileId
         guard let key = authKey, let items = try? await StremioAPI.libraryItems(authKey: key),
               activeProfileId == profileId else { return }
-        setLibrary(items.compactMap(LibraryEntry.init))
-        if let data = try? JSONSerialization.data(withJSONObject: items) {
+        let merged = keepingNewer(items)
+        setLibrary(merged.compactMap(LibraryEntry.init))
+        if let data = try? JSONSerialization.data(withJSONObject: merged) {
             DiskCache.write(data, name: cacheName("library"))
         }
+    }
+
+    /// A fetched library, except where this device already has a newer copy of an entry (a progress
+    /// save that landed after the fetch began, or one still on its way), so a refresh never moves
+    /// Continue Watching or a resume point backward. Entries only this device has so far are kept too.
+    private func keepingNewer(_ fetched: [[String: Any]]) -> [[String: Any]] {
+        var seen = Set<String>()
+        var out = fetched.map { raw -> [String: Any] in
+            guard let id = raw["_id"] as? String else { return raw }
+            seen.insert(id)
+            guard let local = libraryById[id], let localTime = local.mtime else { return raw }
+            let fetchedTime = (raw["_mtime"] as? String).flatMap(ISODate.parse) ?? .distantPast
+            return localTime > fetchedTime ? local.raw : raw
+        }
+        out += library.filter { !seen.contains($0.id) }.map(\.raw)
+        return out
     }
 
     // MARK: Library views
@@ -346,9 +385,12 @@ final class AppModel {
     }
 
     /// Pulls the account's newest copy first so changes from other devices aren't overwritten.
-    private func latestRaw(key: String, seed: LibrarySeed) async throws -> [String: Any] {
+    private func latestRaw(key: String, profileId: String?, seed: LibrarySeed) async throws -> [String: Any] {
         let remote = try await StremioAPI.libraryItems(authKey: key, ids: [seed.id]).first
-        return remote ?? entry(for: seed.id)?.raw
+        // The on-screen library is only a stand-in when it belongs to the same profile; otherwise
+        // another profile's watch history would be written into this account.
+        let local = profileId == activeProfileId ? entry(for: seed.id)?.raw : nil
+        return remote ?? local
             ?? LibraryEntry.newRaw(id: seed.id, type: seed.type, name: seed.name, poster: seed.poster)
     }
 
@@ -360,7 +402,7 @@ final class AppModel {
         replaceLocal(ProgressRules.setInLibrary(base, adding))
         enqueue { [weak self] key, profileId in
             guard let self else { return }
-            let latest = try await self.latestRaw(key: key, seed: seed)
+            let latest = try await self.latestRaw(key: key, profileId: profileId, seed: seed)
             let updated = ProgressRules.setInLibrary(latest, adding)
             try await StremioAPI.putLibraryItems(authKey: key, [updated])
             self.replaceLocal(updated, profileId: profileId)
@@ -372,7 +414,7 @@ final class AppModel {
         replaceLocal(updated)
         enqueue { [weak self] key, profileId in
             guard let self else { return }
-            let latest = try await self.latestRaw(key: key, seed: LibrarySeed(entry.asMeta))
+            let latest = try await self.latestRaw(key: key, profileId: profileId, seed: LibrarySeed(entry.asMeta))
             let fresh = ProgressRules.dismissFromContinueWatching(latest)
             try await StremioAPI.putLibraryItems(authKey: key, [fresh])
             self.replaceLocal(fresh, profileId: profileId)
@@ -388,20 +430,30 @@ final class AppModel {
         enqueue(account: account) { [weak self] key, profileId in
             guard let self else { return }
             var attempt = 0
+            // The _mtime of a write that may have reached Stremio even though its answer didn't.
+            var sentStamp: String?
             while true {
                 do {
-                    let latest = try await self.latestRaw(key: key, seed: seed)
+                    let latest = try await self.latestRaw(key: key, profileId: profileId, seed: seed)
+                    // That earlier write did land: applying it again would count the same watch time
+                    // twice (and could wrongly mark the video watched), so it's done.
+                    if let sentStamp, latest["_mtime"] as? String == sentStamp {
+                        self.replaceLocal(latest, profileId: profileId)
+                        LocalResume.setUnsynced(false, for: videoId, profile: profileId)
+                        return
+                    }
                     let updated = ProgressRules.apply(to: latest, videoId: videoId, positionMs: positionMs,
                                                       durationMs: durationMs, watchedMs: watchedMs,
                                                       closing: closing, nextVideoId: nextVideoId)
+                    sentStamp = updated["_mtime"] as? String
                     try await StremioAPI.putLibraryItems(authKey: key, [updated])
                     self.replaceLocal(updated, profileId: profileId)
-                    LocalResume.setUnsynced(false, for: videoId)
+                    LocalResume.setUnsynced(false, for: videoId, profile: profileId)
                     return
                 } catch {
                     attempt += 1
                     if (error as? StremioError)?.isSessionExpired == true || attempt > 3 {
-                        if closing { LocalResume.setUnsynced(true, for: videoId) }
+                        if closing { LocalResume.setUnsynced(true, for: videoId, profile: profileId) }
                         throw error
                     }
                     try? await Task.sleep(for: .seconds(5 * attempt * attempt))
@@ -414,15 +466,21 @@ final class AppModel {
     /// `includeLocal: false` ignores this device's own resume points (Next Episode starts at the beginning
     /// unless Stremio itself has that episode in progress).
     func resumePosition(itemId: String?, videoId: String, includeLocal: Bool = true) -> Double? {
+        let profile = activeProfileId
         // The last close on this device never reached Stremio: this device's position is the newest.
-        if includeLocal, LocalResume.isUnsynced(videoId) {
-            return LocalResume.position(for: videoId).flatMap { $0 > 5 ? $0 : nil }
+        if includeLocal, LocalResume.isUnsynced(videoId, profile: profile) {
+            return LocalResume.position(for: videoId, profile: profile).flatMap { $0 > 5 ? $0 : nil }
         }
         if let itemId, let e = entry(for: itemId), e.videoId == videoId || (e.videoId == nil && videoId == itemId),
            e.timeOffset > 1000, e.duration == 0 || e.progress < ProgressRules.creditsThreshold {
             return e.resumeSeconds
         }
-        if includeLocal, let local = LocalResume.position(for: videoId), local > 5 { return local }
+        // With progress sync on, Stremio is the record for its titles: an old on-device position for
+        // an episode Stremio has moved past (opened by hand later) isn't resumed. Local points are
+        // for local files and for when sync is off.
+        let syncing = UserDefaults.standard.bool(forKey: Pref.syncProgress)
+        guard includeLocal, itemId == nil || !syncing else { return nil }
+        if let local = LocalResume.position(for: videoId, profile: profile), local > 5 { return local }
         return nil
     }
 }

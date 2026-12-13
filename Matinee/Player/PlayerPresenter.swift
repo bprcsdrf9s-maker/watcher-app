@@ -232,7 +232,8 @@ final class PlaybackSession {
         finished = true
         UIApplication.shared.isIdleTimerDisabled = false
         let nearEnd = duration > 0 && position > duration * ProgressRules.creditsThreshold
-        LocalResume.save(nearEnd || position < 5 ? nil : position, for: request.resumeKey)
+        LocalResume.save(nearEnd || position < 5 ? nil : position, for: request.resumeKey,
+                         profile: account?.profileId ?? model?.activeProfileId)
         sync(closing: true)
     }
 
@@ -291,7 +292,7 @@ final class PlayerPresenter {
         stopScopedAccess()
         if url.startAccessingSecurityScopedResource() { scopedURL = url }
         var request = PlaybackRequest(url: url, title: url.deletingPathExtension().lastPathComponent)
-        request.startAt = LocalResume.position(for: request.resumeKey) ?? 0
+        request.startAt = LocalResume.position(for: request.resumeKey, profile: model?.activeProfileId) ?? 0
         play(request)
     }
 

@@ -145,7 +145,7 @@ struct LinkCodeView: View {
     /// Shows a code and waits for it to be approved. Codes expire, so a new one replaces it every 5 minutes.
     private func run() async {
         // The profile this sign-in is for, fixed now in case another one becomes active meanwhile.
-        let target = model.activeProfileId
+        let ticket = model.beginSignIn()
         while !Task.isCancelled {
             do {
                 let created = try await StremioAPI.createLinkCode()
@@ -155,7 +155,7 @@ struct LinkCodeView: View {
                 while Date() < expires {
                     try await Task.sleep(for: .seconds(3))
                     if let key = try await StremioAPI.readLinkCode(created.code) {
-                        try await model.signIn(linkAuthKey: key, for: target)
+                        try await model.signIn(linkAuthKey: key, ticket: ticket)
                         dismiss()
                         return
                     }
