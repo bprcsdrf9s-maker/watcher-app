@@ -19,12 +19,15 @@ struct StreamInfo {
 
         func has(_ needles: String...) -> Bool { needles.contains { lower.contains($0) } }
 
-        if has("2160p", "4k", "uhd") { resolution = "4K" }
-        else if has("1440p") { resolution = "1440p" }
-        else if has("1080p", "1080i") { resolution = "1080p" }
-        else if has("720p") { resolution = "720p" }
-        else if has("480p", "576p") { resolution = "SD" }
-        else { resolution = nil }
+        // The same parser Best Match ranks with, so a badge never disagrees with the pick.
+        switch BestStream.height(lower) {
+        case 2160: resolution = "4K"
+        case 1440: resolution = "1440p"
+        case 1080: resolution = "1080p"
+        case 720: resolution = "720p"
+        case 480: resolution = "SD"
+        default: resolution = nil
+        }
 
         if has("dolby vision", "dovi", ".dv.", " dv ", "dv hdr", "hdr dv", "| dv", "dv |") { hdr = "Dolby Vision" }
         else if has("hdr10+", "hdr10plus") { hdr = "HDR10+" }

@@ -11,8 +11,8 @@ import UIKit
 /// 1. The target resolution: 4K on Apple TV and on Wi-Fi; 1080p on cellular or a phone hotspot.
 /// 2. Untouched picture: no cam/telesync/screener copies, nothing marked upscaled.
 /// 2b. Picture that shows on Apple devices: Dolby Vision Blu-ray remuxes (dual-layer profile 7) and
-///     Dolby Vision-only files (profile 5) often play with sound over a black screen, so at the same
-///     resolution anything else comes first. They're still used when nothing else is available.
+///     Dolby Vision-only files (profile 5) often play with sound over a black screen, so anything
+///     else comes first, even at a lower resolution. They're still used when nothing else is available.
 /// 3. HDR: Dolby Vision with an HDR10 base, HDR10+, HDR10, then Dolby Vision only, then SDR.
 /// 4. Source: Remux, Blu-ray encode, WEB-DL, WEBRip, then HDTV/DVD.
 /// 5. Audio: TrueHD Atmos, DTS:X, TrueHD, DTS-HD MA, DD+ Atmos, DTS-HD, DD+, DTS, DD, AAC; more channels win ties.
@@ -30,13 +30,31 @@ enum BestStream {
         }?.1
     }
 
-    /// The picture height a stream's text names. Explicit dimensions come first, so "1080p" beats a
-    /// "UHD BluRay" source label; 4K/UHD only count as whole words, so "144kbps" isn't 4K.
+    /// Good enough to start without waiting for slower providers.
+    static func isStrong(_ stream: StreamItem, target: Int) -> Bool {
+        let score = Score(stream, target: target)
+        let text = [stream.name ?? "", stream.details, stream.filename ?? ""].joined(separator: "\n").lowercased()
+        return score.notJunk == 1 && score.decodable == 1 && score.showsPicture == 1
+            && height(text) == target && score.source >= 4 && score.channels != 1
+    }
+
+    /// The picture height a stream's text names, for ranking, badges and when to start. Explicit
+    /// dimensions come first ("1080p" beats a "UHD BluRay" source label; "2160p60" and "3840x2160"
+    /// count; widths decide pixel sizes, so a cropped 3840x1600 film is still 4K); 4K/UHD only count
+    /// as whole words, so "144kbps" isn't 4K.
     static func height(_ lower: String) -> Int? {
         func word(_ pattern: String) -> Bool {
             lower.range(of: "(^|[^a-z0-9])(\(pattern))([^a-z0-9]|$)", options: .regularExpression) != nil
         }
-        for h in [2160, 1440, 1080, 720, 576, 480] where word("\(h)[pi]") { return h == 576 ? 480 : h }
+        for h in [2160, 1440, 1080, 720, 576, 480] where word("\(h)[pi](?:24|25|30|48|50|60|100|120)?(?:fps)?") {
+            return h == 576 ? 480 : h
+        }
+        if let m = lower.range(of: "(?:^|[^0-9])[1-9][0-9]{2,3} ?[x×] ?[1-9][0-9]{2,3}(?![0-9])", options: .regularExpression) {
+            let digits = lower[m].split(whereSeparator: { !$0.isNumber })
+            if let width = digits.first.flatMap({ Int($0) }) {
+                return width >= 3200 ? 2160 : width >= 2200 ? 1440 : width >= 1700 ? 1080 : width >= 1100 ? 720 : 480
+            }
+        }
         return word("4k|uhd|2160") ? 2160 : nil
     }
 
@@ -75,7 +93,7 @@ enum BestStream {
         let bytes: Int64
 
         private var tuple: [Int64] {
-            [Int64(notJunk), Int64(decodable), Int64(resolution), Int64(showsPicture), Int64(hdr), Int64(source), Int64(audio), Int64(channels), bytes]
+            [Int64(notJunk), Int64(decodable), Int64(showsPicture), Int64(resolution), Int64(hdr), Int64(source), Int64(audio), Int64(channels), bytes]
         }
 
         static func < (a: Score, b: Score) -> Bool {

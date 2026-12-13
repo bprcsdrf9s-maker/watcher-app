@@ -52,7 +52,8 @@ final class MPVPlayer: ObservableObject {
     @Published private(set) var audioTracks: [MPVTrack] = []
     @Published private(set) var subtitleTracks: [MPVTrack] = []
     @Published var errorMessage: String?
-    /// Set once the stream has been stuck loading for 20 seconds while playing (not paused or seeking).
+    /// True while the stream hasn't started within 20 seconds, or has been stuck loading for 20
+    /// seconds while playing (not paused or seeking); false again once it moves.
     @Published private(set) var longStall = false
 
     let layer = MPVMetalLayer()
@@ -643,17 +644,20 @@ final class MPVPlayer: ObservableObject {
             pictureTimer?.cancel()
             return
         }
-        // A stream stuck loading for 20 seconds while playing: the players switch to a backup
-        // when there is one, at the same spot.
+        // Not started after 20 seconds, or stuck loading for 20 seconds while playing: the players
+        // switch to a backup when there is one, at the same spot. Reported again after each recovery.
         let userPaused = getFlag(h, "pause"), seeking = getFlag(h, "seeking")
-        if started, !userPaused, !seeking, getFlag(h, "paused-for-cache") {
+        let notStarted = !started && errorMessage == nil
+        if !userPaused, !seeking, notStarted || getFlag(h, "paused-for-cache") {
             pictureWatch.stuckTicks += 1
             if pictureWatch.stuckTicks >= 10, !pictureWatch.stallReported {
                 pictureWatch.stallReported = true
                 onMain { self.longStall = true }
             }
         } else {
+            if pictureWatch.stallReported { onMain { self.longStall = false } }
             pictureWatch.stuckTicks = 0
+            pictureWatch.stallReported = false
         }
         guard !pictureWatch.done else { return }
         let drops = getInt(h, "frame-drop-count") + getInt(h, "decoder-frame-drop-count")

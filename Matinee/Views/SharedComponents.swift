@@ -211,11 +211,12 @@ struct QuickLaunch: View {
             for step in 0..<120 {
                 guard !Task.isCancelled, !completed else { return }
                 if streams.started && streams.allLoaded { break }
-                // After a short ranking window, start right away only with a result at the target
-                // resolution; a weaker first result waits up to 5 seconds for slower providers.
+                // After a short ranking window, start right away only with a strong result: the
+                // target resolution, no camera copy or upscale, a WEB-DL/Blu-ray/remux source, more
+                // than stereo, and a picture Apple devices show. Anything weaker waits up to 5 seconds
+                // for slower providers.
                 if step >= 15 && step % 5 == 0, let best = streams.best {
-                    let text = [best.name ?? "", best.details, best.filename ?? ""].joined(separator: "\n").lowercased()
-                    if BestStream.height(text) == top || step >= 50 { break }
+                    if BestStream.isStrong(best, target: top) || step >= 50 { break }
                 }
                 do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
             }
@@ -229,13 +230,19 @@ struct QuickLaunch: View {
             finish(cancel)
             PlayerPresenter.shared.play(request)
             guard !streams.allLoaded else { return }
-            let streams = streams, target = target, model = model, restart = restart, url = request.url
+            let streams = streams, target = target, model = model, restart = restart, first = request
             Task { @MainActor in
-                for _ in 0..<200 where !streams.allLoaded {
+                // Each provider that answers later re-ranks the backups for this playback, one at a time.
+                var answered = streams.groups.filter { !$0.loading }.count
+                for _ in 0..<200 {
                     try? await Task.sleep(for: .milliseconds(100))
+                    let now = streams.groups.filter { !$0.loading }.count
+                    if now != answered, let ranked = UpNext.build(target, streams: streams, model: model, restart: restart) {
+                        answered = now
+                        PlayerPresenter.shared.addLateBackups([ranked] + ranked.alternatives, for: first)
+                    }
+                    if streams.allLoaded { break }
                 }
-                guard let more = UpNext.build(target, streams: streams, model: model, restart: restart) else { return }
-                PlayerPresenter.shared.addLateBackups([more] + more.alternatives, for: url)
             }
         }
     }

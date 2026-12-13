@@ -97,12 +97,11 @@ async function handle(method, body, env, ip) {
       const user = await userFor(db, body.authKey);
       if (body.collection !== "libraryItem") throw new ApiError(E.input);
       const ids = Array.isArray(body.ids) ? body.ids.filter((x) => typeof x === "string").slice(0, 500) : [];
-      let rows;
+      let rows = [];
       if (body.all || ids.length === 0) {
         rows = (await db.prepare("SELECT json FROM library WHERE user_id = ?").bind(user.id).all()).results;
       } else {
-        const marks = ids.map(() => "?").join(",");
-        rows = (await db.prepare(`SELECT json FROM library WHERE user_id = ? AND id IN (${marks})`).bind(user.id, ...ids).all()).results;
+        for (const part of chunks(ids, 90)) rows.push(...await rowsFor(db, user.id, part, "json"));
       }
       return rows.map((r) => JSON.parse(r.json));
     }
@@ -111,12 +110,21 @@ async function handle(method, body, env, ip) {
       if (body.collection !== "libraryItem" || !Array.isArray(body.changes)) throw new ApiError(E.input);
       const changes = body.changes.filter((x) => x && typeof x === "object" && typeof x._id === "string" && x._id.length <= 300);
       if (changes.length === 0) return { success: true };
+      // Updating a title already saved never counts against the cap; only new titles do.
+      const ids = [...new Set(changes.map((x) => x._id))];
+      const existing = new Set();
+      for (const part of chunks(ids, 90)) for (const r of await rowsFor(db, user.id, part, "id")) existing.add(r.id);
+      const added = ids.filter((id) => !existing.has(id)).length;
       const count = (await db.prepare("SELECT COUNT(*) AS n FROM library WHERE user_id = ?").bind(user.id).first()).n;
-      if (count + changes.length > MAX_ITEMS) throw new ApiError(E.size);
+      if (added > 0 && count + added > MAX_ITEMS) throw new ApiError(E.size);
+      // The cap is checked again inside each write (one transaction), so two saves at the same
+      // moment can't push an account past it.
       await db.batch(changes.map((item) =>
-        db.prepare("INSERT INTO library (user_id, id, json, mtime) VALUES (?, ?, ?, ?) " +
+        db.prepare("INSERT INTO library (user_id, id, json, mtime) SELECT ?, ?, ?, ? " +
+                   "WHERE EXISTS (SELECT 1 FROM library WHERE user_id = ? AND id = ?) " +
+                   "OR (SELECT COUNT(*) FROM library WHERE user_id = ?) < ? " +
                    "ON CONFLICT (user_id, id) DO UPDATE SET json = excluded.json, mtime = excluded.mtime")
-          .bind(user.id, item._id, JSON.stringify(item), String(item._mtime || ""))));
+          .bind(user.id, item._id, JSON.stringify(item), String(item._mtime || ""), user.id, item._id, user.id, MAX_ITEMS)));
       return { success: true };
     }
     case "addonCollectionGet": {
@@ -135,6 +143,18 @@ async function handle(method, body, env, ip) {
     default:
       throw new ApiError(E.unknown);
   }
+}
+
+function chunks(list, size) {
+  const out = [];
+  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+  return out;
+}
+
+// D1 allows at most 100 bound values per statement, so callers pass at most 90 ids.
+async function rowsFor(db, userId, ids, columns) {
+  const marks = ids.map(() => "?").join(",");
+  return (await db.prepare(`SELECT ${columns} FROM library WHERE user_id = ? AND id IN (${marks})`).bind(userId, ...ids).all()).results;
 }
 
 // MARK: Accounts

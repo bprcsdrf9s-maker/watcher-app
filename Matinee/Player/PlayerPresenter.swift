@@ -53,7 +53,7 @@ final class PlaybackSession {
     private var unsyncedWatched: Double = 0
     private var lastPosition: Double?
     private var lastSync = Date()
-    private var finished = false
+    private(set) var finished = false
     private(set) var position: Double = 0
     private(set) var duration: Double = 0
 
@@ -106,7 +106,9 @@ final class PlaybackSession {
     /// Backups from providers that answered after playback started (this playback only).
     private var lateBackups: [PlaybackRequest] = []
 
-    private var backups: [PlaybackRequest] { request.alternatives + lateBackups }
+    /// Late results re-rank everything, so once they arrive lateBackups holds the whole order.
+    private var rerankedBackups = false
+    private var backups: [PlaybackRequest] { (rerankedBackups ? [] : request.alternatives) + lateBackups }
 
     /// Whether a failing stream can hand over to a backup right now.
     var canRecover: Bool {
@@ -114,16 +116,45 @@ final class PlaybackSession {
             && UserDefaults.standard.bool(forKey: Pref.recover)
     }
 
-    func addLateBackups(_ more: [PlaybackRequest]) {
+    /// Set when this stream failed (or stalled) with no backup yet; the next backup to arrive takes over.
+    private(set) var waitingForBackup = false
+
+    /// `ranked` is the best-first list from every provider that has answered so far. It replaces
+    /// the backup order, so a strong late result moves ahead of weaker earlier ones.
+    func addLateBackups(_ ranked: [PlaybackRequest]) {
         guard !finished, !recovering else { return }
-        let known = Set(([request] + backups).map(\.url))
-        let files = Set(([request] + backups).compactMap { $0.filenameHint?.lowercased() })
-        for item in more where !known.contains(item.url) && !(item.filenameHint.map { files.contains($0.lowercased()) } ?? false) {
+        var seenURLs: Set<URL> = [request.url]
+        var seenFiles = Set([request.filenameHint?.lowercased()].compactMap { $0 })
+        var merged: [PlaybackRequest] = []
+        for item in ranked + backups {
+            let file = item.filenameHint?.lowercased()
+            guard !seenURLs.contains(item.url), !(file.map { seenFiles.contains($0) } ?? false),
+                  !BadStreams.isBad(item.url) else { continue }
+            seenURLs.insert(item.url)
+            if let file { seenFiles.insert(file) }
             var copy = item
             copy.alternatives = []
-            lateBackups.append(copy)
+            merged.append(copy)
+        }
+        rerankedBackups = true
+        lateBackups = merged
+        if waitingForBackup, !lateBackups.isEmpty {
+            waitingForBackup = false
+            recoverStream()
         }
     }
+
+    /// Switches to the best backup now, or as soon as one arrives from a slower provider.
+    func recoverOrWait() {
+        if backups.isEmpty {
+            waitingForBackup = !finished && !recovering && UserDefaults.standard.bool(forKey: Pref.recover)
+        } else {
+            recoverStream()
+        }
+    }
+
+    /// Playback recovered on its own (a stall cleared): stop waiting to switch.
+    func stopWaitingForBackup() { waitingForBackup = false }
 
     func recoverStream() {
         let pool = backups
@@ -309,8 +340,13 @@ final class PlayerPresenter {
     private var session: PlaybackSession?
 
     /// Adds backups found after Instant Play started, if that playback is still the one showing.
-    func addLateBackups(_ more: [PlaybackRequest], for url: URL) {
-        guard let session, session.request.url == url else { return }
+    /// Matched by the video and account, so a backup that already took over still gets the rest.
+    func addLateBackups(_ more: [PlaybackRequest], for first: PlaybackRequest) {
+        guard let session, !session.finished else { return }
+        let same = session.request.url == first.url
+            || (first.videoId != nil && session.request.videoId == first.videoId
+                && session.request.account?.key == first.account?.key)
+        guard same else { return }
         session.addLateBackups(more)
     }
     private var scopedURL: URL?
@@ -468,6 +504,9 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
     /// Where steady playback was first seen, for the no-picture check.
     private var pictureFrom: Double?
     private var pictureChecked = false
+    /// Seconds spent not starting, or stuck loading while playing; see watchdogTick().
+    private var stuckSeconds = 0
+    private var watchdog: Timer?
     private var closed = false
     private var appeared = false
     private var contextKey = ""
@@ -536,6 +575,9 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
         )
         #endif
         session.requestClose = { [weak self] in self?.dismiss(animated: true) }
+        watchdog = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.watchdogTick() }
+        }
         if session.isMovie {
             endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.session.openMoreLikeThis() }
@@ -621,10 +663,12 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
         if !pictureChecked, player.rate > 0, pos.isFinite {
             if let from = pictureFrom, pos - from >= 5 {
                 pictureChecked = true
-                // No picture size, or no video track actually producing frames.
+                // No picture size, no video track actually producing frames, or no sound track
+                // AVPlayer can play: mpv decodes far more formats.
                 let videoTracks = item.tracks.filter { $0.assetTrack?.mediaType == .video }
                 let showingFrames = videoTracks.contains { $0.isEnabled && $0.currentVideoFrameRate > 0 }
-                if item.presentationSize == .zero || !showingFrames {
+                let hasSound = item.tracks.contains { $0.assetTrack?.mediaType == .audio && $0.isEnabled }
+                if item.presentationSize == .zero || !showingFrames || !hasSound {
                     handOffToMPV()
                     return
                 }
@@ -679,7 +723,24 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
         #endif
     }
 
+    /// Not started after 20 seconds, or stuck loading for 20 seconds while playing (not paused by
+    /// the viewer, not seeking): switch to a backup, or switch as soon as one arrives.
+    private func watchdogTick() {
+        guard let player, !closed, !handingOff else { return }
+        let starting = !didStart && player.currentItem?.status != .failed
+        let stuck = didStart && player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        if starting || stuck { stuckSeconds += 1 } else {
+            if stuckSeconds >= 20 { session.stopWaitingForBackup() }
+            stuckSeconds = 0
+        }
+        guard stuckSeconds == 20 else { return }
+        if session.canRecover { BadStreams.mark(session.request.url) }
+        session.recoverOrWait()
+    }
+
     private func cleanup() {
+        watchdog?.invalidate()
+        watchdog = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
         #if os(iOS)

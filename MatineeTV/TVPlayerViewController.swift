@@ -119,7 +119,7 @@ final class MPVPlayerViewController: UIViewController {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 BadStreams.mark(failedURL)
-                self?.session.recoverStream()
+                self?.session.recoverOrWait()
             }
         frameRateWatch = player.$videoFrameRate
             .filter { $0 > 1 }
@@ -127,13 +127,18 @@ final class MPVPlayerViewController: UIViewController {
             .sink { [weak self] fps in self?.matchFrameRate(fps) }
         // Stuck loading for 20 seconds: hand over to a backup if there is one; otherwise keep waiting.
         stallWatch = player.$longStall
-            .filter { $0 }
-            .first()
+            .removeDuplicates()
+            .dropFirst()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                guard let self, self.session.canRecover else { return }
-                BadStreams.mark(failedURL)
-                self.session.recoverStream()
+            .sink { [weak self] stuck in
+                guard let self else { return }
+                if stuck {
+                    // Only hidden for a week when it's actually replaced; a stall can clear by itself.
+                    if self.session.canRecover { BadStreams.mark(failedURL) }
+                    self.session.recoverOrWait()
+                } else {
+                    self.session.stopWaitingForBackup()
+                }
             }
         player.start(url: request.url, headers: request.headers, startAt: startAt, options: options)
         startIntroDetection()
