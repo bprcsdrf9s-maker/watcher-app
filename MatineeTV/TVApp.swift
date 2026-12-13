@@ -41,8 +41,10 @@ struct TVRootView: View {
                     }
             }
         }
+        .overlay(alignment: .top) { NoticeBanner().padding(.top, 30) }
         .animation(.default, value: model.isSignedIn)
         .animation(.default, value: model.choosingProfile)
+        .animation(.easeInOut(duration: 0.25), value: model.notice)
         .onChange(of: scenePhase) { _, phase in
             // Pick up changes made in Stremio on other devices when coming back to the app.
             if phase == .active && model.isSignedIn {

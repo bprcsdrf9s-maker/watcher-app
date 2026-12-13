@@ -100,7 +100,8 @@ struct Taste {
         for d in f.directors { people["d:" + d, default: 0] += 3 * w }
         for x in f.writers.prefix(3) { people["w:" + x, default: 0] += 2 * w }
         for c in f.cast.prefix(3) { people["c:" + c, default: 0] += w }
-        types[type, default: 0] += w
+        // Dislikes (negative weight) shape genres and people only, never how much movies vs. series count.
+        if w > 0 { types[type, default: 0] += w }
     }
 
     /// 0…1 for how well a title fits: genre 50%, people 25%, IMDb rating 15%, popularity 10%.

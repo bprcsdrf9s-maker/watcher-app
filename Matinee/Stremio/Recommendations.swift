@@ -200,9 +200,12 @@ final class RecommendationsModel {
         let seeded = await TasteRecommender.features(for: seeds)
         var taste = TasteRecommender.taste(seeded)
         if !taste.isEmpty {
-            for (f, type) in await TasteRecommender.dislikeFeatures(Array(dismissed.prefix(15))) {
-                taste.add(f, type: type, weight: -0.35)
-            }
+            // Together, Not Interested titles can take away at most half of what the watched titles add,
+            // so a few dismissals never empty the rows for someone who's only watched one or two things.
+            let dislikes = await TasteRecommender.dislikeFeatures(Array(dismissed.prefix(15)))
+            let watchedWeight = seeded.reduce(0) { $0 + $1.1 }
+            let penalty = min(0.35, 0.5 * watchedWeight / Double(max(1, dislikes.count)))
+            for (f, type) in dislikes { taste.add(f, type: type, weight: -penalty) }
         }
 
         var rec: [MetaItem] = []
@@ -254,6 +257,13 @@ final class RecommendationsModel {
 
         // A profile switch while this was loading makes these results stale.
         guard key == loadedKey else { return }
+        // Home was left before this finished (its .task was cancelled, so lookups came back empty):
+        // keep what's showing and load again when Home comes back.
+        if Task.isCancelled {
+            loadedKey = ""
+            loading = false
+            return
+        }
         recommended = rec
         trending = trend
         newForYou = fresh

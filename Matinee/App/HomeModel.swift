@@ -33,6 +33,12 @@ final class HomeModel {
             for await r in group { out.append(r) }
             return out
         }
+        // Home was left before this finished: don't keep empty rows; load again when it's back.
+        if Task.isCancelled {
+            if loadedKey == key { loadedKey = "" }
+            loading = false
+            return
+        }
         let byIndex = Dictionary(uniqueKeysWithValues: results)
         rows = boards.enumerated().compactMap { i, board in
             guard let items = byIndex[i], !items.isEmpty else { return nil }

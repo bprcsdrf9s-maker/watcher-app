@@ -22,8 +22,19 @@ final class AppModel {
     }
     private(set) var isRefreshing = false
     var errorMessage: String?
+    /// A one-line message shown briefly over the app, e.g. when a My List change couldn't be saved.
+    var notice: String?
 
-    @ObservationIgnored private var syncChain: Task<Void, Never>?
+    /// One save queue per Stremio account, so one account retrying offline never holds up another.
+    @ObservationIgnored private var syncChains: [String: Task<Void, Never>] = [:]
+    /// Library items with a save on the way, and saves Stremio has confirmed ("id|_mtime").
+    /// A refresh only keeps this device's copy of an item for these.
+    @ObservationIgnored private var pendingWrites: [String: Int] = [:]
+    @ObservationIgnored private var confirmedWrites: Set<String> = []
+
+    private func confirm(_ raw: [String: Any]) {
+        if let id = raw["_id"] as? String, let stamp = raw["_mtime"] as? String { confirmedWrites.insert(id + "|" + stamp) }
+    }
 
     // MARK: Profiles
 
@@ -201,6 +212,15 @@ final class AppModel {
             if activeProfileId == nil { activeProfileId = profile.id }
         }
         guard let i = profiles.firstIndex(where: { $0.id == profileId }) else { return }
+        // Signed in to a different Stremio account than before: drop the old account's cached
+        // library, Not Interested list and resume points, so none of it carries over.
+        if let old = profiles[i].email, let new = account.email, old.lowercased() != new.lowercased() {
+            DiskCache.remove("addons-\(profileId).json")
+            DiskCache.remove("library-\(profileId).json")
+            NotInterested.clear(profile: profileId)
+            LocalResume.clear(profile: profileId)
+            if profileId == activeProfileId { setLibrary([]) }
+        }
         profiles[i].email = account.email
         ProfileStore.save(profiles)
         Keychain.set(account.authKey, for: profiles[i].keychainAccount)
@@ -328,12 +348,20 @@ final class AppModel {
         var out = fetched.map { raw -> [String: Any] in
             guard let id = raw["_id"] as? String else { return raw }
             seen.insert(id)
-            guard let local = libraryById[id], let localTime = local.mtime else { return raw }
+            guard let local = libraryById[id], let localTime = local.mtime, isOursToKeep(local) else { return raw }
             let fetchedTime = (raw["_mtime"] as? String).flatMap(ISODate.parse) ?? .distantPast
             return localTime > fetchedTime ? local.raw : raw
         }
-        out += library.filter { !seen.contains($0.id) }.map(\.raw)
+        out += library.filter { !seen.contains($0.id) && isOursToKeep($0) }.map(\.raw)
         return out
+    }
+
+    /// This device's copy of an item counts only while its save is on the way or once Stremio confirmed it.
+    /// A change that failed (or another account's leftovers) gives way to what Stremio has.
+    private func isOursToKeep(_ entry: LibraryEntry) -> Bool {
+        if pendingWrites[entry.id] != nil { return true }
+        guard let stamp = entry.raw["_mtime"] as? String else { return false }
+        return confirmedWrites.contains(entry.id + "|" + stamp)
     }
 
     // MARK: Library views
@@ -373,14 +401,20 @@ final class AppModel {
     }
 
     /// Runs library writes one after another so a periodic save and a close never race.
-    private func enqueue(account: SyncAccount? = nil,
+    private func enqueue(account: SyncAccount? = nil, itemId: String? = nil,
+                         onFailure: (@MainActor () -> Void)? = nil,
                          _ work: @escaping @MainActor (_ key: String, _ profileId: String?) async throws -> Void) {
         guard let key = account?.key ?? authKey else { return }
         let profileId = account != nil ? account?.profileId : activeProfileId
-        let previous = syncChain
-        syncChain = Task { @MainActor in
+        if let itemId { pendingWrites[itemId, default: 0] += 1 }
+        let previous = syncChains[key]
+        syncChains[key] = Task { @MainActor [weak self] in
             await previous?.value
-            do { try await work(key, profileId) } catch { /* best effort; next save retries */ }
+            do { try await work(key, profileId) } catch { onFailure?() }
+            if let itemId, let self {
+                self.pendingWrites[itemId, default: 1] -= 1
+                if self.pendingWrites[itemId] == 0 { self.pendingWrites[itemId] = nil }
+            }
         }
     }
 
@@ -399,24 +433,41 @@ final class AppModel {
         // Update the screen right away, then sync.
         let base = entry(for: seed.id)?.raw
             ?? LibraryEntry.newRaw(id: seed.id, type: seed.type, name: seed.name, poster: seed.poster)
+        let profileAtStart = activeProfileId
         replaceLocal(ProgressRules.setInLibrary(base, adding))
-        enqueue { [weak self] key, profileId in
+        enqueue(itemId: seed.id, onFailure: { [weak self] in
+            // Stremio never got it: put the button back the way it was and say so.
+            guard let self else { return }
+            self.replaceLocal(base, profileId: profileAtStart)
+            if self.activeProfileId == profileAtStart {
+                self.notice = "Couldn't update My List. Check your connection and try again."
+            }
+        }) { [weak self] key, profileId in
             guard let self else { return }
             let latest = try await self.latestRaw(key: key, profileId: profileId, seed: seed)
             let updated = ProgressRules.setInLibrary(latest, adding)
             try await StremioAPI.putLibraryItems(authKey: key, [updated])
+            self.confirm(updated)
             self.replaceLocal(updated, profileId: profileId)
         }
     }
 
     func dismissFromContinueWatching(_ entry: LibraryEntry) {
         let updated = ProgressRules.dismissFromContinueWatching(entry.raw)
+        let profileAtStart = activeProfileId
         replaceLocal(updated)
-        enqueue { [weak self] key, profileId in
+        enqueue(itemId: entry.id, onFailure: { [weak self] in
+            guard let self else { return }
+            self.replaceLocal(entry.raw, profileId: profileAtStart)
+            if self.activeProfileId == profileAtStart {
+                self.notice = "Couldn't remove that from Continue Watching. Try again."
+            }
+        }) { [weak self] key, profileId in
             guard let self else { return }
             let latest = try await self.latestRaw(key: key, profileId: profileId, seed: LibrarySeed(entry.asMeta))
             let fresh = ProgressRules.dismissFromContinueWatching(latest)
             try await StremioAPI.putLibraryItems(authKey: key, [fresh])
+            self.confirm(fresh)
             self.replaceLocal(fresh, profileId: profileId)
         }
     }
@@ -427,7 +478,7 @@ final class AppModel {
     func saveProgress(account: SyncAccount, seed: LibrarySeed, videoId: String, positionMs: UInt64, durationMs: UInt64,
                       watchedMs: UInt64, closing: Bool, nextVideoId: String?) {
         guard UserDefaults.standard.bool(forKey: Pref.syncProgress) else { return }
-        enqueue(account: account) { [weak self] key, profileId in
+        enqueue(account: account, itemId: seed.id) { [weak self] key, profileId in
             guard let self else { return }
             var attempt = 0
             // The _mtime of a write that may have reached Stremio even though its answer didn't.
@@ -437,7 +488,10 @@ final class AppModel {
                     let latest = try await self.latestRaw(key: key, profileId: profileId, seed: seed)
                     // That earlier write did land: applying it again would count the same watch time
                     // twice (and could wrongly mark the video watched), so it's done.
-                    if let sentStamp, latest["_mtime"] as? String == sentStamp {
+                    // (or another device has saved since): applying ours again would count the same watch
+                    // time twice and could put back an older position.
+                    if let sentStamp, let sent = ISODate.parse(sentStamp),
+                       let current = (latest["_mtime"] as? String).flatMap(ISODate.parse), current >= sent {
                         self.replaceLocal(latest, profileId: profileId)
                         LocalResume.setUnsynced(false, for: videoId, profile: profileId)
                         return
@@ -447,6 +501,7 @@ final class AppModel {
                                                       closing: closing, nextVideoId: nextVideoId)
                     sentStamp = updated["_mtime"] as? String
                     try await StremioAPI.putLibraryItems(authKey: key, [updated])
+                    self.confirm(updated)
                     self.replaceLocal(updated, profileId: profileId)
                     LocalResume.setUnsynced(false, for: videoId, profile: profileId)
                     return
@@ -467,6 +522,11 @@ final class AppModel {
     /// unless Stremio itself has that episode in progress).
     func resumePosition(itemId: String?, videoId: String, includeLocal: Bool = true) -> Double? {
         let profile = activeProfileId
+        let syncing = UserDefaults.standard.bool(forKey: Pref.syncProgress)
+        // Progress sync off: Watcher isn't updating Stremio, so this device's position is the record.
+        if includeLocal, !syncing, let local = LocalResume.position(for: videoId, profile: profile), local > 5 {
+            return local
+        }
         // The last close on this device never reached Stremio: this device's position is the newest.
         if includeLocal, LocalResume.isUnsynced(videoId, profile: profile) {
             return LocalResume.position(for: videoId, profile: profile).flatMap { $0 > 5 ? $0 : nil }
@@ -478,7 +538,6 @@ final class AppModel {
         // With progress sync on, Stremio is the record for its titles: an old on-device position for
         // an episode Stremio has moved past (opened by hand later) isn't resumed. Local points are
         // for local files and for when sync is off.
-        let syncing = UserDefaults.standard.bool(forKey: Pref.syncProgress)
         guard includeLocal, itemId == nil || !syncing else { return nil }
         if let local = LocalResume.position(for: videoId, profile: profile), local > 5 { return local }
         return nil

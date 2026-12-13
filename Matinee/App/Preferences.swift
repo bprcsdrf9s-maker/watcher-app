@@ -168,6 +168,16 @@ enum LocalResume {
         (UserDefaults.standard.stringArray(forKey: unsyncedKey) ?? []).contains(k(id, profile))
     }
 
+    /// Forgets every resume point and unsynced mark for one profile.
+    static func clear(profile: String?) {
+        let prefix = (profile ?? "-") + "|"
+        var all = UserDefaults.standard.dictionary(forKey: key) as? [String: Double] ?? [:]
+        all = all.filter { !$0.key.hasPrefix(prefix) }
+        UserDefaults.standard.set(all, forKey: key)
+        let list = (UserDefaults.standard.stringArray(forKey: unsyncedKey) ?? []).filter { !$0.hasPrefix(prefix) }
+        UserDefaults.standard.set(list, forKey: unsyncedKey)
+    }
+
     static func setUnsynced(_ unsynced: Bool, for id: String, profile: String?) {
         let entry = k(id, profile)
         var list = UserDefaults.standard.stringArray(forKey: unsyncedKey) ?? []
@@ -197,6 +207,8 @@ enum NotInterested {
     }
 
     static func ids(profile: String?) -> Set<String> { Set(entries(profile: profile).map(\.id)) }
+
+    static func clear(profile: String?) { UserDefaults.standard.removeObject(forKey: key(profile)) }
 
     static func add(id: String, type: String, profile: String?) {
         var list = UserDefaults.standard.stringArray(forKey: key(profile)) ?? []

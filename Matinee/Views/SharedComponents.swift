@@ -110,3 +110,25 @@ struct TMDBAttribution: View {
         .padding(.vertical, 4)
     }
 }
+
+/// A short message over the app (e.g. a My List change that couldn't be saved). Hides after 4 seconds.
+struct NoticeBanner: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let notice = model.notice {
+            Text(notice)
+                .font(.subheadline.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 18).padding(.vertical, 12)
+                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.top, 8)
+                .padding(.horizontal, 20)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .task(id: notice) {
+                    try? await Task.sleep(for: .seconds(4))
+                    if model.notice == notice { withAnimation { model.notice = nil } }
+                }
+        }
+    }
+}
