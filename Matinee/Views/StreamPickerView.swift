@@ -44,6 +44,9 @@ struct StreamPickerView: View {
                                     Text("Play Best Match").font(.headline)
                                     Text(StreamInfo.headline(best))
                                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    if let why = BestStream.targetReason {
+                                        Text(why).font(.caption2).foregroundStyle(.secondary)
+                                    }
                                 }
                             }
                         }

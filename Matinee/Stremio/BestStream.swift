@@ -40,6 +40,18 @@ enum BestStream {
         return word("4k|uhd|2160") ? 2160 : nil
     }
 
+    /// Why Best Match aims below 4K right now, for the stream list; nil when it aims for 4K.
+    static var targetReason: String? {
+        let preferred = UserDefaults.standard.integer(forKey: Pref.quality)
+        if [720, 1080].contains(preferred) { return "Your preferred quality is \(preferred)p (My Watcher → Watching)." }
+        #if os(iOS)
+        if preferred == 0, NetworkStatus.shared.isCellular {
+            return "Aiming for 1080p on cellular data or a hotspot. To always prefer 4K, set Preferred quality to 4K in My Watcher → Watching."
+        }
+        #endif
+        return nil
+    }
+
     /// 2160 or 1080, from the device and the current network.
     static var targetHeight: Int {
         let preferred = UserDefaults.standard.integer(forKey: Pref.quality)
@@ -160,7 +172,11 @@ final class NetworkStatus: @unchecked Sendable {
     private init() {
         monitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
-            let onCellular = path.usesInterfaceType(.cellular) || (path.isExpensive && !path.usesInterfaceType(.wiredEthernet))
+            // Wi-Fi or Ethernet wins when present: a cellular iPad on home Wi-Fi can list both
+            // interfaces. A phone's hotspot is Wi-Fi marked expensive, so it still counts as cellular.
+            let onLocal = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
+            let onCellular = onLocal ? (path.isExpensive && !path.usesInterfaceType(.wiredEthernet))
+                                     : path.usesInterfaceType(.cellular)
             self.lock.lock()
             self.cellular = onCellular
             self.lock.unlock()
