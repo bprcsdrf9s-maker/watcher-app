@@ -102,18 +102,40 @@ final class PlaybackSession {
     private var introDBCredits: Double?
     private var chapterCredits: Double?
     private(set) var recovering = false
+    /// Backups from providers that answered after playback started (this playback only).
+    private var lateBackups: [PlaybackRequest] = []
+
+    private var backups: [PlaybackRequest] { request.alternatives + lateBackups }
+
+    /// Whether a failing stream can hand over to a backup right now.
+    var canRecover: Bool {
+        !finished && !recovering && onPlayNext != nil && !backups.isEmpty
+            && UserDefaults.standard.bool(forKey: Pref.recover)
+    }
+
+    func addLateBackups(_ more: [PlaybackRequest]) {
+        guard !finished, !recovering else { return }
+        let known = Set(([request] + backups).map(\.url))
+        let files = Set(([request] + backups).compactMap { $0.filenameHint?.lowercased() })
+        for item in more where !known.contains(item.url) && !(item.filenameHint.map { files.contains($0.lowercased()) } ?? false) {
+            var copy = item
+            copy.alternatives = []
+            lateBackups.append(copy)
+        }
+    }
 
     func recoverStream() {
+        let pool = backups
         guard !finished, !recovering, let launch = onPlayNext,
               UserDefaults.standard.bool(forKey: Pref.recover),
               let account, account.key == model?.currentAccount?.key,
               account.profileId == model?.activeProfileId,
-              var replacement = request.alternatives.first else { return }
+              var replacement = pool.first else { return }
         recovering = true
         nextLookup?.cancel()
         upNext.hide()
         replacement.startAt = position > 0 ? position : request.startAt
-        replacement.alternatives = Array(request.alternatives.dropFirst())
+        replacement.alternatives = Array(pool.dropFirst())
         launch(replacement)
     }
 
@@ -284,6 +306,12 @@ final class PlayerPresenter {
     weak var model: AppModel?
 
     private var session: PlaybackSession?
+
+    /// Adds backups found after Instant Play started, if that playback is still the one showing.
+    func addLateBackups(_ more: [PlaybackRequest], for url: URL) {
+        guard let session, session.request.url == url else { return }
+        session.addLateBackups(more)
+    }
     private var scopedURL: URL?
     private var pendingNext: PlaybackRequest?
 

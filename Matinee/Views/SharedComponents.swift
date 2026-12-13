@@ -200,14 +200,23 @@ struct QuickLaunch: View {
         #endif
         .onChange(of: visible) { _, active in if !active { finish(cancel) } }
         .onChange(of: phase) { _, value in if value == .background { finish(cancel) } }
-        .task {
-            await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId)
+        .onAppear {
+            // Not tied to this overlay: providers that answer after playback starts still count as backups.
+            let model = model, streams = streams, target = target
+            Task { await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId) }
         }
         .task {
             let account = model.currentAccount
+            let top = BestStream.targetHeight
             for step in 0..<120 {
                 guard !Task.isCancelled, !completed else { return }
-                if streams.started && (streams.allLoaded || (step >= 15 && step % 5 == 0 && streams.best != nil)) { break }
+                if streams.started && streams.allLoaded { break }
+                // After a short ranking window, start right away only with a result at the target
+                // resolution; a weaker first result waits up to 5 seconds for slower providers.
+                if step >= 15 && step % 5 == 0, let best = streams.best {
+                    let text = [best.name ?? "", best.details, best.filename ?? ""].joined(separator: "\n").lowercased()
+                    if BestStream.height(text) == top || step >= 50 { break }
+                }
                 do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
             }
             guard !Task.isCancelled, !completed else { return }
@@ -219,6 +228,15 @@ struct QuickLaunch: View {
             }
             finish(cancel)
             PlayerPresenter.shared.play(request)
+            guard !streams.allLoaded else { return }
+            let streams = streams, target = target, model = model, restart = restart, url = request.url
+            Task { @MainActor in
+                for _ in 0..<200 where !streams.allLoaded {
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                guard let more = UpNext.build(target, streams: streams, model: model, restart: restart) else { return }
+                PlayerPresenter.shared.addLateBackups([more] + more.alternatives, for: url)
+            }
         }
     }
 

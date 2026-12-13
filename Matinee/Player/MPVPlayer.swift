@@ -52,6 +52,8 @@ final class MPVPlayer: ObservableObject {
     @Published private(set) var audioTracks: [MPVTrack] = []
     @Published private(set) var subtitleTracks: [MPVTrack] = []
     @Published var errorMessage: String?
+    /// Set once the stream has been stuck loading for 20 seconds while playing (not paused or seeking).
+    @Published private(set) var longStall = false
 
     let layer = MPVMetalLayer()
     var onFileLoaded: (() -> Void)?
@@ -622,6 +624,8 @@ final class MPVPlayer: ObservableObject {
         var played: Double = 0
         var strikes = 0
         var done = false
+        var stuckTicks = 0
+        var stallReported = false
     }
 
     private func startPictureWatch(_ h: OpaquePointer) {
@@ -635,12 +639,25 @@ final class MPVPlayer: ObservableObject {
 
     /// Runs on eventQueue, the queue that frees mpv, so the handle is still valid here.
     private func checkPicture(_ h: OpaquePointer) {
-        guard mpv == h, !pictureWatch.done else {
+        guard mpv == h else {
             pictureTimer?.cancel()
             return
         }
+        // A stream stuck loading for 20 seconds while playing: the players switch to a backup
+        // when there is one, at the same spot.
+        let userPaused = getFlag(h, "pause"), seeking = getFlag(h, "seeking")
+        if started, !userPaused, !seeking, getFlag(h, "paused-for-cache") {
+            pictureWatch.stuckTicks += 1
+            if pictureWatch.stuckTicks >= 10, !pictureWatch.stallReported {
+                pictureWatch.stallReported = true
+                onMain { self.longStall = true }
+            }
+        } else {
+            pictureWatch.stuckTicks = 0
+        }
+        guard !pictureWatch.done else { return }
         let drops = getInt(h, "frame-drop-count") + getInt(h, "decoder-frame-drop-count")
-        let waiting = getFlag(h, "pause") || getFlag(h, "paused-for-cache") || getFlag(h, "seeking")
+        let waiting = userPaused || getFlag(h, "paused-for-cache") || seeking
         guard let position = getDouble(h, "time-pos"), !waiting else {
             pictureWatch.lastPosition = nil
             pictureWatch.lastDrops = drops
@@ -659,6 +676,13 @@ final class MPVPlayer: ObservableObject {
             pictureWatch.done = true   // past the first minute, or an audio-only file
             return
         }
+        // A movie file with no sound track at all.
+        if !hasTrack(h, type: "audio") {
+            pictureWatch.done = true
+            mpv_set_property_string(h, "pause", "yes")
+            onMain { if self.errorMessage == nil { self.errorMessage = "This stream has no sound." } }
+            return
+        }
         let fps = getDouble(h, "container-fps").flatMap { $0 > 1 ? $0 : nil } ?? 24
         let noOutput = getString(h, "vid") == "no" || !getFlag(h, "vo-configured")
         let shownTooFew = getDouble(h, "estimated-vf-fps").map { $0 < fps * 0.25 } ?? false
@@ -672,6 +696,11 @@ final class MPVPlayer: ObservableObject {
                 self.errorMessage = "This stream plays sound but no picture on this device."
             }
         }
+    }
+
+    private func hasTrack(_ h: OpaquePointer, type: String) -> Bool {
+        let count = getInt(h, "track-list/count")
+        return (0..<max(0, count)).contains { getString(h, "track-list/\($0)/type") == type }
     }
 
     private func hasVideoTrack(_ h: OpaquePointer) -> Bool {

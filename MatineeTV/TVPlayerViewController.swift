@@ -20,6 +20,7 @@ final class MPVPlayerViewController: UIViewController {
     private var closed = false
     private var addedSubtitles = false
     private var errorWatch: AnyCancellable?
+    private var stallWatch: AnyCancellable?
     private var frameRateWatch: AnyCancellable?
     private weak var displayManager: AVDisplayManager?
     private lazy var scrub = TVScrubber(player: player)
@@ -124,6 +125,16 @@ final class MPVPlayerViewController: UIViewController {
             .filter { $0 > 1 }
             .removeDuplicates()
             .sink { [weak self] fps in self?.matchFrameRate(fps) }
+        // Stuck loading for 20 seconds: hand over to a backup if there is one; otherwise keep waiting.
+        stallWatch = player.$longStall
+            .filter { $0 }
+            .first()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.session.canRecover else { return }
+                BadStreams.mark(failedURL)
+                self.session.recoverStream()
+            }
         player.start(url: request.url, headers: request.headers, startAt: startAt, options: options)
         startIntroDetection()
 

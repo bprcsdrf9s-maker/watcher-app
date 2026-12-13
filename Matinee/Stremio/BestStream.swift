@@ -30,6 +30,16 @@ enum BestStream {
         }?.1
     }
 
+    /// The picture height a stream's text names. Explicit dimensions come first, so "1080p" beats a
+    /// "UHD BluRay" source label; 4K/UHD only count as whole words, so "144kbps" isn't 4K.
+    static func height(_ lower: String) -> Int? {
+        func word(_ pattern: String) -> Bool {
+            lower.range(of: "(^|[^a-z0-9])(\(pattern))([^a-z0-9]|$)", options: .regularExpression) != nil
+        }
+        for h in [2160, 1440, 1080, 720, 576, 480] where word("\(h)[pi]") { return h == 576 ? 480 : h }
+        return word("4k|uhd|2160") ? 2160 : nil
+    }
+
     /// 2160 or 1080, from the device and the current network.
     static var targetHeight: Int {
         let preferred = UserDefaults.standard.integer(forKey: Pref.quality)
@@ -77,13 +87,7 @@ enum BestStream {
             // Streams this device can't hardware-decode lose to any that it can.
             decodable = (word("av1") && !BestStream.hardwareAV1) ? 0 : 1
 
-            let height: Int?
-            if has("2160p", "4k", "uhd") { height = 2160 }
-            else if has("1440p") { height = 1440 }
-            else if has("1080p", "1080i") { height = 1080 }
-            else if has("720p") { height = 720 }
-            else if has("480p", "576p") { height = 480 }
-            else { height = nil }
+            let height = BestStream.height(lower)
             let order: [Int] = target >= 2160 ? [2160, 1440, 1080, 720, 480] : (target == 720 ? [720, 480, 1080, 1440, 2160] : [1080, 720, 1440, 480, 2160])
             if let height, let i = order.firstIndex(of: height) { resolution = order.count - i } else { resolution = 0 }
 

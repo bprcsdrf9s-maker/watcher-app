@@ -19,6 +19,7 @@ final class MPVPlayerViewController: UIViewController {
     private var closed = false
     private var addedSubtitles = false
     private var errorWatch: AnyCancellable?
+    private var stallWatch: AnyCancellable?
     private var outputPixels: CGSize = .zero   // size mpv's video output was last built at
     private var rebuildWork: DispatchWorkItem?
     private var rotating = false
@@ -114,6 +115,16 @@ final class MPVPlayerViewController: UIViewController {
             .sink { [weak self] _ in
                 BadStreams.mark(failedURL)
                 self?.session.recoverStream()
+            }
+        // Stuck loading for 20 seconds: hand over to a backup if there is one; otherwise keep waiting.
+        stallWatch = player.$longStall
+            .filter { $0 }
+            .first()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.session.canRecover else { return }
+                BadStreams.mark(failedURL)
+                self.session.recoverStream()
             }
         player.start(url: request.url, headers: request.headers, startAt: startAt, options: options)
         startIntroDetection()
