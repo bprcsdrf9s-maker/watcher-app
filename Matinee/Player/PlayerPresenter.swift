@@ -39,8 +39,9 @@ struct PlaybackRequest {
                                 "mpeg", "vob", "ogv", "ogg", "divx", "xvid", "rm", "rmvb", "3gp", "iso", "flac", "opus"]
         if apple.contains(ext) { return .apple }
         if mpv.contains(ext) { return .mpv }
-        // Unknown (many debrid links have no extension): try Apple first, mpv takes over if it fails.
-        return .apple
+        // Unknown (many debrid links have no extension): mpv plays anything. Apple's player would
+        // often show its audio-only screen (sound, no picture) for an MKV or HEVC file it can't show.
+        return .mpv
     }
 }
 
@@ -620,7 +621,10 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
         if !pictureChecked, player.rate > 0, pos.isFinite {
             if let from = pictureFrom, pos - from >= 5 {
                 pictureChecked = true
-                if item.presentationSize == .zero {
+                // No picture size, or no video track actually producing frames.
+                let videoTracks = item.tracks.filter { $0.assetTrack?.mediaType == .video }
+                let showingFrames = videoTracks.contains { $0.isEnabled && $0.currentVideoFrameRate > 0 }
+                if item.presentationSize == .zero || !showingFrames {
                     handOffToMPV()
                     return
                 }
