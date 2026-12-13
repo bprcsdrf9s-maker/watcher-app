@@ -10,6 +10,9 @@ import UIKit
 /// Among streams that play right away (cached, with a direct link, not recently failed) it prefers, in order:
 /// 1. The target resolution: 4K on Apple TV and on Wi-Fi; 1080p on cellular or a phone hotspot.
 /// 2. Untouched picture: no cam/telesync/screener copies, nothing marked upscaled.
+/// 2b. Picture that shows on Apple devices: Dolby Vision Blu-ray remuxes (dual-layer profile 7) and
+///     Dolby Vision-only files (profile 5) often play with sound over a black screen, so at the same
+///     resolution anything else comes first. They're still used when nothing else is available.
 /// 3. HDR: Dolby Vision with an HDR10 base, HDR10+, HDR10, then Dolby Vision only, then SDR.
 /// 4. Source: Remux, Blu-ray encode, WEB-DL, WEBRip, then HDTV/DVD.
 /// 5. Audio: TrueHD Atmos, DTS:X, TrueHD, DTS-HD MA, DD+ Atmos, DTS-HD, DD+, DTS, DD, AAC; more channels win ties.
@@ -42,6 +45,7 @@ enum BestStream {
         let notJunk: Int
         let decodable: Int
         let resolution: Int
+        let showsPicture: Int
         let hdr: Int
         let source: Int
         let audio: Int
@@ -49,7 +53,7 @@ enum BestStream {
         let bytes: Int64
 
         private var tuple: [Int64] {
-            [Int64(notJunk), Int64(decodable), Int64(resolution), Int64(hdr), Int64(source), Int64(audio), Int64(channels), bytes]
+            [Int64(notJunk), Int64(decodable), Int64(resolution), Int64(showsPicture), Int64(hdr), Int64(source), Int64(audio), Int64(channels), bytes]
         }
 
         static func < (a: Score, b: Score) -> Bool {
@@ -92,6 +96,10 @@ enum BestStream {
             else if hdr10 { hdr = 3 }
             else if dv { hdr = 2 }                      // DV only: no HDR10 fallback
             else { hdr = 1 }
+
+            let discDV = dv && (has("remux", "bluray", "blu-ray", "bdremux", "bdrip") || word("bd|p7|fel|mel"))
+                && !(has("hybrid") || word("p8"))
+            showsPicture = (discDV || (dv && !(hdr10plus || hdr10))) ? 0 : 1
 
             if has("remux") { source = 6 }
             else if has("bluray", "blu-ray", "bdrip", "brrip") || word("bd") { source = 5 }

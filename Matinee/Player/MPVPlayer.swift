@@ -62,6 +62,8 @@ final class MPVPlayer: ObservableObject {
     private let eventQueue = DispatchQueue(label: "matinee.mpv.events", qos: .userInitiated)
     private let commandQueue = DispatchQueue(label: "matinee.mpv.commands", qos: .userInitiated)
     private var hardwareDecoding = true
+    private var pictureTimer: DispatchSourceTimer?
+    private var pictureWatch = PictureWatch()
 
     struct Options {
         var hardwareDecoding = true
@@ -71,6 +73,7 @@ final class MPVPlayer: ObservableObject {
     }
 
     deinit {
+        pictureTimer?.cancel()
         if let h = mpv {
             mpv_set_wakeup_callback(h, nil, nil)
             mpv_terminate_destroy(h)
@@ -142,6 +145,7 @@ final class MPVPlayer: ObservableObject {
         mpv_observe_property(h, 0, "track-list/count", MPV_FORMAT_NONE)
         mpv_observe_property(h, 0, "aid", MPV_FORMAT_NONE)
         mpv_observe_property(h, 0, "sid", MPV_FORMAT_NONE)
+        startPictureWatch(h)
 
         mpv_set_wakeup_callback(h, { ctx in
             guard let ctx else { return }
@@ -160,6 +164,7 @@ final class MPVPlayer: ObservableObject {
         freePipRender()   // the renderer has to go before mpv itself
         #endif
         mpv = nil
+        pictureTimer?.cancel()
         eventQueue.async { [self] in
             mpv_set_wakeup_callback(h, nil, nil)
             mpv_terminate_destroy(h)
@@ -521,6 +526,11 @@ final class MPVPlayer: ObservableObject {
         return Int(v)
     }
 
+    private func getDouble(_ h: OpaquePointer, _ name: String) -> Double? {
+        var v: Double = 0
+        return mpv_get_property(h, name, MPV_FORMAT_DOUBLE, &v) >= 0 ? v : nil
+    }
+
     private func getFlag(_ h: OpaquePointer, _ name: String) -> Bool {
         var v: Int32 = 0
         mpv_get_property(h, name, MPV_FORMAT_FLAG, &v)
@@ -598,6 +608,78 @@ final class MPVPlayer: ObservableObject {
     private func flag(_ prop: mpv_event_property) -> Bool? {
         guard prop.format == MPV_FORMAT_FLAG, let d = prop.data else { return nil }
         return d.assumingMemoryBound(to: Int32.self).pointee != 0
+    }
+
+    // MARK: Picture watchdog
+
+    /// Some files play their sound while no picture reaches the screen: a Dolby Vision layout or
+    /// codec the device can't show, or a decoder that can't keep up (4K falling back to software).
+    /// mpv doesn't report those as errors, so during the first minute of playback this checks that
+    /// frames are actually being shown, and reports a failure so the next best stream takes over.
+    private struct PictureWatch {
+        var lastPosition: Double?
+        var lastDrops = 0
+        var played: Double = 0
+        var strikes = 0
+        var done = false
+    }
+
+    private func startPictureWatch(_ h: OpaquePointer) {
+        pictureWatch = PictureWatch()
+        let timer = DispatchSource.makeTimerSource(queue: eventQueue)
+        timer.schedule(deadline: .now() + 2, repeating: 2)
+        timer.setEventHandler { [weak self] in self?.checkPicture(h) }
+        pictureTimer = timer
+        timer.resume()
+    }
+
+    /// Runs on eventQueue, the queue that frees mpv, so the handle is still valid here.
+    private func checkPicture(_ h: OpaquePointer) {
+        guard mpv == h, !pictureWatch.done else {
+            pictureTimer?.cancel()
+            return
+        }
+        let drops = getInt(h, "frame-drop-count") + getInt(h, "decoder-frame-drop-count")
+        let waiting = getFlag(h, "pause") || getFlag(h, "paused-for-cache") || getFlag(h, "seeking")
+        guard let position = getDouble(h, "time-pos"), !waiting else {
+            pictureWatch.lastPosition = nil
+            pictureWatch.lastDrops = drops
+            return
+        }
+        defer {
+            pictureWatch.lastPosition = position
+            pictureWatch.lastDrops = drops
+        }
+        // Only count steady playback: not the first tick, a seek, or a stall.
+        guard let last = pictureWatch.lastPosition, position > last, position - last < 6 else { return }
+        let advanced = position - last
+        pictureWatch.played += advanced
+        guard pictureWatch.played >= 4 else { return }
+        guard pictureWatch.played < 60, hasVideoTrack(h) else {
+            pictureWatch.done = true   // past the first minute, or an audio-only file
+            return
+        }
+        let fps = getDouble(h, "container-fps").flatMap { $0 > 1 ? $0 : nil } ?? 24
+        let noOutput = getString(h, "vid") == "no" || !getFlag(h, "vo-configured")
+        let shownTooFew = getDouble(h, "estimated-vf-fps").map { $0 < fps * 0.25 } ?? false
+        let droppingMost = Double(drops - pictureWatch.lastDrops) > fps * advanced * 0.5
+        pictureWatch.strikes = (noOutput || shownTooFew || droppingMost) ? pictureWatch.strikes + 1 : 0
+        guard pictureWatch.strikes >= 2 else { return }
+        pictureWatch.done = true
+        mpv_set_property_string(h, "pause", "yes")
+        onMain {
+            if self.errorMessage == nil {
+                self.errorMessage = "This stream plays sound but no picture on this device."
+            }
+        }
+    }
+
+    private func hasVideoTrack(_ h: OpaquePointer) -> Bool {
+        let count = getInt(h, "track-list/count")
+        for i in 0..<max(0, count) where getString(h, "track-list/\(i)/type") == "video" {
+            if !getFlag(h, "track-list/\(i)/albumart") { return true }
+        }
+        return false
     }
 
     private func refreshTracks(_ h: OpaquePointer) {

@@ -435,6 +435,9 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
     private var timeObserver: Any?
     private var didStart = false
     private var handingOff = false
+    /// Where steady playback was first seen, for the no-picture check.
+    private var pictureFrom: Double?
+    private var pictureChecked = false
     private var closed = false
     private var appeared = false
     private var contextKey = ""
@@ -582,6 +585,20 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
         guard let player, let item = player.currentItem, didStart else { return }
         let pos = player.currentTime().seconds
         let dur = item.duration.seconds
+        // A file AVPlayer can only half decode (HEVC tagged hev1, AV1 without hardware support,
+        // some Dolby Vision layouts) plays its sound over a black screen without failing.
+        // After a few seconds of playback with no picture size, hand it to mpv instead.
+        if !pictureChecked, player.rate > 0, pos.isFinite {
+            if let from = pictureFrom, pos - from >= 5 {
+                pictureChecked = true
+                if item.presentationSize == .zero {
+                    handOffToMPV()
+                    return
+                }
+            } else if pictureFrom == nil || pos < (pictureFrom ?? 0) {
+                pictureFrom = pos
+            }
+        }
         session.tick(position: pos, duration: dur.isFinite ? dur : 0, playing: player.rate > 0)
         #if os(iOS)
         headphones?.update(position: pos, duration: dur, playing: player.rate > 0)
@@ -845,8 +862,10 @@ enum UpNext {
                                                           includeLocal: includeLocal) ?? 0 : 0
         var candidates = streams.groups.flatMap(\.streams).filter(\.isWorking)
         var choices: [PlaybackRequest] = []
-        while choices.count < 3, let stream = BestStream.pick(candidates), let url = stream.playURL {
-            candidates.removeAll { $0.playURL == url }
+        while choices.count < 4, let stream = BestStream.pick(candidates), let url = stream.playURL {
+            // Backups are different files: the same release from another addon fails the same way.
+            let file = stream.filename?.lowercased()
+            candidates.removeAll { $0.playURL == url || (file != nil && $0.filename?.lowercased() == file) }
             choices.append(PlaybackRequest(url: url, headers: stream.requestHeaders,
                 title: target.meta.name, subtitle: target.subtitle, filenameHint: stream.filename,
                 startAt: position, seed: LibrarySeed(target.meta), videoId: videoId,
