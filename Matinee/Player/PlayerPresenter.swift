@@ -17,6 +17,9 @@ struct PlaybackRequest {
     /// The next episode, for the Next Episode countdown. Nil for movies and the last episode.
     var nextTarget: StreamTarget? = nil
     var subtitleLoader: (() async -> [AddonSubtitle])? = nil
+    /// The Stremio account progress goes to. Next Episode passes the previous episode's along;
+    /// otherwise it's the profile active when playback starts.
+    var account: AppModel.SyncAccount? = nil
 
     /// Key for the on-device resume point.
     var resumeKey: String { videoId ?? "file:" + url.lastPathComponent }
@@ -56,10 +59,14 @@ final class PlaybackSession {
     /// Set by the player so the session can close it (movie ended, or More Like This tapped).
     var requestClose: (() -> Void)?
     private(set) var wantsPostPlay = false
+    /// Fixed when playback starts, so a profile switch mid-video (say, during Picture in Picture)
+    /// can't send this video's progress to the other profile's account.
+    let account: AppModel.SyncAccount?
 
     init(request: PlaybackRequest, model: AppModel?) {
         self.request = request
         self.model = model
+        account = request.account ?? model?.currentAccount
         self.position = request.startAt
         isMovie = PostPlay.eligible(request)
         if isMovie, let seed = request.seed {
@@ -231,8 +238,9 @@ final class PlaybackSession {
 
     private func sync(closing: Bool) {
         lastSync = Date()
-        guard let seed = request.seed, let videoId = request.videoId, position > 0 || unsyncedWatched > 0 else { return }
-        model?.saveProgress(seed: seed, videoId: videoId,
+        guard let seed = request.seed, let videoId = request.videoId, let account,
+              position > 0 || unsyncedWatched > 0 else { return }
+        model?.saveProgress(account: account, seed: seed, videoId: videoId,
                             positionMs: UInt64(max(0, position) * 1000),
                             durationMs: UInt64(max(0, duration) * 1000),
                             watchedMs: UInt64(unsyncedWatched * 1000),
@@ -256,6 +264,9 @@ final class PlayerPresenter {
         self.session = session
         session.onPlayNext = { [weak self, weak session] next in
             guard let self, let session else { return }
+            // The next episode keeps saving to the same account as this one.
+            var next = next
+            next.account = session.account
             // Close this player; end(_:) starts the next episode once it's gone.
             self.pendingNext = next
             if let close = session.requestClose { close() } else { self.pendingNext = nil; self.play(next) }
@@ -797,7 +808,10 @@ enum UpNext {
             title: target.meta.name,
             subtitle: target.subtitle,
             filenameHint: filename,
-            startAt: model.resumePosition(itemId: target.meta.id, videoId: videoId) ?? 0,
+            // From the beginning, unless Stremio itself has this episode in progress (and Resume is on).
+            // Ignores old on-device positions, so an episode once opened by mistake doesn't start halfway.
+            startAt: UserDefaults.standard.bool(forKey: Pref.resumeAutomatically)
+                ? (model.resumePosition(itemId: target.meta.id, videoId: videoId, includeLocal: false) ?? 0) : 0,
             seed: LibrarySeed(target.meta),
             videoId: videoId,
             nextVideoId: target.nextVideoId,

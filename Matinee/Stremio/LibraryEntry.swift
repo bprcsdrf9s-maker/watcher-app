@@ -146,8 +146,9 @@ enum ProgressRules {
         state["lastWatched"] = ISODate.string(now)
 
         if (state["video_id"] as? String) != videoId {
+            // overallTimeWatched already got this time as it was watched (below), so it isn't
+            // added again here. (stremio-core adds it twice; that inflates the total.)
             state["video_id"] = videoId
-            overall &+= timeWatched
             timeWatched = 0
             flagged = 0
         }
@@ -169,7 +170,6 @@ enum ProgressRules {
             if let nextVideoId {
                 // LibraryItem::advance_to_video
                 state["video_id"] = nextVideoId
-                overall &+= timeWatched
                 timeWatched = 0
                 flagged = 0
                 timeOffset = 1

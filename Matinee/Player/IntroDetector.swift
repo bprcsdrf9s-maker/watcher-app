@@ -354,13 +354,16 @@ final class IntroDetector {
             return
         }
         guard let cacheEnd = player.cachedUntil() else { return }
-        // Slices overlap by 8 s so each new one can be lined up with what's already analysed.
-        let from = hashes.isEmpty ? 0 : max(0, covered - 8)
-        // Keep each temp file small: about 48 MB of the stream.
+        // Slices overlap by 5 s so each new one can be lined up with what's already analysed.
+        let overlap = 5.0
+        let from = hashes.isEmpty ? 0 : max(0, covered - overlap)
+        // About 48 MB of the stream per temp file, but never under 20 s: high-bitrate 4K
+        // (60+ Mbps) would otherwise get slices too short to ever add anything new, and stall.
         let bytesPerSecond = max(player.fileBytesPerSecond() ?? 1_000_000, 100_000)
-        let length = min(90, max(10, 48_000_000 / bytesPerSecond))
+        let length = min(90, max(20, 48_000_000 / bytesPerSecond))
         let to = min(cacheEnd - 1, from + length, window)
-        guard to - from >= (hashes.isEmpty ? 10 : 20) else { return }   // wait for more to download
+        // Wait for more to download: at least 8 s past the overlap.
+        guard to - from >= (hashes.isEmpty ? 10 : overlap + 8) else { return }
 
         let path = FileManager.default.temporaryDirectory
             .appendingPathComponent("intro-\(UUID().uuidString).mkv").path
@@ -388,7 +391,7 @@ final class IntroDetector {
 
     /// Where a new slice's first hash sits in the episode. mpv saves slices with their own
     /// timestamps starting at 0 and from the keyframe before the asked-for time, so this is found
-    /// by matching the slice's audio against the 8 s it shares with what's already analysed.
+    /// by matching the slice's audio against the 5 s it shares with what's already analysed.
     private func align(_ slice: [UInt32], near from: Double) -> Int? {
         let expected = Int(from / AudioFingerprint.seconds)
         let lowest = max(0, expected - 200)                       // up to 20 s earlier (keyframe)

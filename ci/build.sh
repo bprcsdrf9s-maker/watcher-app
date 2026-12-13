@@ -85,6 +85,10 @@ if [ $tv_status -ne 0 ]; then
   fi
 else
   # Bake this build's version into the project so Xcode on the Mac shows the same number.
+  # Works on a copy and puts the original back afterwards (even if a step fails), so edits
+  # you haven't committed are never thrown away, unlike `git checkout -- project.yml`.
+  cp project.yml project.yml.orig
+  trap 'mv -f project.yml.orig project.yml 2>/dev/null || true' EXIT
   sed -i '' "s/MARKETING_VERSION: \"1.0\"/MARKETING_VERSION: \"$VERSION\"/; s/CURRENT_PROJECT_VERSION: \"1\"/CURRENT_PROJECT_VERSION: \"$BUILD_NUMBER\"/" project.yml
   xcodegen generate
   rm -rf pkg && mkdir -p pkg/Watcher
@@ -92,6 +96,8 @@ else
   cp ci/AppleTV-README.txt pkg/Watcher/README-Apple-TV.txt
   (cd pkg && zip -qry ../Watcher-AppleTV-Xcode.zip Watcher)
   rm -rf pkg
-  git checkout -- project.yml 2>/dev/null || true
+  mv -f project.yml.orig project.yml
+  trap - EXIT
+  xcodegen generate >/dev/null
   echo "Built the Apple TV app and packaged Watcher-AppleTV-Xcode.zip ($(du -h Watcher-AppleTV-Xcode.zip | cut -f1))"
 fi

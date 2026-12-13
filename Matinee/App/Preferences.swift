@@ -158,4 +158,18 @@ enum LocalResume {
         if all.count > 300 { all = Dictionary(uniqueKeysWithValues: all.suffix(200).map { ($0.key, $0.value) }) }
         UserDefaults.standard.set(all, forKey: key)
     }
+
+    private static let unsyncedKey = "resume.unsynced"
+
+    /// Videos whose last close couldn't be saved to Stremio, so this device's position is the newest one.
+    static func isUnsynced(_ id: String) -> Bool {
+        (UserDefaults.standard.stringArray(forKey: unsyncedKey) ?? []).contains(id)
+    }
+
+    static func setUnsynced(_ unsynced: Bool, for id: String) {
+        var list = UserDefaults.standard.stringArray(forKey: unsyncedKey) ?? []
+        guard list.contains(id) != unsynced else { return }
+        if unsynced { list.append(id) } else { list.removeAll { $0 == id } }
+        UserDefaults.standard.set(Array(list.suffix(100)), forKey: unsyncedKey)
+    }
 }
