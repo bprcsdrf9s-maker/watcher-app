@@ -210,12 +210,35 @@ final class AppModel {
         await refresh()
     }
 
+    @ObservationIgnored private var refreshingProfileId: String?
+    @ObservationIgnored private var refreshQueued = false
+
     func refresh() async {
-        guard let key = authKey, !isRefreshing else { return }
-        let profileId = activeProfileId
-        lastRefresh = Date()
+        guard authKey != nil else { return }
+        if isRefreshing {
+            // A refresh for another profile is still running (a profile switch or sign-in):
+            // load this profile as soon as it ends, instead of dropping the request.
+            if refreshingProfileId != activeProfileId { refreshQueued = true }
+            return
+        }
         isRefreshing = true
-        defer { isRefreshing = false }
+        defer {
+            isRefreshing = false
+            refreshingProfileId = nil
+        }
+        repeat {
+            refreshQueued = false
+            // Its own task, so the old profile's screen closing (which cancels its .task)
+            // can't cancel the load for the profile that replaced it.
+            await Task { await self.refreshOnce() }.value
+        } while refreshQueued && authKey != nil
+    }
+
+    private func refreshOnce() async {
+        guard let key = authKey else { return }
+        let profileId = activeProfileId
+        refreshingProfileId = profileId
+        lastRefresh = Date()
         do {
             async let addonsCall = StremioAPI.addonCollection(authKey: key)
             async let libraryCall = StremioAPI.libraryItems(authKey: key)
@@ -234,6 +257,7 @@ final class AppModel {
             endSession()
             errorMessage = "Your Stremio session ended. Sign in again."
         } catch {
+            guard activeProfileId == profileId else { return }
             if addons.isEmpty { errorMessage = error.localizedDescription }
         }
     }

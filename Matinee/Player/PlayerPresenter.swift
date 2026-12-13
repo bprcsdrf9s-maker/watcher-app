@@ -339,7 +339,8 @@ final class PlayerPresenter {
         // Wait for the player to finish closing.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
             guard let self else { return }
-            var host: UIViewController?
+            // Weak, so the screen's own buttons don't keep it alive after it closes.
+            weak var host: UIViewController?
             let view = PostPlayView(
                 finishedTitle: session.request.title,
                 backdrop: nil,

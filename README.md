@@ -21,48 +21,36 @@ Torrent-only streams (no debrid) can't play in the app. Debrid streams, like you
 
 ---
 
-## Install without a Mac: GitHub builds it, AltStore or SideStore installs it
+## Install on iPhone with AltStore (no Mac needed for updates)
 
-iPhones only install signed apps, so this takes two parts. **GitHub** compiles the app for free on one of its Macs. **AltStore** or **SideStore** then installs it with your Apple ID and keeps it updated from a link.
+Every push to `main` makes GitHub build the app on one of its Macs (about 15 minutes) and publish it as a release with an AltStore/SideStore source. Watch progress in the repo's **Actions** tab.
 
-### 1. Set up the GitHub build (about 5 minutes, works from Safari on your iPhone)
-
-1. Sign in at github.com (create a free account if you need one).
-2. Tap **+ → New repository**. Name it `matinee`, choose **Public**, and tap **Create repository**.
-3. Tap **uploading an existing file** (or **Add file → Upload files**) and upload **Matinee.zip** from the Files app. Commit it.
-   If the upload option doesn't appear, tap **aA → Request Desktop Website** in Safari.
-4. Tap **Add file → Create new file**. Name it exactly `.github/workflows/build.yml`, paste in the contents of `build.yml`, and commit it.
-5. Open the **Actions** tab. The build takes about 15 minutes.
-6. When it's green, its Summary shows your install link:
-   `https://github.com/YOUR-USERNAME/matinee/releases/latest/download/source.json`
-
-**If the build fails:** open the failed run. Its Summary lists the error lines. Send those lines to Claude and you'll get fixed files back. To update the app, upload a new Matinee.zip; GitHub rebuilds automatically.
-
-**Why the repo is public:** AltStore has to download the app without a GitHub login, and GitHub's Mac builds are free for public repos. Nothing private is in the project, because you sign in to Stremio inside the app.
-
-### 2. Install on your iPhone and iPad
-
-AltStore or SideStore has to be on each device first. That first setup needs a computer one time, per their guides (altstore.io / sidestore.io).
-
-1. In AltStore, go to **Browse → Sources → +**. In SideStore, go to **Sources → +**. Paste the link from step 1.6.
-2. Open **Matinee** and tap **Free** or **Install**.
+1. In AltStore, go to **Browse → Sources → +**. In SideStore, go to **Sources → +**. Add:
+   `https://github.com/bprcsdrf9s-maker/watcher-app/releases/latest/download/source.json`
+2. Open **Watcher** and tap **Free** or **Install**.
 3. Every new GitHub build shows up as an update.
 
 With a free Apple ID, sideloaded apps need refreshing every 7 days. AltStore and SideStore do this in the background.
 
+**If a build fails:** open the failed run in **Actions**. Its Summary lists the error lines. Send those to Claude.
+
+**Why the repo is public:** AltStore has to download the app without a GitHub login, and GitHub's Mac builds are free for public repos. Nothing private is in the project, because you sign in to Stremio inside the app.
+
 ---
 
-## Build on a Mac instead
+## Install from a Mac with Xcode (iPad, other iPhones, Apple TV)
 
-You need Xcode 16 or newer.
+You need Xcode 16 or newer. The Xcode project is still named `Matinee` inside; the app it installs is Watcher.
 
-```bash
-bash build-ipa.sh       # installs XcodeGen via Homebrew if needed, writes Matinee.ipa
-```
+1. Run `xcodegen generate` in this folder (`brew install xcodegen` first if needed).
+2. Open `Matinee.xcodeproj`.
+3. Pick the **Matinee** scheme for iPhone/iPad, or **MatineeTV** for Apple TV, and your device as the destination.
+4. Under **Signing & Capabilities**, pick your Personal Team. If Xcode says the bundle ID is taken, change it.
+5. Press **Run**.
 
-Install `Matinee.ipa` with AltServer (**menu-bar icon → Sideload .ipa…**), or AirDrop it to your device and add it in AltStore.
+With a free Apple ID, apps installed this way stop opening after 7 days; running them again from Xcode renews them.
 
-To run it straight from Xcode: run `xcodegen generate`, open `Matinee.xcodeproj`, pick your Personal Team under **Signing & Capabilities**, choose your device, and press **Run**. If Xcode says `com.daniel.matinee` is taken, change it.
+To build an `.ipa` instead: `bash build-ipa.sh` writes `Watcher.ipa`, which you can install with AltServer (**menu-bar icon → Sideload .ipa…**).
 
 ---
 

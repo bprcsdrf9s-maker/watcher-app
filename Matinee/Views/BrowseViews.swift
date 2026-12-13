@@ -67,7 +67,8 @@ struct SearchView: View {
         .onAppear { focused = true }
         .task(id: query) {
             let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard q.count >= 2 else { sections = []; return }
+            // Clearing the box mid-search must also clear the spinner the cancelled search left on.
+            guard q.count >= 2 else { sections = []; searching = false; return }
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled else { return }
             searching = true

@@ -28,7 +28,7 @@ struct StreamInfo {
 
         if has("dolby vision", "dovi", ".dv.", " dv ", "dv hdr", "hdr dv", "| dv", "dv |") { hdr = "Dolby Vision" }
         else if has("hdr10+", "hdr10plus") { hdr = "HDR10+" }
-        else if has("hdr") { hdr = "HDR" }
+        else if lower.range(of: "hdr(?!-?r?ip)", options: .regularExpression) != nil { hdr = "HDR" } // not "HDRip"
         else { hdr = nil }
 
         if has("av1") { codec = "AV1" }

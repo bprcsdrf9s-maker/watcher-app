@@ -83,7 +83,8 @@ enum BestStream {
 
             let dv = has("dolby vision", "dovi") || word("dv")
             let hdr10plus = has("hdr10+", "hdr10plus", "hdr10 plus")
-            let hdr10 = has("hdr")
+            // "HDRip"/"HDRRip" is a low-quality rip, not HDR.
+            let hdr10 = lower.range(of: "hdr(?!-?r?ip)", options: .regularExpression) != nil
             if dv && (hdr10plus || hdr10) { hdr = 5 }   // DV with an HDR10 base layer
             else if hdr10plus { hdr = 4 }
             else if hdr10 { hdr = 3 }
@@ -111,9 +112,13 @@ enum BestStream {
             else if word("aac|opus|flac") { audio = has("flac") ? 3 : 1 }
             else { audio = 0 }
 
-            if has("7.1") { channels = 3 }
-            else if has("5.1") { channels = 2 }
-            else if has("2.0", "stereo") { channels = 1 }
+            // Channel counts like "DDP5.1", but not file sizes like "5.1 GB" or "17.1 GB".
+            func layout(_ n: String) -> Bool {
+                lower.range(of: "(?<![0-9])\(n)(?![0-9]|\\s?(gb|gib|mb|mib))", options: .regularExpression) != nil
+            }
+            if layout("7\\.1") { channels = 3 }
+            else if layout("5\\.1") { channels = 2 }
+            else if layout("2\\.0") || has("stereo") { channels = 1 }
             else { channels = 0 }
 
             if let size = stream.videoSize, size > 0 {
