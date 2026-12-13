@@ -55,7 +55,7 @@ struct TVRootView: View {
 }
 
 enum TVTab: Hashable {
-    case home, discover, library, search, settings
+    case home, library, search, settings
 }
 
 /// The tab bar along the top of the screen, like the Apple TV app.
@@ -70,20 +70,16 @@ struct TVTabs: View {
                 NavigationStack(path: path(.home)) { TVHomeView().tvDestinations() }
                     .environment(\.watcherTabVisible, selection == .home)
             }
-            Tab("Discover", systemImage: "safari", value: TVTab.discover) {
-                NavigationStack(path: path(.discover)) { TVDiscoverView().tvDestinations() }
-                    .environment(\.watcherTabVisible, selection == .discover)
+            Tab(value: TVTab.search, role: .search) {
+                NavigationStack(path: path(.search)) { TVSearchView().tvDestinations() }
+                    .environment(\.watcherTabVisible, selection == .search)
             }
             Tab("My List", systemImage: "square.stack", value: TVTab.library) {
                 NavigationStack(path: path(.library)) { TVLibraryView().tvDestinations() }
                     .environment(\.watcherTabVisible, selection == .library)
             }
-            Tab(value: TVTab.search, role: .search) {
-                NavigationStack(path: path(.search)) { TVSearchView().tvDestinations() }
-                    .environment(\.watcherTabVisible, selection == .search)
-            }
-            Tab("Settings", systemImage: "gearshape", value: TVTab.settings) {
-                NavigationStack { TVSettingsView() }
+            Tab("Profile", systemImage: "person.crop.circle", value: TVTab.settings) {
+                NavigationStack { TVSettingsView().tvDestinations() }
             }
         }
         .onChange(of: model.remotePlay) { _, item in

@@ -133,32 +133,49 @@ struct NoticeBanner: View {
     }
 }
 
-struct WatchOptions: View {
-    @AppStorage(Pref.playMode) private var mode = "instant"
-    @AppStorage(Pref.autoplayNext) private var autoplay = true
-    @AppStorage(Pref.recover) private var retry = true
+/// The few playback choices most people want, on the Profile screen.
+struct BasicWatchOptions: View {
     @AppStorage(Pref.quality) private var quality = 0
-    @AppStorage(Pref.remember) private var remember = false
+    @AppStorage(Pref.autoplayNext) private var autoplay = true
+    @AppStorage(Pref.autoSubtitles) private var autoSubs = false
+    @AppStorage(Pref.autoSkipIntros) private var autoSkip = false
     var body: some View {
         Section {
-            Picker("Opening a movie", selection: $mode) {
-                Text("Instant Play").tag("instant")
-                Text("Show Details First").tag("details")
-                Text("Choose Stream Manually").tag("manual")
-            }
-            Picker("Preferred quality", selection: $quality) {
+            Picker("Video Quality", selection: $quality) {
                 Text("Auto").tag(0)
                 Text("4K").tag(2160)
                 Text("1080p").tag(1080)
                 Text("720p").tag(720)
             }
-            Toggle("Try another stream on failure", isOn: $retry).disabled(mode == "manual")
-            Toggle("Autoplay next episode", isOn: $autoplay).disabled(mode == "manual")
-            Toggle("Remember last profile", isOn: $remember)
+            Toggle("Autoplay Next Episode", isOn: $autoplay)
+            Toggle("Subtitles", isOn: $autoSubs)
+            Toggle("Skip Intros and Recaps", isOn: $autoSkip)
         } header: {
-            Text("Watching")
+            Text("Playback")
         } footer: {
-            Text("Press and hold a movie for details. Manual selection pauses automatic retries and next episodes.")
+            Text("Auto picks 4K on Wi-Fi and 1080p on cellular data.")
+        }
+    }
+}
+
+/// Everything else about starting playback, under Advanced.
+struct AdvancedWatchOptions: View {
+    @AppStorage(Pref.playMode) private var mode = "instant"
+    @AppStorage(Pref.recover) private var retry = true
+    @AppStorage(Pref.remember) private var remember = false
+    var body: some View {
+        Section {
+            Picker("Opening a Movie", selection: $mode) {
+                Text("Instant Play").tag("instant")
+                Text("Show Details First").tag("details")
+                Text("Choose Stream Manually").tag("manual")
+            }
+            Toggle("Try Another Stream on Failure", isOn: $retry).disabled(mode == "manual")
+            Toggle("Remember Last Profile", isOn: $remember)
+        } header: {
+            Text("Starting Playback")
+        } footer: {
+            Text("Manual selection pauses automatic retries and next episodes.")
         }
     }
 }
@@ -273,13 +290,3 @@ struct RankNumber: View {
     }
 }
 
-struct FavoriteAction: View {
-    let meta: MetaItem
-    @Environment(AppModel.self) private var model
-    var body: some View {
-        let saved = model.favorites.contains { $0.id == meta.id }
-        Button { model.toggleFavorite(meta) } label: {
-            Label(saved ? "Remove from Favorites" : "Add to Favorites", systemImage: saved ? "heart.fill" : "heart")
-        }
-    }
-}

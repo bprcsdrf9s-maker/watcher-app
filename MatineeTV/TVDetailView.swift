@@ -143,7 +143,6 @@ struct TVDetailView: View {
                 if let entry, entry.isInContinueWatching {
                     Button("Mark as Watched") { model.markFinished(entry) }
                 }
-                FavoriteAction(meta: current)
             } label: { Label("More", systemImage: "ellipsis.circle").labelStyle(.iconOnly) }
             .accessibilityLabel("More playback options")
             .disabled(preview.type == "series" && (!loaded || resumeVideo == nil))

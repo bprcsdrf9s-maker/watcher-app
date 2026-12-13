@@ -77,9 +77,3 @@ struct WatchHistory: View {
     }
 }
 
-struct FavoriteGrid: View {
-    @Environment(AppModel.self) private var model
-    var body: some View {
-        CollectionGrid(title: "Favorites", items: model.favorites)
-    }
-}

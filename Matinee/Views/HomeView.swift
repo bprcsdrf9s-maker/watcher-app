@@ -9,7 +9,6 @@ struct HomeView: View {
     @State private var recs = RecommendationsModel()
     @State private var hero: MetaItem?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var paused = false
     @State private var heroFromRecs = false
 
     var body: some View {
@@ -19,15 +18,6 @@ struct HomeView: View {
                 LazyVStack(alignment: .leading, spacing: 22) {
                     if let hero {
                         HeroBanner(meta: hero)
-                            .overlay(alignment: .topTrailing) {
-                                if recs.heroCandidates.count > 1 && !reduceMotion {
-                                    Button { paused.toggle() } label: {
-                                        Image(systemName: paused ? "play.fill" : "pause.fill")
-                                            .frame(width: 44, height: 44).background(.black.opacity(0.65), in: Circle())
-                                    }.foregroundStyle(.white).padding(.trailing, sizing.hPad + 18).padding(.top, 12)
-                                     .accessibilityLabel(paused ? "Rotate featured titles" : "Pause featured titles")
-                                }
-                            }
                     } else if home.loading || recs.loading {
                         RoundedRectangle(cornerRadius: 18).fill(Theme.card).frame(height: 300)
                             .padding(.horizontal, sizing.hPad).overlay { ProgressView() }
@@ -35,8 +25,6 @@ struct HomeView: View {
 
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
-                            NavigationLink("My List") { LibraryView() }
-                            NavigationLink("Favorites") { FavoriteGrid() }
                             NavigationLink("Movies") { DiscoverView(initialType: "movie") }
                             NavigationLink("TV Shows") { DiscoverView(initialType: "series") }
                             NavigationLink("New Releases") { GenreGrid(title: "New Releases", genre: "") }
@@ -101,8 +89,8 @@ struct HomeView: View {
         }
         .background(Theme.background)
         .toolbar(.hidden, for: .navigationBar)
-        .task(id: paused || reduceMotion) {
-            guard !paused && !reduceMotion else { return }
+        .task(id: reduceMotion) {
+            guard !reduceMotion else { return }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(12)) } catch { return }
                 let pool = recs.heroCandidates

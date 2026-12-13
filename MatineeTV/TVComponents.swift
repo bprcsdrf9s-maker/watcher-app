@@ -70,7 +70,6 @@ struct TVPosterLink: View {
                 Button { model.toggleLibrary(LibrarySeed(meta)) } label: {
                     Label(model.entry(for: meta.id)?.isInLibrary == true ? "Remove from My List" : "Add to My List", systemImage: "list.star")
                 }
-                FavoriteAction(meta: meta)
                 if let onNotInterested {
                     Button { onNotInterested(meta) } label: { Label("Not Interested", systemImage: "hand.thumbsdown") }
                 }

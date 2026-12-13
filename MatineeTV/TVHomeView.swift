@@ -26,9 +26,6 @@ struct TVHomeView: View {
                     TVPosterRow(title: row.title, items: row.items, onFocus: { focused = $0 },
                                 onNotInterested: { recs.notInterested($0, profileId: model.activeProfileId) })
                 }
-                if !model.favorites.isEmpty {
-                    TVPosterRow(title: "Favorites", items: model.favorites, onFocus: { focused = $0 })
-                }
                 if !model.savedLibrary.isEmpty {
                     TVPosterRow(title: "My List", items: model.savedLibrary.prefix(30).map(\.asMeta), onFocus: { focused = $0 })
                 }

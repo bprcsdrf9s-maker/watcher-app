@@ -173,33 +173,16 @@ enum QRCode {
 
 struct TVSettingsView: View {
     @Environment(AppModel.self) private var model
-    @AppStorage(Pref.engine) private var engine = PlayerEngine.automatic.rawValue
-    @AppStorage(Pref.hardwareDecoding) private var hwdec = true
-    @AppStorage(Pref.autoSkipIntros) private var autoSkip = false
-    @AppStorage(Pref.skipSeconds) private var skip = 10
-    @AppStorage(Pref.audioLanguages) private var alang = "en,eng"
-    @AppStorage(Pref.subtitleLanguages) private var slang = "en,eng"
-    @AppStorage(Pref.autoSubtitles) private var autoSubs = false
-    @AppStorage(Pref.syncProgress) private var sync = true
-    @AppStorage(Pref.resumeAutomatically) private var resume = true
-    @AppStorage(Pref.onlyWorkingStreams) private var onlyWorking = true
     @State private var confirmSignOut = false
-    @State private var badCount = BadStreams.count
 
     var body: some View {
         HStack(alignment: .top, spacing: 80) {
             VStack(alignment: .leading, spacing: 20) {
-                Image(systemName: "gearshape.fill")
-                    .font(.system(size: 120))
-                    .foregroundStyle(Theme.accent)
-                Text("Settings").font(.title.weight(.bold))
                 if let profile = model.activeProfile {
-                    HStack(spacing: 16) {
-                        ProfileAvatar(avatar: profile.avatar, size: 64)
-                        Text(profile.name).font(.headline)
-                    }
+                    ProfileAvatar(avatar: profile.avatar, size: 160)
+                    Text(profile.name).font(.title.weight(.bold))
                 }
-                Text(model.email ?? (model.usesWatcherAccount ? "Watcher account" : "Signed in to Stremio"))
+                Text(model.email ?? (model.usesWatcherAccount ? "Watcher account" : "Stremio account"))
                     .font(.callout).foregroundStyle(.secondary)
                 Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")")
                     .font(.caption).foregroundStyle(.tertiary)
@@ -208,99 +191,114 @@ struct TVSettingsView: View {
             .padding(.top, 60)
 
             Form {
-                WatchOptions()
                 Section {
                     Button("Switch Profile") { model.choosingProfile = true }
-                } header: {
-                    Text("Profile")
                 }
-
+                BasicWatchOptions()
+                Section {
+                    NavigationLink("Advanced") { TVAdvancedSettingsView() }
+                }
+                Section {
+                    Button("Sign Out", role: .destructive) { confirmSignOut = true }
+                }
                 Section {
                     TMDBAttribution()
-                } header: {
-                    Text("Recommendations")
                 } footer: {
-                    Text("Built from what each profile watches, using Stremio's catalogs and TMDB. Press and hold a recommended title and choose Not Interested to stop seeing it.")
-                }
-
-                Section {
-                    Picker("Player", selection: $engine) {
-                        ForEach(PlayerEngine.allCases) { Text($0.label).tag($0.rawValue) }
-                    }
-                    Toggle("Resume Where I Left Off", isOn: $resume)
-                    Picker("Skip Buttons", selection: $skip) {
-                        Text("10 seconds").tag(10)
-                        Text("15 seconds").tag(15)
-                        Text("30 seconds").tag(30)
-                    }
-                } header: {
-                    Text("Playback")
-                } footer: {
-                    Text((PlayerEngine(rawValue: engine) ?? .automatic).detail)
-                }
-
-                Section {
-                    Toggle("Hardware Decoding", isOn: $hwdec)
-                    Toggle("Turn On Subtitles Automatically", isOn: $autoSubs)
-                    Toggle("Skip Intros and Recaps Automatically", isOn: $autoSkip)
-                    LabeledContent("Audio Languages") {
-                        TextField("en,eng", text: $alang)
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
-                    }
-                    LabeledContent("Subtitle Languages") {
-                        TextField("en,eng", text: $slang)
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
-                    }
-                } header: {
-                    Text("Advanced · mpv")
-                } footer: {
-                    Text("Languages are comma-separated codes in order of preference.")
-                }
-
-                Section {
-                    Toggle("Only Show Working Streams", isOn: $onlyWorking)
-                    if badCount > 0 {
-                        Button("Unhide \(badCount) Stream\(badCount == 1 ? "" : "s") That Failed to Play") {
-                            BadStreams.clear()
-                            badCount = 0
-                        }
-                    }
-                } header: {
-                    Text("Streams")
-                }
-
-                Section {
-                    Toggle("Save Progress to Your Account", isOn: $sync)
-                } footer: {
-                    Text("Keeps Continue Watching in sync on your other devices.")
-                }
-
-                Section {
-                    ForEach(model.addons) { addon in
-                        LabeledContent(addon.manifest.name, value: addon.manifest.version.isEmpty ? "" : "v\(addon.manifest.version)")
-                    }
-                    Button("Reload Addons and Library") {
-                        Task { await model.refresh() }
-                    }
-                } header: {
-                    Text("Addons")
-                } footer: {
-                    Text(model.usesWatcherAccount ? "Add or remove addons from Watcher on your phone or the web; they follow your account here." : "Install or remove addons in any Stremio app or at web.stremio.com.")
-                }
-
-                Section {
-                    Button("Sign Out and Remove Profile", role: .destructive) { confirmSignOut = true }
+                    Text("Recommendations use TMDB. Press and hold a title and choose Not Interested to stop seeing it.")
                 }
             }
         }
         .background(Theme.background.ignoresSafeArea())
-        .onAppear { badCount = BadStreams.count }
         .confirmationDialog("Sign out and remove \(model.activeProfile?.name ?? "this profile")?",
                             isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button("Sign Out", role: .destructive) { model.signOut() }
         }
+    }
+}
+
+/// Player, stream and addon details most people never need.
+struct TVAdvancedSettingsView: View {
+    @Environment(AppModel.self) private var model
+    @AppStorage(Pref.engine) private var engine = PlayerEngine.automatic.rawValue
+    @AppStorage(Pref.hardwareDecoding) private var hwdec = true
+    @AppStorage(Pref.skipSeconds) private var skip = 10
+    @AppStorage(Pref.audioLanguages) private var alang = "en,eng"
+    @AppStorage(Pref.subtitleLanguages) private var slang = "en,eng"
+    @AppStorage(Pref.syncProgress) private var sync = true
+    @AppStorage(Pref.resumeAutomatically) private var resume = true
+    @AppStorage(Pref.onlyWorkingStreams) private var onlyWorking = true
+    @State private var badCount = BadStreams.count
+
+    var body: some View {
+        Form {
+            AdvancedWatchOptions()
+
+            Section {
+                Picker("Player", selection: $engine) {
+                    ForEach(PlayerEngine.allCases) { Text($0.label).tag($0.rawValue) }
+                }
+                Toggle("Resume Where I Left Off", isOn: $resume)
+                Picker("Skip Buttons", selection: $skip) {
+                    Text("10 seconds").tag(10)
+                    Text("15 seconds").tag(15)
+                    Text("30 seconds").tag(30)
+                }
+                Toggle("Hardware Decoding", isOn: $hwdec)
+            } header: {
+                Text("Player")
+            } footer: {
+                Text((PlayerEngine(rawValue: engine) ?? .automatic).detail)
+            }
+
+            Section {
+                LabeledContent("Audio Languages") {
+                    TextField("en,eng", text: $alang)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                }
+                LabeledContent("Subtitle Languages") {
+                    TextField("en,eng", text: $slang)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                }
+            } header: {
+                Text("Languages")
+            } footer: {
+                Text("Comma-separated language codes, in order of preference.")
+            }
+
+            Section {
+                Toggle("Only Show Working Streams", isOn: $onlyWorking)
+                if badCount > 0 {
+                    Button("Unhide \(badCount) Stream\(badCount == 1 ? "" : "s") That Failed to Play") {
+                        BadStreams.clear()
+                        badCount = 0
+                    }
+                }
+                Toggle("Save Progress to Your Account", isOn: $sync)
+            } header: {
+                Text("Streams and Sync")
+            }
+
+            Section {
+                ForEach(model.addons) { addon in
+                    LabeledContent(addon.manifest.name, value: addon.manifest.version.isEmpty ? "" : "v\(addon.manifest.version)")
+                }
+                Button("Reload Addons and Library") {
+                    Task { await model.refresh() }
+                }
+            } header: {
+                Text("Addons")
+            } footer: {
+                Text(model.usesWatcherAccount ? "Add or remove addons from Watcher on your phone or the web; they follow your account here." : "Install or remove addons in any Stremio app or at web.stremio.com.")
+            }
+
+            Section {
+                NavigationLink("Browse All Catalogs") { TVDiscoverView() }
+            }
+        }
+        .background(Theme.background.ignoresSafeArea())
+        .onAppear { badCount = BadStreams.count }
     }
 }
 

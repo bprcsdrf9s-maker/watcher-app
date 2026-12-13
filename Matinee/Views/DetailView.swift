@@ -167,11 +167,6 @@ struct DetailView: View {
                 if let entry, entry.isInContinueWatching {
                     Button("Mark as Watched") { model.markFinished(entry) }
                 }
-                FavoriteAction(meta: current)
-                if let imdb = current.id.split(separator: ":").first, imdb.hasPrefix("tt"),
-                   let link = URL(string: "https://www.imdb.com/title/\(imdb)/") {
-                    ShareLink(item: link)
-                }
             } label: { Label("More", systemImage: "ellipsis.circle").labelStyle(.iconOnly) }
             .accessibilityLabel("More playback options")
             .disabled(preview.type == "series" && (!loaded || resumeVideo == nil))

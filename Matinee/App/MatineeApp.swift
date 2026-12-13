@@ -56,7 +56,7 @@ struct RootView: View {
     }
 }
 
-/// Five tabs under a floating capsule tab bar. Each tab keeps its own navigation history,
+/// Four tabs (Home, Search, My List, Profile) under a floating capsule tab bar. Each tab keeps its own navigation history,
 /// and a tab is only built the first time it's opened.
 struct MainTabs: View {
     @Environment(AppModel.self) private var model
@@ -112,9 +112,8 @@ struct MainTabs: View {
     private func root(_ tab: MainTab) -> some View {
         switch tab {
         case .board: HomeView()
-        case .movies: DiscoverView(initialType: "movie")
-        case .shows: DiscoverView(initialType: "series")
         case .search: SearchView()
+        case .library: LibraryView()
         case .settings: SettingsView()
         }
     }

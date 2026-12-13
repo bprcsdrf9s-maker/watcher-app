@@ -218,120 +218,50 @@ struct LinkCodeView: View {
     }
 }
 
+/// The Profile tab: who's watching, a few playback choices, and everything else under Advanced.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
-    @AppStorage(Pref.engine) private var engine = PlayerEngine.automatic.rawValue
-    @AppStorage(Pref.hardwareDecoding) private var hwdec = true
-    @AppStorage(Pref.autoSkipIntros) private var autoSkip = false
-    @AppStorage(Pref.skipSeconds) private var skip = 10
-    @AppStorage(Pref.audioLanguages) private var alang = "en,eng"
-    @AppStorage(Pref.subtitleLanguages) private var slang = "en,eng"
-    @AppStorage(Pref.autoSubtitles) private var autoSubs = false
-    @AppStorage(Pref.syncProgress) private var sync = true
-    @AppStorage(Pref.resumeAutomatically) private var resume = true
-    @AppStorage(Pref.onlyWorkingStreams) private var onlyWorking = true
     @State private var confirmSignOut = false
-    @State private var confirmDeleteAccount = false
-    @State private var deleteError: String?
-    @State private var badCount = BadStreams.count
 
     var body: some View {
         Form {
-            Section("My Watcher") {
-                NavigationLink("My List") { LibraryView() }
-                NavigationLink("Favorites") { FavoriteGrid() }
-                NavigationLink("Watch History") { WatchHistory() }
-                NavigationLink("Discover") { DiscoverView() }
-                NavigationLink("Add-ons") { AddonsView() }
-            }
-            WatchOptions()
-            Section("Profile") {
+            Section {
                 if let profile = model.activeProfile {
-                    HStack(spacing: 12) {
-                        ProfileAvatar(avatar: profile.avatar, size: 44)
+                    HStack(spacing: 14) {
+                        ProfileAvatar(avatar: profile.avatar, size: 56)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(profile.name).font(.body.weight(.semibold))
-                            Text(model.email ?? (model.usesWatcherAccount ? "Watcher account" : "Signed in to Stremio")).font(.footnote).foregroundStyle(.secondary)
+                            Text(profile.name).font(.title3.weight(.semibold))
+                            Text(model.email ?? (model.usesWatcherAccount ? "Watcher account" : "Stremio account"))
+                                .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
+                    .padding(.vertical, 4)
                 }
                 Button("Switch Profile") { model.choosingProfile = true }
-                Button("Sign Out and Remove Profile", role: .destructive) { confirmSignOut = true }
-                if model.usesWatcherAccount {
-                    Button("Delete Watcher Account…", role: .destructive) { confirmDeleteAccount = true }
-                }
+            }
+
+            BasicWatchOptions()
+
+            Section {
+                NavigationLink("Watch History") { WatchHistory() }
+                NavigationLink("Add-ons") { AddonsView() }
+                NavigationLink("Advanced") { AdvancedSettingsView() }
+            }
+
+            Section {
+                Button("Sign Out", role: .destructive) { confirmSignOut = true }
             }
 
             Section {
                 TMDBAttribution()
-            } header: {
-                Text("Recommendations")
-            } footer: {
-                Text("Built from what each profile watches, using Stremio's catalogs and TMDB. Long-press a recommended title and choose Not Interested to stop seeing it.")
-            }
-
-            Section {
-                Picker("Player", selection: $engine) {
-                    ForEach(PlayerEngine.allCases) { Text($0.label).tag($0.rawValue) }
-                }
-                Toggle("Resume where I left off", isOn: $resume)
-                Picker("Skip buttons", selection: $skip) {
-                    Text("10 seconds").tag(10)
-                    Text("15 seconds").tag(15)
-                    Text("30 seconds").tag(30)
-                }
-            } header: {
-                Text("Playback")
-            } footer: {
-                Text((PlayerEngine(rawValue: engine) ?? .automatic).detail)
-            }
-
-            Section {
-                Toggle("Hardware decoding", isOn: $hwdec)
-                LabeledContent("Audio languages") {
-                    TextField("en,eng", text: $alang).multilineTextAlignment(.trailing)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                }
-                LabeledContent("Subtitle languages") {
-                    TextField("en,eng", text: $slang).multilineTextAlignment(.trailing)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                }
-                Toggle("Turn on subtitles automatically", isOn: $autoSubs)
-                Toggle("Skip intros and recaps automatically", isOn: $autoSkip)
-            } header: {
-                Text("Advanced · mpv")
-            } footer: {
-                Text("Languages are comma-separated codes in order of preference. Leave hardware decoding on unless a video stutters or shows green frames.")
-            }
-
-            Section {
-                Toggle("Only show working streams", isOn: $onlyWorking)
-                if badCount > 0 {
-                    Button("Unhide \(badCount) stream\(badCount == 1 ? "" : "s") that failed to play") {
-                        BadStreams.clear()
-                        badCount = 0
-                    }
-                }
-            } header: {
-                Text("Streams")
-            } footer: {
-                Text("Hides torrent-only results, debrid results that still need downloading, links that open outside the app, and streams that failed to play in the last 7 days. Addons with nothing playable are hidden too.")
-            }
-
-            Section {
-                Toggle("Save progress to your account", isOn: $sync)
-            } footer: {
-                Text("Keeps Continue Watching in sync on your other devices.")
-            }
-
-            Section {
                 LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
+            } footer: {
+                Text("Recommendations use TMDB. Long-press a title and choose Not Interested to stop seeing it.")
             }
         }
         .scrollContentBackground(.hidden)
         .background(Theme.background)
-        .navigationTitle("My Watcher")
-        .onAppear { badCount = BadStreams.count }
+        .navigationTitle("Profile")
         .confirmationDialog("Sign out and remove \(model.activeProfile?.name ?? "this profile")?",
                             isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button("Sign Out", role: .destructive) { model.signOut() }
@@ -340,6 +270,87 @@ struct SettingsView: View {
                  ? "Your Watcher account keeps your lists and progress; sign in again any time."
                  : "The profile's Stremio library stays in its account; sign in again any time.")
         }
+    }
+}
+
+/// Player, stream and account details most people never need.
+struct AdvancedSettingsView: View {
+    @Environment(AppModel.self) private var model
+    @AppStorage(Pref.engine) private var engine = PlayerEngine.automatic.rawValue
+    @AppStorage(Pref.hardwareDecoding) private var hwdec = true
+    @AppStorage(Pref.skipSeconds) private var skip = 10
+    @AppStorage(Pref.audioLanguages) private var alang = "en,eng"
+    @AppStorage(Pref.subtitleLanguages) private var slang = "en,eng"
+    @AppStorage(Pref.syncProgress) private var sync = true
+    @AppStorage(Pref.resumeAutomatically) private var resume = true
+    @AppStorage(Pref.onlyWorkingStreams) private var onlyWorking = true
+    @State private var confirmDeleteAccount = false
+    @State private var deleteError: String?
+    @State private var badCount = BadStreams.count
+
+    var body: some View {
+        Form {
+            AdvancedWatchOptions()
+
+            Section {
+                Picker("Player", selection: $engine) {
+                    ForEach(PlayerEngine.allCases) { Text($0.label).tag($0.rawValue) }
+                }
+                Toggle("Resume Where I Left Off", isOn: $resume)
+                Picker("Skip Buttons", selection: $skip) {
+                    Text("10 seconds").tag(10)
+                    Text("15 seconds").tag(15)
+                    Text("30 seconds").tag(30)
+                }
+                Toggle("Hardware Decoding", isOn: $hwdec)
+            } header: {
+                Text("Player")
+            } footer: {
+                Text((PlayerEngine(rawValue: engine) ?? .automatic).detail + " Leave hardware decoding on unless a video stutters or shows green frames.")
+            }
+
+            Section {
+                LabeledContent("Audio") {
+                    TextField("en,eng", text: $alang).multilineTextAlignment(.trailing)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                }
+                LabeledContent("Subtitles") {
+                    TextField("en,eng", text: $slang).multilineTextAlignment(.trailing)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                }
+            } header: {
+                Text("Languages")
+            } footer: {
+                Text("Comma-separated language codes, in order of preference.")
+            }
+
+            Section {
+                Toggle("Only Show Working Streams", isOn: $onlyWorking)
+                if badCount > 0 {
+                    Button("Unhide \(badCount) Stream\(badCount == 1 ? "" : "s") That Failed to Play") {
+                        BadStreams.clear()
+                        badCount = 0
+                    }
+                }
+                Toggle("Save Progress to Your Account", isOn: $sync)
+            } header: {
+                Text("Streams and Sync")
+            }
+
+            Section {
+                NavigationLink("Browse All Catalogs") { DiscoverView() }
+            }
+
+            if model.usesWatcherAccount {
+                Section {
+                    Button("Delete Watcher Account…", role: .destructive) { confirmDeleteAccount = true }
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
+        .navigationTitle("Advanced")
+        .onAppear { badCount = BadStreams.count }
         .confirmationDialog("Delete your Watcher account?", isPresented: $confirmDeleteAccount, titleVisibility: .visible) {
             Button("Delete Account", role: .destructive) {
                 Task {

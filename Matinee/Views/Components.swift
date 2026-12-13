@@ -227,25 +227,23 @@ struct OptionSheet: View {
 // MARK: - Floating tab bar
 
 enum MainTab: String, CaseIterable, Identifiable {
-    case board, search, movies, shows, settings
+    case board, search, library, settings
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .board: return "Home"
-        case .movies: return "Movies"
-        case .shows: return "TV Shows"
         case .search: return "Search"
-        case .settings: return "My Watcher"
+        case .library: return "My List"
+        case .settings: return "Profile"
         }
     }
 
     var symbol: String {
         switch self {
         case .board: return "house"
-        case .movies: return "film"
-        case .shows: return "tv"
         case .search: return "magnifyingglass"
+        case .library: return "plus.rectangle.on.rectangle"
         case .settings: return "person.crop.circle"
         }
     }
@@ -253,9 +251,8 @@ enum MainTab: String, CaseIterable, Identifiable {
     var selectedSymbol: String {
         switch self {
         case .board: return "house.fill"
-        case .movies: return "film.fill"
-        case .shows: return "tv.fill"
         case .search: return "magnifyingglass"
+        case .library: return "plus.rectangle.fill.on.rectangle.fill"
         case .settings: return "person.crop.circle.fill"
         }
     }

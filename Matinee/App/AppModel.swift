@@ -12,29 +12,17 @@ final class AppModel {
     /// A title to open from outside the navigation stack (the end-of-movie screen). The tab view pushes it.
     var pendingDetail: MetaItem?
     var remotePlay: MetaItem?
-    private(set) var favorites: [MetaItem] = []
-
-    private func loadFavorites() {
-        favorites = []
-        guard let id = activeProfileId,
-              let data = UserDefaults.standard.data(forKey: "watcher.favorites." + id),
-              let items = try? JSONDecoder().decode([MetaItem].self, from: data) else { return }
-        favorites = items
-    }
-
-    func toggleFavorite(_ meta: MetaItem) {
-        guard let profile = activeProfileId else { return }
-        var updated = favorites.filter { $0.id != meta.id }
-        if favorites.count == updated.count { updated.insert(meta, at: 0) }
-        let rows = updated.prefix(300).map { item -> [String: String] in
-            var value = ["id": item.id, "type": item.type, "name": item.name]
-            value["poster"] = item.poster?.absoluteString
-            value["background"] = item.background?.absoluteString
-            return value
+    /// Favorites were folded into My List: once this profile's library has loaded, anything saved
+    /// as a favorite on this device is added to My List (never removed), then the old list is dropped.
+    private func mergeFavoritesIntoMyList() {
+        guard let id = activeProfileId, authKey != nil else { return }
+        let key = "watcher.favorites." + id
+        guard let data = UserDefaults.standard.data(forKey: key) else { return }
+        UserDefaults.standard.removeObject(forKey: key)
+        guard let items = try? JSONDecoder().decode([MetaItem].self, from: data) else { return }
+        for meta in items.reversed() where entry(for: meta.id)?.isInLibrary != true {
+            toggleLibrary(LibrarySeed(meta))
         }
-        guard let data = try? JSONEncoder().encode(rows) else { return }
-        UserDefaults.standard.set(data, forKey: "watcher.favorites." + profile)
-        favorites = Array(updated.prefix(300))
     }
 
     func openDetail(_ item: MetaItem) { pendingDetail = item }
@@ -105,7 +93,6 @@ final class AppModel {
     }
 
     private func loadActiveSession() {
-        loadFavorites()
         remotePlay = nil
         pendingDetail = nil
         addons = []
@@ -272,7 +259,6 @@ final class AppModel {
         // Someone switched to another profile meanwhile: keep the sign-in saved, but don't switch back.
         guard activeProfileId == profileId else { return }
         ProfileStore.activeId = profileId
-        loadFavorites()
         authKey = account.authKey
         email = account.email
         choosingProfile = false
@@ -429,6 +415,7 @@ final class AppModel {
                 DiskCache.write(data, name: cacheName("library"))
             }
             errorMessage = nil
+            mergeFavoritesIntoMyList()
         } catch let error as StremioError where error.isSessionExpired {
             guard activeProfileId == profileId, authKey == key else { return }
             endSession()

@@ -69,7 +69,6 @@ extension View {
                     Label(saved ? "Remove from Library" : "Add to Library", systemImage: saved ? "checkmark" : "plus")
                 }
             }
-            FavoriteAction(meta: meta)
             extraItems
         } preview: {
             TitlePreview(meta: meta, addons: model.addons)
