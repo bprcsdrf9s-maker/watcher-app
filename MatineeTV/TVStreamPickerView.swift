@@ -177,7 +177,7 @@ struct TVStreamPickerView: View {
             subtitle: target.subtitle,
             filenameHint: stream.filename,
             startAt: resume ? (resumeAt ?? 0) : 0,
-            seed: LibrarySeed(target.meta),
+            seed: target.meta.isLive ? nil : LibrarySeed(target.meta),
             videoId: videoId,
             nextVideoId: target.nextVideoId,
             nextTarget: target.nextTarget,

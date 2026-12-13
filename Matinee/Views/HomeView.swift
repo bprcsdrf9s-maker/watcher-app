@@ -25,6 +25,9 @@ struct HomeView: View {
 
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
+                            if !model.sportsCatalogs.isEmpty {
+                                NavigationLink("Live Sports") { LiveSportsView() }
+                            }
                             NavigationLink("Movies") { DiscoverView(initialType: "movie") }
                             NavigationLink("TV Shows") { DiscoverView(initialType: "series") }
                             NavigationLink("New Releases") { GenreGrid(title: "New Releases", genre: "") }
@@ -42,6 +45,10 @@ struct HomeView: View {
 
                     ForEach(recs.leadingRows) { row in
                         section(row.title, items: row.items, recommended: true)
+                    }
+
+                    if !model.sportsCatalogs.isEmpty {
+                        LiveSportsRow()
                     }
 
                     ForEach(recs.charts) { row in

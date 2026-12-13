@@ -20,6 +20,7 @@ enum Route: Hashable {
     case catalog(addonUrl: String, type: String, id: String, title: String)
     case search
     case person(Person)
+    case liveSports
 }
 
 #if os(iOS)
@@ -37,6 +38,8 @@ extension View {
                 SearchView()
             case let .person(person):
                 PersonView(person: person)
+            case .liveSports:
+                LiveSportsView()
             }
         }
     }

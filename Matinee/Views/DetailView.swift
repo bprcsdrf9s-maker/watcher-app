@@ -309,7 +309,7 @@ struct DetailView: View {
     // MARK: Loading
 
     private func load() async {
-        if !didAutoplay, let requested = autoplayVideoId, preview.type == "movie" {
+        if !didAutoplay, let requested = autoplayVideoId, preview.type == "movie" || preview.isLive {
             didAutoplay = true
             var movie = current
             if requested != movie.id {

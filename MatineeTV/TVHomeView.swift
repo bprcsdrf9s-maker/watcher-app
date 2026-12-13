@@ -4,6 +4,7 @@ import SwiftUI
 struct TVHomeView: View {
     @Environment(AppModel.self) private var model
     @State private var home = HomeModel()
+    @State private var live = HomeModel()
     @State private var recs = RecommendationsModel()
     @State private var focused: MetaItem?
     @State private var hero: MetaItem?
@@ -20,6 +21,11 @@ struct TVHomeView: View {
                 ForEach(recs.leadingRows) { row in
                     TVPosterRow(title: row.title, items: row.items, onFocus: { focused = $0 },
                                 onNotInterested: { recs.notInterested($0, profileId: model.activeProfileId) })
+                }
+
+                if let row = live.rows.first, !row.items.isEmpty {
+                    TVPosterRow(title: "Live Sports", items: Array(row.items.prefix(20)), seeAll: .liveSports,
+                                onFocus: { focused = $0 })
                 }
 
                 ForEach(recs.charts) { row in
@@ -60,6 +66,15 @@ struct TVHomeView: View {
         }
         .background { TVBackdrop(meta: hero) }
         .task(id: model.activeProfileId) { await recs.loadCharts(profile: model.activeProfileId) }
+        .task(id: model.sportsCatalogs.prefix(1).map { $0.addon.transportUrl + $0.catalog.id }.joined()) {
+            // "Live Now" from your sports addons, refreshed every two minutes.
+            let catalogs = Array(model.sportsCatalogs.prefix(1))
+            guard !catalogs.isEmpty else { return }
+            while !Task.isCancelled {
+                await live.load(catalogs, force: true)
+                do { try await Task.sleep(for: .seconds(120)) } catch { return }
+            }
+        }
         .task(id: model.addons.map(\.transportUrl)) {
             await home.load(model.boardCatalogs)
             if hero == nil { hero = home.rows.first?.items.first }

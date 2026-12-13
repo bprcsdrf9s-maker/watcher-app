@@ -377,3 +377,44 @@ struct TVCatalogGridView: View {
         items.append(contentsOf: fresh)
     }
 }
+
+/// Live Sports: every sports list from your addons ("Live Now" first), refreshed every minute while open.
+struct TVLiveSportsView: View {
+    @Environment(AppModel.self) private var model
+    @State private var sports = HomeModel()
+    @State private var focused: MetaItem?
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: TVSize.rowSpacing) {
+                Text("Live Sports").font(.title2.weight(.bold))
+                ForEach(sports.rows) { row in
+                    TVPosterRow(
+                        title: row.catalog.pickerName(addonName: row.addon.manifest.name),
+                        items: row.items,
+                        seeAll: .catalog(addonUrl: row.addon.transportUrl, type: row.catalog.type, id: row.catalog.id,
+                                         title: row.catalog.pickerName(addonName: row.addon.manifest.name)),
+                        onFocus: { focused = $0 }
+                    )
+                }
+                if sports.loading {
+                    ProgressView().frame(maxWidth: .infinity).padding(.top, 80)
+                } else if sports.rows.isEmpty {
+                    EmptyStateView(symbol: "sportscourt", title: "No live sports",
+                                   message: model.sportsCatalogs.isEmpty
+                                       ? "None of your addons list sports. Add a sports addon from Watcher on your phone (Profile → Add-ons)."
+                                       : "Nothing is listed right now. Check back closer to game time.")
+                }
+            }
+            .padding(.bottom, 60)
+        }
+        .background { TVBackdrop(meta: focused) }
+        .task(id: model.addons.map(\.transportUrl)) {
+            await sports.load(model.sportsCatalogs)
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                await sports.load(model.sportsCatalogs, force: true)
+            }
+        }
+    }
+}

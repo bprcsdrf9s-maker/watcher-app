@@ -973,7 +973,9 @@ enum UpNext {
         let addons = model.addons
         let type = target.meta.type
         let videoId = target.videoId
-        let shouldResume = !restart && UserDefaults.standard.bool(forKey: Pref.resumeAutomatically)
+        // Live sports and channels start at the live edge and never go into Continue Watching.
+        let live = target.meta.isLive
+        let shouldResume = !live && !restart && UserDefaults.standard.bool(forKey: Pref.resumeAutomatically)
         let position = shouldResume ? model.resumePosition(itemId: target.meta.id, videoId: videoId,
                                                           includeLocal: includeLocal) ?? 0 : 0
         var candidates = streams.groups.flatMap(\.streams).filter(\.isWorking)
@@ -984,7 +986,7 @@ enum UpNext {
             candidates.removeAll { $0.playURL == url || (file != nil && $0.filename?.lowercased() == file) }
             choices.append(PlaybackRequest(url: url, headers: stream.requestHeaders,
                 title: target.meta.name, subtitle: target.subtitle, filenameHint: stream.filename,
-                startAt: position, seed: LibrarySeed(target.meta), videoId: videoId,
+                startAt: position, seed: live ? nil : LibrarySeed(target.meta), videoId: videoId,
                 nextVideoId: target.nextVideoId, nextTarget: target.nextTarget,
                 subtitleLoader: {
                     await AddonClient.subtitles(addons: addons, type: type, videoId: videoId,

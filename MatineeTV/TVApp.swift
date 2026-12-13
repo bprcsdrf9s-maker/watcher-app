@@ -108,6 +108,7 @@ enum TVRoute: Hashable {
     case meta(MetaItem, autoplayVideoId: String? = nil)
     case catalog(addonUrl: String, type: String, id: String, title: String)
     case person(Person)
+    case liveSports
 }
 
 extension View {
@@ -122,6 +123,8 @@ extension View {
                 TVCatalogGridView(addonUrl: addonUrl, type: type, catalogId: id, title: title)
             case let .person(person):
                 TVPersonView(person: person)
+            case .liveSports:
+                TVLiveSportsView()
             }
         }
     }

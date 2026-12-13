@@ -155,6 +155,10 @@ struct ManifestCatalog: Decodable, Hashable {
 
     /// Catalogs that load with no extra parameters are the ones shown on Home.
     var isBoard: Bool { requiredExtras.isEmpty }
+    /// Live sports and events: shown in the Live Sports section instead of as Home rows.
+    var isSports: Bool { ["sport", "sports", "events"].contains(type.lowercased()) }
+    /// A "Live Now" style list, shown first.
+    var isLiveNow: Bool { (id + " " + (name ?? "")).lowercased().contains("live") }
     var isSearchable: Bool { supportedExtras.contains("search") && requiredExtras.isSubset(of: ["search"]) }
     var supportsSkip: Bool { supportedExtras.contains("skip") }
 
@@ -286,6 +290,8 @@ struct MetaItem: Decodable, Identifiable, Hashable {
 
     /// The video id to request streams for when the item has no episodes.
     var playableVideoId: String { defaultVideoId ?? id }
+    /// Live sports, events and TV channels: they play right away and never go into Continue Watching.
+    var isLive: Bool { ["sport", "sports", "events", "tv", "channel"].contains(type.lowercased()) }
 
     /// Wide artwork: the addon's background, or Stremio's image service for IMDb titles.
     var backdrop: URL? {

@@ -77,3 +77,76 @@ struct WatchHistory: View {
     }
 }
 
+
+/// Live Sports: every sports list from your addons ("Live Now" first), refreshed every minute while open.
+/// Tapping an event starts it right away (unless Opening a Movie is set to Show Details First).
+struct LiveSportsView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.sizing) private var sizing
+    @State private var sports = HomeModel()
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 22) {
+                ForEach(sports.rows) { row in
+                    VStack(alignment: .leading, spacing: 10) {
+                        RowHeader(title: row.catalog.pickerName(addonName: row.addon.manifest.name),
+                                  destination: .catalog(addonUrl: row.addon.transportUrl, type: row.catalog.type,
+                                                        id: row.catalog.id, title: row.catalog.pickerName(addonName: row.addon.manifest.name)))
+                            .padding(.horizontal, sizing.hPad)
+                        PosterRow(items: row.items)
+                    }
+                }
+                if sports.loading {
+                    ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
+                } else if sports.rows.isEmpty {
+                    EmptyStateView(symbol: "sportscourt", title: "No live sports",
+                                   message: model.sportsCatalogs.isEmpty
+                                       ? "None of your addons list sports. Add a sports addon in Profile → Add-ons."
+                                       : "Nothing is listed right now. Check back closer to game time.")
+                        .padding(.top, 40)
+                }
+            }
+            .padding(.vertical, 12)
+        }
+        .background(Theme.background)
+        .navigationTitle("Live Sports")
+        .refreshable { await sports.load(model.sportsCatalogs, force: true) }
+        .task(id: model.addons.map(\.transportUrl)) {
+            await sports.load(model.sportsCatalogs)
+            // Live listings change through the day.
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                await sports.load(model.sportsCatalogs, force: true)
+            }
+        }
+    }
+}
+
+/// The "Live Now" list for Home, refreshed every two minutes while Home is showing.
+struct LiveSportsRow: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.sizing) private var sizing
+    @Environment(\.watcherTabVisible) private var visible
+    @State private var live = HomeModel()
+
+    var body: some View {
+        let catalogs = Array(model.sportsCatalogs.prefix(1))
+        Group {
+            if let row = live.rows.first, !row.items.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    RowHeader(title: "Live Sports", destination: .liveSports).padding(.horizontal, sizing.hPad)
+                    PosterRow(items: Array(row.items.prefix(20)))
+                }
+            }
+        }
+        .task(id: catalogs.map { $0.addon.transportUrl + $0.catalog.id }.joined() + "\(visible)") {
+            guard visible, !catalogs.isEmpty else { return }
+            await live.load(catalogs, force: true)
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(120)) } catch { return }
+                await live.load(catalogs, force: true)
+            }
+        }
+    }
+}
