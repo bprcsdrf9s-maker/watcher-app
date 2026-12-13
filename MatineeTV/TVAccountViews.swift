@@ -187,7 +187,13 @@ struct TVSettingsView: View {
                     Text("Profile")
                 }
 
-                TVTMDBKeySection()
+                Section {
+                    TMDBAttribution()
+                } header: {
+                    Text("Recommendations")
+                } footer: {
+                    Text("Built from what each profile watches, using Stremio's catalogs and TMDB. Press and hold a recommended title and choose Not Interested to stop seeing it.")
+                }
 
                 Section {
                     Picker("Player", selection: $engine) {
@@ -270,37 +276,3 @@ struct TVSettingsView: View {
     }
 }
 
-/// TMDB key for recommendations. Typing is easiest from an iPhone's Apple TV keyboard prompt.
-struct TVTMDBKeySection: View {
-    @State private var key = TMDB.apiKey ?? ""
-    @State private var status: String?
-    @State private var checking = false
-
-    var body: some View {
-        Section {
-            TextField("TMDB API key or read access token", text: $key)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-            Button(checking ? "Checking…" : (TMDB.isConfigured ? "Update Key" : "Save Key")) {
-                Task {
-                    checking = true
-                    status = await TMDB.validate(key) ? "Key works. TMDB picks will mix into Recommended for You."
-                                                      : "TMDB didn't accept that key."
-                    checking = false
-                }
-            }
-            .disabled(key.trimmingCharacters(in: .whitespaces).isEmpty || checking)
-            if TMDB.isConfigured {
-                Button("Remove Key", role: .destructive) {
-                    TMDB.apiKey = nil
-                    key = ""
-                    status = "Removed."
-                }
-            }
-        } header: {
-            Text("TMDB (optional)")
-        } footer: {
-            Text(status ?? "Recommendations work without a key, from what you watch. Optional: a free TMDB key (themoviedb.org → Settings → API) mixes TMDB's picks into Recommended for You.")
-        }
-    }
-}

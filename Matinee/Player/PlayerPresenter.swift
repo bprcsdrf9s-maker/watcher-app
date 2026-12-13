@@ -71,6 +71,7 @@ final class PlaybackSession {
         isMovie = PostPlay.eligible(request)
         if isMovie, let seed = request.seed {
             let known = Set(model?.library.filter { $0.isWatched || $0.isInLibrary }.map(\.id) ?? [])
+                .union(NotInterested.ids(profile: model?.activeProfileId))
             let meta = MetaItem(id: seed.id, type: seed.type, name: seed.name, poster: seed.poster)
             similarTask = Task { await TasteRecommender.similar(to: meta, known: known) }
         }

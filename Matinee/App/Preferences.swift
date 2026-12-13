@@ -177,3 +177,31 @@ enum LocalResume {
     }
 }
 
+
+/// Titles a profile marked "Not Interested". Stremio's library has no place for these, so they're
+/// kept on this device, per profile.
+enum NotInterested {
+    struct Entry {
+        let id: String
+        let type: String
+    }
+
+    private static func key(_ profile: String?) -> String { "notInterested." + (profile ?? "-") }
+
+    /// Newest first.
+    static func entries(profile: String?) -> [Entry] {
+        (UserDefaults.standard.stringArray(forKey: key(profile)) ?? []).reversed().compactMap { s in
+            let parts = s.split(separator: "|", maxSplits: 1).map(String.init)
+            return parts.count == 2 ? Entry(id: parts[0], type: parts[1]) : nil
+        }
+    }
+
+    static func ids(profile: String?) -> Set<String> { Set(entries(profile: profile).map(\.id)) }
+
+    static func add(id: String, type: String, profile: String?) {
+        var list = UserDefaults.standard.stringArray(forKey: key(profile)) ?? []
+        list.removeAll { $0.hasPrefix(id + "|") }
+        list.append(id + "|" + type)
+        UserDefaults.standard.set(Array(list.suffix(500)), forKey: key(profile))
+    }
+}

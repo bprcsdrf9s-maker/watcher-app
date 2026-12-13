@@ -9,9 +9,12 @@ enum Cinemeta {
     private struct MetaResponse: Decodable { let meta: MetaItem? }
 
     /// Popular ("top"), Featured ("imdbRating") or New ("year"), optionally for one genre. About 50 titles a page.
-    static func catalog(type: String, id: String, genre: String? = nil) async -> [MetaItem] {
+    static func catalog(type: String, id: String, genre: String? = nil, skip: Int = 0) async -> [MetaItem] {
         var path = "\(base)/catalog/\(type)/\(id)"
-        if let genre, let g = genre.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) { path += "/genre=\(g)" }
+        var extra: [String] = []
+        if let genre, let g = genre.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) { extra.append("genre=\(g)") }
+        if skip > 0 { extra.append("skip=\(skip)") }
+        if !extra.isEmpty { path += "/" + extra.joined(separator: "&") }
         guard let url = URL(string: path + ".json") else { return [] }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
@@ -208,6 +211,57 @@ enum TasteRecommender {
             }
         }
         return out
+    }
+
+    /// Candidates for Hidden Gems: deeper pages of the Featured and Popular catalogs in the profile's
+    /// strongest genres, where well-rated titles fewer people have seen turn up.
+    static func gemPool(for taste: Taste) async -> [MetaItem] {
+        var pages: [(type: String, catalog: String, genre: String, skip: Int)] = []
+        let total = taste.types.values.reduce(0, +)
+        for type in ["movie", "series"] {
+            let share = total > 0 ? (taste.types[type] ?? 0) / total : 0
+            let n = share >= 0.25 ? 2 : share > 0 ? 1 : 0
+            for g in taste.topGenres(for: type, limit: n) {
+                for skip in [0, 50, 100] { pages.append((type, "imdbRating", g, skip)) }
+                pages.append((type, "top", g, 100))
+            }
+        }
+        let lists: [(Int, [MetaItem])] = await withTaskGroup(of: (Int, [MetaItem]).self) { group in
+            for (i, p) in pages.enumerated() {
+                group.addTask { (i, await Cinemeta.catalog(type: p.type, id: p.catalog, genre: p.genre, skip: p.skip)) }
+            }
+            var out: [(Int, [MetaItem])] = []
+            for await r in group { out.append(r) }
+            return out.sorted { $0.0 < $1.0 }
+        }
+        var seen = Set<String>()
+        return lists.flatMap(\.1).filter { $0.id.hasPrefix("tt") && seen.insert($0.id).inserted }
+    }
+
+    /// Hidden Gems: rated 7.3+ on IMDb, in the less-known half of those by popularity, ranked by taste.
+    static func hiddenGems(_ pool: [MetaItem], taste: Taste, excluding known: Set<String>, limit: Int = 20) -> [MetaItem] {
+        let rated = pool.filter { m in
+            guard !known.contains(m.id), let r = Taste.rating(m), r >= 7.3, let p = m.popularity, p > 0 else { return false }
+            return true
+        }
+        let pops = rated.compactMap(\.popularity).sorted()
+        guard pops.count >= 8 else { return [] }
+        let cutoff = pops[pops.count / 2]
+        let gems = rated.filter { ($0.popularity ?? .infinity) <= cutoff }
+        let picks = rank(gems, taste: taste, excluding: known, limit: limit, minRating: 7.3, perGenre: 5)
+        return picks.count >= 4 ? picks : []
+    }
+
+    /// Genres and people of titles marked Not Interested, so the taste can lean away from them.
+    static func dislikeFeatures(_ entries: [NotInterested.Entry]) async -> [(Cinemeta.Features, String)] {
+        await withTaskGroup(of: (Cinemeta.Features, String)?.self) { group in
+            for e in entries {
+                group.addTask { await Cinemeta.features(type: e.type, id: e.id).map { ($0, e.type) } }
+            }
+            var out: [(Cinemeta.Features, String)] = []
+            for await r in group { if let r { out.append(r) } }
+            return out
+        }
     }
 
     /// "More Like This" for one title: its own genres and people, with a nudge toward your taste.

@@ -114,6 +114,8 @@ struct RowHeader: View {
 
 struct PosterRow: View {
     let items: [MetaItem]
+    /// Recommendation rows pass this to offer "Not Interested" in the long-press menu.
+    var onNotInterested: ((MetaItem) -> Void)? = nil
     @Environment(\.sizing) private var sizing
     @Environment(AppModel.self) private var model
 
@@ -126,7 +128,13 @@ struct PosterRow: View {
                                    width: meta.posterShape == "landscape" ? sizing.landscapeWidth : sizing.posterWidth)
                     }
                     .buttonStyle(.plain)
-                    .titlePreviewMenu(meta, model: model)
+                    .titlePreviewMenu(meta, model: model) {
+                        if let onNotInterested {
+                            Button { withAnimation { onNotInterested(meta) } } label: {
+                                Label("Not Interested", systemImage: "hand.thumbsdown")
+                            }
+                        }
+                    }
                 }
             }
             .padding(.horizontal, sizing.hPad)

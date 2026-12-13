@@ -40,6 +40,7 @@ struct TVDetailView: View {
         .task(id: loaded) {
             guard loaded, similar.isEmpty else { return }
             let known = Set(model.library.filter { $0.isWatched || $0.isInLibrary }.map(\.id))
+                .union(NotInterested.ids(profile: model.activeProfileId))
             similar = await TasteRecommender.similar(to: current, known: known)
         }
         .task(id: loaded) {

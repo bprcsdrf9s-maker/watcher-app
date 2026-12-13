@@ -202,7 +202,13 @@ struct SettingsView: View {
                 Button("Sign Out and Remove Profile", role: .destructive) { confirmSignOut = true }
             }
 
-            TMDBKeySection()
+            Section {
+                TMDBAttribution()
+            } header: {
+                Text("Recommendations")
+            } footer: {
+                Text("Built from what each profile watches, using Stremio's catalogs and TMDB. Long-press a recommended title and choose Not Interested to stop seeing it.")
+            }
 
             Section {
                 Picker("Player", selection: $engine) {
@@ -271,54 +277,6 @@ struct SettingsView: View {
             Button("Sign Out", role: .destructive) { model.signOut() }
         } message: {
             Text("The profile's Stremio library stays in its account; sign in again any time.")
-        }
-    }
-}
-
-/// Where the TMDB key for recommendations goes.
-struct TMDBKeySection: View {
-    @State private var key = TMDB.apiKey ?? ""
-    @State private var status: String?
-    @State private var checking = false
-
-    var body: some View {
-        Section {
-            SecureField("API key or read access token", text: $key)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-            Button {
-                Task { await save() }
-            } label: {
-                HStack {
-                    Text(TMDB.isConfigured ? "Update Key" : "Save Key")
-                    if checking { Spacer(); ProgressView() }
-                }
-            }
-            .disabled(key.trimmingCharacters(in: .whitespaces).isEmpty || checking)
-            if TMDB.isConfigured {
-                Button("Remove Key", role: .destructive) {
-                    TMDB.apiKey = nil
-                    key = ""
-                    status = "Removed. Recommendations now come from your watch history only."
-                }
-            }
-        } header: {
-            Text("TMDB (optional)")
-        } footer: {
-            VStack(alignment: .leading, spacing: 6) {
-                if let status { Text(status).foregroundStyle(.primary) }
-                Text("Recommendations work without a key: Watcher learns from what you watch, using Stremio's catalogs. Optional: add a free TMDB key (themoviedb.org → Settings → API) to mix TMDB's picks into Recommended for You.")
-            }
-        }
-    }
-
-    private func save() async {
-        checking = true
-        defer { checking = false }
-        if await TMDB.validate(key) {
-            status = "Key works. TMDB picks will mix into Recommended for You."
-        } else {
-            status = "TMDB didn't accept that key. Check it and try again."
         }
     }
 }

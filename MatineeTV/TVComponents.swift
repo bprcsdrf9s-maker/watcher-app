@@ -55,12 +55,23 @@ struct TVPosterLink: View {
     var width: CGFloat? = nil
     var progress: Double? = nil
     var onFocus: ((MetaItem) -> Void)? = nil
+    /// Recommendation rows pass this: press and hold Select for "Not Interested".
+    var onNotInterested: ((MetaItem) -> Void)? = nil
 
     var body: some View {
-        NavigationLink(value: route ?? .meta(meta)) {
+        let link = NavigationLink(value: route ?? .meta(meta)) {
             TVPosterArt(meta: meta, width: width, progress: progress, onFocus: onFocus)
         }
         .buttonStyle(.card)
+        if let onNotInterested {
+            link.contextMenu {
+                Button { onNotInterested(meta) } label: {
+                    Label("Not Interested", systemImage: "hand.thumbsdown")
+                }
+            }
+        } else {
+            link
+        }
     }
 }
 
@@ -94,6 +105,7 @@ struct TVPosterRow: View {
     let items: [MetaItem]
     var seeAll: TVRoute? = nil
     var onFocus: ((MetaItem) -> Void)? = nil
+    var onNotInterested: ((MetaItem) -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -103,7 +115,8 @@ struct TVPosterRow: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: TVSize.itemSpacing) {
                     ForEach(items) { meta in
-                        TVPosterLink(meta: meta, width: TVSize.width(for: meta), onFocus: onFocus)
+                        TVPosterLink(meta: meta, width: TVSize.width(for: meta), onFocus: onFocus,
+                                     onNotInterested: onNotInterested)
                     }
                     if let seeAll, let first = items.first {
                         TVSeeAllCard(route: seeAll, width: TVSize.width(for: first), aspect: 1 / first.posterAspect)

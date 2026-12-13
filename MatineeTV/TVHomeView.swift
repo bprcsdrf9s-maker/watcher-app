@@ -7,7 +7,6 @@ struct TVHomeView: View {
     @State private var recs = RecommendationsModel()
     @State private var focused: MetaItem?
     @State private var hero: MetaItem?
-    @AppStorage(TMDB.keyVersionDefaultsKey) private var tmdbKeyVersion = 0
 
     var body: some View {
         ScrollView {
@@ -19,7 +18,8 @@ struct TVHomeView: View {
                 }
 
                 ForEach(recs.leadingRows) { row in
-                    TVPosterRow(title: row.title, items: row.items, onFocus: { focused = $0 })
+                    TVPosterRow(title: row.title, items: row.items, onFocus: { focused = $0 },
+                                onNotInterested: { recs.notInterested($0, profileId: model.activeProfileId) })
                 }
 
                 if !model.savedLibrary.isEmpty {
@@ -27,7 +27,8 @@ struct TVHomeView: View {
                 }
 
                 ForEach(recs.trailingRows) { row in
-                    TVPosterRow(title: row.title, items: row.items, onFocus: { focused = $0 })
+                    TVPosterRow(title: row.title, items: row.items, onFocus: { focused = $0 },
+                                onNotInterested: { recs.notInterested($0, profileId: model.activeProfileId) })
                 }
 
                 ForEach(home.rows) { row in
@@ -58,7 +59,7 @@ struct TVHomeView: View {
             await home.load(model.boardCatalogs)
             if hero == nil { hero = home.rows.first?.items.first }
         }
-        .task(id: "\(model.activeProfileId ?? "")|\(model.library.count)|\(tmdbKeyVersion)") {
+        .task(id: "\(model.activeProfileId ?? "")|\(model.library.count)") {
             await recs.load(library: model.library, profileId: model.activeProfileId)
             if focused == nil, let pick = recs.heroCandidates.randomElement() { hero = pick }
         }

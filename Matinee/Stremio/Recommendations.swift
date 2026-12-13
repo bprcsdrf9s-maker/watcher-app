@@ -2,24 +2,12 @@ import Foundation
 import Observation
 
 /// The Movie Database: "more like this" recommendations and what's trending.
-/// Accepts either a v3 API key or a v4 read access token, saved in the Keychain.
+/// Requests go through Watcher's own proxy (tmdb-proxy/ in this repo, a Cloudflare Worker) that holds
+/// the TMDB key, so everyone gets TMDB's picks without entering a key. If the proxy is ever down,
+/// recommendations quietly fall back to the ones built from Stremio's catalogs.
 enum TMDB {
-    private static let keychainAccount = "tmdb.apiKey"
-
-    /// Bumped whenever the key changes, so Home can reload its rows.
-    static let keyVersionDefaultsKey = "tmdb.keyVersion"
-
-    static var apiKey: String? {
-        get { Keychain.get(keychainAccount).flatMap { $0.isEmpty ? nil : $0 } }
-        set {
-            let trimmed = newValue?.trimmingCharacters(in: .whitespacesAndNewlines)
-            Keychain.set(trimmed?.isEmpty == false ? trimmed : nil, for: keychainAccount)
-            let d = UserDefaults.standard
-            d.set(d.integer(forKey: keyVersionDefaultsKey) + 1, forKey: keyVersionDefaultsKey)
-        }
-    }
-
-    static var isConfigured: Bool { apiKey != nil }
+    static let proxyBase = "https://watcher-tmdb.danielayala.workers.dev/3"
+    static let isConfigured = true
 
     struct Item: Decodable, Hashable {
         let id: Int
@@ -56,39 +44,19 @@ enum TMDB {
         enum CodingKeys: String, CodingKey { case imdbId = "imdb_id" }
     }
 
-    enum Failure: Error { case noKey, rejected, http(Int) }
+    enum Failure: Error { case http(Int) }
 
     private static func get<T: Decodable>(_ path: String, _ query: [String: String] = [:]) async throws -> T {
-        guard let key = apiKey else { throw Failure.noKey }
-        var parts = URLComponents(string: "https://api.themoviedb.org/3" + path)!
-        var items = query.map { URLQueryItem(name: $0.key, value: $0.value) }
-        let isToken = key.hasPrefix("eyJ")
-        if !isToken { items.append(URLQueryItem(name: "api_key", value: key)) }
+        var parts = URLComponents(string: proxyBase + path)!
+        let items = query.map { URLQueryItem(name: $0.key, value: $0.value) }
         parts.queryItems = items.isEmpty ? nil : items
         var request = URLRequest(url: parts.url!)
         request.timeoutInterval = 15
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if isToken { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if status == 401 { throw Failure.rejected }
         guard (200..<300).contains(status) else { throw Failure.http(status) }
         return try JSONDecoder().decode(T.self, from: data)
-    }
-
-    /// Checks a key before saving it.
-    static func validate(_ candidate: String) async -> Bool {
-        let previous = apiKey
-        apiKey = candidate
-        let ok: Bool
-        do {
-            let _: Page = try await get("/trending/movie/week")
-            ok = true
-        } catch {
-            ok = false
-        }
-        if !ok { apiKey = previous }
-        return ok
     }
 
     // MARK: IMDb ↔ TMDB ids, cached for good since they never change
@@ -187,6 +155,7 @@ final class RecommendationsModel {
     private(set) var recommended: [MetaItem] = []
     private(set) var trending: [MetaItem] = []
     private(set) var newForYou: [MetaItem] = []
+    private(set) var hiddenGems: [MetaItem] = []
     private(set) var becauseYouWatched: [Row] = []
     private(set) var loading = false
     @ObservationIgnored private var loadedKey = ""
@@ -202,6 +171,7 @@ final class RecommendationsModel {
         var rows: [Row] = []
         if !trending.isEmpty { rows.append(Row(id: "trending", title: "Trending Now", items: trending)) }
         if !newForYou.isEmpty { rows.append(Row(id: "new", title: "New for You", items: newForYou)) }
+        if !hiddenGems.isEmpty { rows.append(Row(id: "gems", title: "Hidden Gems", items: hiddenGems)) }
         return rows + becauseYouWatched
     }
 
@@ -217,24 +187,36 @@ final class RecommendationsModel {
         loadedKey = key
         loading = recommended.isEmpty && trending.isEmpty
 
+        // Titles this profile marked Not Interested never come back, and nudge its taste away from them.
+        let dismissed = NotInterested.entries(profile: profileId)
         let known = Set(library.filter { $0.isWatched || $0.isInLibrary || $0.isInContinueWatching }.map(\.id))
+            .union(dismissed.map(\.id))
 
         // Trending: Cinemeta's Popular movies and shows, alternated.
         async let popularMovies = Cinemeta.catalog(type: "movie", id: "top")
         async let popularShows = Cinemeta.catalog(type: "series", id: "top")
-        async let tmdbPicks = TMDB.isConfigured ? tmdbRecommendations(seeds: seeds.prefix(8).map(\.0), known: known) : []
+        async let tmdbPicks = tmdbRecommendations(seeds: seeds.prefix(8).map(\.0), known: known)
 
         let seeded = await TasteRecommender.features(for: seeds)
-        let taste = TasteRecommender.taste(seeded)
+        var taste = TasteRecommender.taste(seeded)
+        if !taste.isEmpty {
+            for (f, type) in await TasteRecommender.dislikeFeatures(Array(dismissed.prefix(15))) {
+                taste.add(f, type: type, weight: -0.35)
+            }
+        }
 
         var rec: [MetaItem] = []
         var fresh: [MetaItem] = []
+        var gems: [MetaItem] = []
         var because: [Row] = []
         if !taste.isEmpty {
             async let candidates = TasteRecommender.pool(TasteRecommender.requests(for: taste))
             async let newCandidates = TasteRecommender.pool(TasteRecommender.requests(for: taste, catalogs: ["year"], genresPerType: 2))
+            async let gemCandidates = TasteRecommender.gemPool(for: taste)
             rec = TasteRecommender.rank(await candidates, taste: taste, excluding: known, limit: 24)
             fresh = TasteRecommender.rank(await newCandidates, taste: taste, excluding: known.union(rec.map(\.id)), limit: 20, minRating: 6.0)
+            gems = TasteRecommender.hiddenGems(await gemCandidates, taste: taste,
+                                               excluding: known.union(rec.map(\.id)).union(fresh.map(\.id)))
 
             // Because You Watched: the two most recent titles you finished or are watching.
             let anchors = seeded.filter { $0.0.isWatched || $0.0.timeOffset > 0 }.prefix(2)
@@ -275,8 +257,20 @@ final class RecommendationsModel {
         recommended = rec
         trending = trend
         newForYou = fresh
+        hiddenGems = gems
         becauseYouWatched = because
         loading = false
+    }
+
+    /// "Not Interested": saved for this profile and taken out of every row right away.
+    func notInterested(_ meta: MetaItem, profileId: String?) {
+        NotInterested.add(id: meta.id, type: meta.type, profile: profileId)
+        let drop: (MetaItem) -> Bool = { $0.id == meta.id }
+        recommended.removeAll(where: drop)
+        trending.removeAll(where: drop)
+        newForYou.removeAll(where: drop)
+        hiddenGems.removeAll(where: drop)
+        becauseYouWatched = becauseYouWatched.map { Row(id: $0.id, title: $0.title, items: $0.items.filter { !drop($0) }) }
     }
 
     /// TMDB's "recommended because you watched" picks, combined across recent titles.

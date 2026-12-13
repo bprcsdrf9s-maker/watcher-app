@@ -9,7 +9,6 @@ struct HomeView: View {
     @State private var recs = RecommendationsModel()
     @State private var hero: MetaItem?
     @State private var heroFromRecs = false
-    @AppStorage(TMDB.keyVersionDefaultsKey) private var tmdbKeyVersion = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -28,7 +27,7 @@ struct HomeView: View {
                     }
 
                     ForEach(recs.leadingRows) { row in
-                        section(row.title, items: row.items)
+                        section(row.title, items: row.items, recommended: true)
                     }
 
                     if !model.savedLibrary.isEmpty {
@@ -36,7 +35,7 @@ struct HomeView: View {
                     }
 
                     ForEach(recs.trailingRows) { row in
-                        section(row.title, items: row.items)
+                        section(row.title, items: row.items, recommended: true)
                     }
 
                     ForEach(home.rows) { row in
@@ -77,7 +76,7 @@ struct HomeView: View {
             await home.load(model.boardCatalogs)
             pickHero()
         }
-        .task(id: "\(model.activeProfileId ?? "")|\(model.library.count)|\(tmdbKeyVersion)") {
+        .task(id: "\(model.activeProfileId ?? "")|\(model.library.count)") {
             await recs.load(library: model.library, profileId: model.activeProfileId)
             pickHero()
         }
@@ -96,10 +95,11 @@ struct HomeView: View {
         }
     }
 
-    private func section(_ title: String, items: [MetaItem]) -> some View {
+    private func section(_ title: String, items: [MetaItem], recommended: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             RowHeader(title: title).padding(.horizontal, sizing.hPad)
-            PosterRow(items: items)
+            PosterRow(items: items, onNotInterested: recommended
+                      ? { recs.notInterested($0, profileId: model.activeProfileId) } : nil)
         }
     }
 

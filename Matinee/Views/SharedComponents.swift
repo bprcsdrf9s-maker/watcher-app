@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // Views used by both the iPhone/iPad app and the Apple TV app.
 
@@ -88,5 +89,24 @@ struct Chip: View {
             .foregroundStyle(highlighted ? Theme.onAccent : Color.primary)
             .background(highlighted ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(.white.opacity(0.12)),
                         in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+    }
+}
+
+/// The credit TMDB asks every app using its API to show: their logo and this notice.
+struct TMDBAttribution: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let logo = UIImage(named: "TMDBLogo") {
+                Image(uiImage: logo)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(height: 16)
+                    .accessibilityLabel("TMDB")
+            }
+            Text("This product uses the TMDB API but is not endorsed or certified by TMDB.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 4)
     }
 }
