@@ -121,6 +121,10 @@ final class PlaybackSession {
 
     /// Set when this stream failed (or stalled) with no backup yet; the next backup to arrive takes over.
     private(set) var waitingForBackup = false
+    /// The stalled stream, hidden for a week only if a backup actually replaces it.
+    private var markWhenReplaced: URL?
+    /// Set by the player: true while the picture is moving again, checked right before switching.
+    var isPlayingFine: (() -> Bool)?
 
     /// `ranked` is the best-first list from every provider that has answered so far. It replaces
     /// the backup order, so a strong late result moves ahead of weaker earlier ones.
@@ -143,21 +147,33 @@ final class PlaybackSession {
         lateBackups = merged
         if waitingForBackup, !lateBackups.isEmpty {
             waitingForBackup = false
+            if isPlayingFine?() == true {
+                markWhenReplaced = nil   // it recovered on its own: keep it
+                return
+            }
+            if let url = markWhenReplaced { BadStreams.mark(url) }
+            markWhenReplaced = nil
             recoverStream()
         }
     }
 
     /// Switches to the best backup now, or as soon as one arrives from a slower provider.
-    func recoverOrWait() {
+    /// `markWhenReplaced` is a stalled stream's URL, hidden only if it's actually replaced.
+    func recoverOrWait(markWhenReplaced url: URL? = nil) {
         if backups.isEmpty {
             waitingForBackup = !finished && !recovering && UserDefaults.standard.bool(forKey: Pref.recover)
+            markWhenReplaced = waitingForBackup ? url : nil
         } else {
+            if let url { BadStreams.mark(url) }
             recoverStream()
         }
     }
 
     /// Playback recovered on its own (a stall cleared): stop waiting to switch.
-    func stopWaitingForBackup() { waitingForBackup = false }
+    func stopWaitingForBackup() {
+        waitingForBackup = false
+        markWhenReplaced = nil
+    }
 
     func recoverStream() {
         let pool = backups
@@ -578,6 +594,10 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
         )
         #endif
         session.requestClose = { [weak self] in self?.dismiss(animated: true) }
+        session.isPlayingFine = { [weak self] in
+            guard let self, let player = self.player else { return false }
+            return self.didStart && player.timeControlStatus == .playing
+        }
         watchdog = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.watchdogTick() }
         }
@@ -737,8 +757,7 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
             stuckSeconds = 0
         }
         guard stuckSeconds == 20 else { return }
-        if session.canRecover { BadStreams.mark(session.request.url) }
-        session.recoverOrWait()
+        session.recoverOrWait(markWhenReplaced: session.request.url)
     }
 
     private func cleanup() {

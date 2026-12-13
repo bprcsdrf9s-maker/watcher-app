@@ -98,7 +98,7 @@ struct StreamPickerView: View {
 
                 if streams.started && streams.groups.isEmpty {
                     EmptyStateView(symbol: "antenna.radiowaves.left.and.right.slash", title: "No stream addons",
-                                   message: "Add a stream addon in My Watcher → Add-ons (or in Stremio, for a Stremio account), then pull to refresh on Home.")
+                                   message: "Add a stream addon in Profile → Add-ons, then pull to refresh on Home.")
                 } else if streams.allLoaded && !streams.groups.isEmpty
                             && streams.groups.allSatisfy({ streams.visible($0, showAll: showAll).isEmpty }) {
                     EmptyStateView(symbol: "film.stack", title: "No working streams",

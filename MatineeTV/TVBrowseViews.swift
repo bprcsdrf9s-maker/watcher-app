@@ -115,7 +115,7 @@ struct TVDiscoverView: View {
                         ProgressView().frame(maxWidth: .infinity).padding(.top, 200)
                     } else {
                         EmptyStateView(symbol: "square.grid.3x3", title: "Nothing to discover",
-                                       message: "None of your addons have browsable catalogs. Add Cinemeta in Stremio.")
+                                       message: "None of your addons have browsable catalogs. Add Cinemeta from Watcher on your phone (Profile → Add-ons).")
                     }
                 } else {
                     filters

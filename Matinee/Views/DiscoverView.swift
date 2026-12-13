@@ -89,7 +89,7 @@ struct DiscoverView: View {
                     ProgressView()
                 } else {
                     EmptyStateView(symbol: "square.grid.3x3", title: "Nothing to discover",
-                                   message: "None of your addons have browsable catalogs. Add Cinemeta in Stremio.")
+                                   message: "None of your addons have browsable catalogs. Add Cinemeta in Profile → Add-ons.")
                 }
                 Spacer()
             } else {

@@ -63,10 +63,10 @@ enum BestStream {
     /// Why Best Match aims below 4K right now, for the stream list; nil when it aims for 4K.
     static var targetReason: String? {
         let preferred = UserDefaults.standard.integer(forKey: Pref.quality)
-        if [720, 1080].contains(preferred) { return "Your preferred quality is \(preferred)p (My Watcher → Watching)." }
+        if [720, 1080].contains(preferred) { return "Your video quality is set to \(preferred)p (Profile → Playback → Video Quality)." }
         #if os(iOS)
         if preferred == 0, NetworkStatus.shared.isCellular {
-            return "Aiming for 1080p on cellular data or a hotspot. To always prefer 4K, set Preferred quality to 4K in My Watcher → Watching."
+            return "Aiming for 1080p on cellular data or a hotspot. To always prefer 4K, go to Profile → Playback → Video Quality."
         }
         #endif
         return nil

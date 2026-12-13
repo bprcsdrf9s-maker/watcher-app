@@ -134,12 +134,15 @@ final class MPVPlayerViewController: UIViewController {
                 guard let self else { return }
                 if stuck {
                     // Only hidden for a week when it's actually replaced; a stall can clear by itself.
-                    if self.session.canRecover { BadStreams.mark(failedURL) }
-                    self.session.recoverOrWait()
+                    self.session.recoverOrWait(markWhenReplaced: failedURL)
                 } else {
                     self.session.stopWaitingForBackup()
                 }
             }
+        session.isPlayingFine = { [weak self] in
+            guard let player = self?.player else { return false }
+            return player.started && !player.buffering && player.errorMessage == nil
+        }
         player.start(url: request.url, headers: request.headers, startAt: startAt, options: options)
         startIntroDetection()
 

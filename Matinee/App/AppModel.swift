@@ -12,16 +12,68 @@ final class AppModel {
     /// A title to open from outside the navigation stack (the end-of-movie screen). The tab view pushes it.
     var pendingDetail: MetaItem?
     var remotePlay: MetaItem?
-    /// Favorites were folded into My List: once this profile's library has loaded, anything saved
-    /// as a favorite on this device is added to My List (never removed), then the old list is dropped.
+    /// Favorites were folded into My List. The saved Favorites list doubles as the "still to add"
+    /// list: each title leaves it only once the server has it in My List (or the viewer removed it
+    /// from My List on purpose), so a failed save is retried after the next successful refresh.
+    /// A list that can't be read is kept as it is.
+    @ObservationIgnored private var importingFavorites: Set<String> = []
+
+    private func favoritesKey(_ profile: String) -> String { "watcher.favorites." + profile }
+
+    private func pendingFavorites(_ profile: String) -> [MetaItem]? {
+        guard let data = UserDefaults.standard.data(forKey: favoritesKey(profile)) else { return [] }
+        return try? JSONDecoder().decode([MetaItem].self, from: data)
+    }
+
+    /// Removes one title from the "still to add" list, keeping the rest exactly as stored.
+    private func dropFavorite(_ id: String, profile: String?) {
+        guard let profile, let data = UserDefaults.standard.data(forKey: favoritesKey(profile)),
+              var rows = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return }
+        rows.removeAll { ($0["id"] as? String) == id }
+        if rows.isEmpty {
+            UserDefaults.standard.removeObject(forKey: favoritesKey(profile))
+        } else if let updated = try? JSONSerialization.data(withJSONObject: rows) {
+            UserDefaults.standard.set(updated, forKey: favoritesKey(profile))
+        }
+    }
+
     private func mergeFavoritesIntoMyList() {
-        guard let id = activeProfileId, authKey != nil else { return }
-        let key = "watcher.favorites." + id
-        guard let data = UserDefaults.standard.data(forKey: key) else { return }
-        UserDefaults.standard.removeObject(forKey: key)
-        guard let items = try? JSONDecoder().decode([MetaItem].self, from: data) else { return }
-        for meta in items.reversed() where entry(for: meta.id)?.isInLibrary != true {
-            toggleLibrary(LibrarySeed(meta))
+        guard let profile = activeProfileId, authKey != nil,
+              let items = pendingFavorites(profile), !items.isEmpty else { return }
+        for meta in items.reversed() {
+            let tag = profile + "|" + meta.id
+            guard !importingFavorites.contains(tag) else { continue }
+            importingFavorites.insert(tag)
+            let seed = LibrarySeed(meta)
+            let before = entry(for: meta.id)?.raw
+            if entry(for: meta.id)?.isInLibrary != true {
+                replaceLocal(ProgressRules.setInLibrary(
+                    before ?? LibraryEntry.newRaw(id: seed.id, type: seed.type, name: seed.name, poster: seed.poster), true))
+            }
+            enqueue(itemId: meta.id, onFailure: { [weak self] in
+                // Not saved: show it as it was; it stays on the list for the next refresh.
+                guard let self else { return }
+                self.importingFavorites.remove(tag)
+                if let before { self.replaceLocal(before, profileId: profile) }
+                else if self.activeProfileId == profile { self.setLibrary(self.library.filter { $0.id != meta.id }) }
+            }) { [weak self] key, profileId in
+                guard let self else { return }
+                defer { self.importingFavorites.remove(tag) }
+                // Only the server's own copy counts as confirmation (the screen may show an unsaved add).
+                let server = try await StremioAPI.libraryItems(authKey: key, ids: [seed.id]).first
+                guard self.ownsSession(key, profileId: profileId) else { return }
+                if let server, LibraryEntry(server)?.isInLibrary == true {
+                    self.replaceLocal(server, profileId: profileId)
+                } else {
+                    let updated = ProgressRules.setInLibrary(
+                        server ?? LibraryEntry.newRaw(id: seed.id, type: seed.type, name: seed.name, poster: seed.poster), true)
+                    try await StremioAPI.putLibraryItems(authKey: key, [updated])
+                    guard self.ownsSession(key, profileId: profileId) else { return }
+                    self.confirm(updated)
+                    self.replaceLocal(updated, profileId: profileId)
+                }
+                self.dropFavorite(seed.id, profile: profileId)
+            }
         }
     }
 
@@ -532,6 +584,8 @@ final class AppModel {
 
     func toggleLibrary(_ seed: LibrarySeed) {
         let adding = !(entry(for: seed.id)?.isInLibrary ?? false)
+        // Removed on purpose: never add it back from the old Favorites list.
+        if !adding { dropFavorite(seed.id, profile: activeProfileId) }
         // Update the screen right away, then sync.
         let base = entry(for: seed.id)?.raw
             ?? LibraryEntry.newRaw(id: seed.id, type: seed.type, name: seed.name, poster: seed.poster)
