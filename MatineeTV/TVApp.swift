@@ -68,19 +68,29 @@ struct TVTabs: View {
         TabView(selection: $selection) {
             Tab("Home", systemImage: "house", value: TVTab.home) {
                 NavigationStack(path: path(.home)) { TVHomeView().tvDestinations() }
+                    .environment(\.watcherTabVisible, selection == .home)
             }
             Tab("Discover", systemImage: "safari", value: TVTab.discover) {
                 NavigationStack(path: path(.discover)) { TVDiscoverView().tvDestinations() }
+                    .environment(\.watcherTabVisible, selection == .discover)
             }
-            Tab("Library", systemImage: "square.stack", value: TVTab.library) {
+            Tab("My List", systemImage: "square.stack", value: TVTab.library) {
                 NavigationStack(path: path(.library)) { TVLibraryView().tvDestinations() }
+                    .environment(\.watcherTabVisible, selection == .library)
             }
             Tab(value: TVTab.search, role: .search) {
                 NavigationStack(path: path(.search)) { TVSearchView().tvDestinations() }
+                    .environment(\.watcherTabVisible, selection == .search)
             }
             Tab("Settings", systemImage: "gearshape", value: TVTab.settings) {
                 NavigationStack { TVSettingsView() }
             }
+        }
+        .onChange(of: model.remotePlay) { _, item in
+            guard let item else { return }
+            let vid = model.entry(for: item.id)?.videoId ?? (item.type == "series" ? "first" : item.playableVideoId)
+            paths[selection, default: NavigationPath()].append(TVRoute.meta(item, autoplayVideoId: vid))
+            model.remotePlay = nil
         }
         .onChange(of: model.pendingDetail) { _, item in
             guard let item else { return }
@@ -98,6 +108,7 @@ struct TVTabs: View {
 
 /// Places the Apple TV app navigates to from any tab.
 enum TVRoute: Hashable {
+    case poster(MetaItem)
     case meta(MetaItem, autoplayVideoId: String? = nil)
     case catalog(addonUrl: String, type: String, id: String, title: String)
     case person(Person)
@@ -107,6 +118,8 @@ extension View {
     func tvDestinations() -> some View {
         navigationDestination(for: TVRoute.self) { route in
             switch route {
+            case let .poster(meta):
+                TVDetailView(preview: meta, autoplayVideoId: Pref.playID(meta))
             case let .meta(meta, videoId):
                 TVDetailView(preview: meta, autoplayVideoId: videoId)
             case let .catalog(addonUrl, type, id, title):

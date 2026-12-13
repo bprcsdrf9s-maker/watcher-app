@@ -21,6 +21,9 @@ struct PlaybackRequest {
     /// otherwise it's the profile active when playback starts.
     var account: AppModel.SyncAccount? = nil
 
+    // Only automatic playback builds a bounded list of independent fallback requests.
+    var alternatives: [PlaybackRequest] = []
+
     /// Key for the on-device resume point.
     var resumeKey: String { videoId ?? "file:" + url.lastPathComponent }
 
@@ -98,6 +101,22 @@ final class PlaybackSession {
     var onPlayNext: ((PlaybackRequest) -> Void)?
     private var introDBCredits: Double?
     private var chapterCredits: Double?
+    private(set) var recovering = false
+
+    func recoverStream() {
+        guard !finished, !recovering, let launch = onPlayNext,
+              UserDefaults.standard.bool(forKey: Pref.recover),
+              let account, account.key == model?.currentAccount?.key,
+              account.profileId == model?.activeProfileId,
+              var replacement = request.alternatives.first else { return }
+        recovering = true
+        nextLookup?.cancel()
+        upNext.hide()
+        replacement.startAt = position > 0 ? position : request.startAt
+        replacement.alternatives = Array(request.alternatives.dropFirst())
+        launch(replacement)
+    }
+
     private var nextLookup: Task<Void, Never>?
     private var nextRequest: PlaybackRequest?
     private var upNextDismissed = false
@@ -110,7 +129,9 @@ final class PlaybackSession {
     }
 
     private func updateUpNext(position: Double, playing: Bool) {
-        guard let start = upNextStart, !finished else { return }
+        guard UserDefaults.standard.bool(forKey: Pref.autoplayNext), !Pref.manual,
+              !recovering, let start = upNextStart, !finished,
+              account?.key == model?.currentAccount?.key else { return }
         // Find the next episode's stream a minute early, so it starts the moment it's needed.
         if position >= start - 60, nextLookup == nil, let target = request.nextTarget, let model {
             nextLookup = Task { @MainActor [weak self] in
@@ -127,7 +148,7 @@ final class PlaybackSession {
         guard !upNextDismissed, let next = nextRequest else { return }
         if position >= duration - 1.5 { playNext(); return }   // reached the very end
         if !upNext.visible {
-            upNext.show(title: next.subtitle ?? "Next Episode", seconds: 10)
+            upNext.show(title: next.subtitle ?? "Next Episode", seconds: 5)
         } else if playing {
             upNext.countDown()
             if upNext.secondsLeft <= 0 { playNext() }
@@ -232,6 +253,11 @@ final class PlaybackSession {
         guard !finished else { return }
         finished = true
         UIApplication.shared.isIdleTimerDisabled = false
+        nextLookup?.cancel()
+        if recovering {
+            if unsyncedWatched > 0 { sync(closing: false) }
+            return
+        }
         let nearEnd = duration > 0 && position > duration * ProgressRules.creditsThreshold
         LocalResume.save(nearEnd || position < 5 ? nil : position, for: request.resumeKey,
                          profile: account?.profileId ?? model?.activeProfileId)
@@ -293,7 +319,9 @@ final class PlayerPresenter {
         stopScopedAccess()
         if url.startAccessingSecurityScopedResource() { scopedURL = url }
         var request = PlaybackRequest(url: url, title: url.deletingPathExtension().lastPathComponent)
-        request.startAt = LocalResume.position(for: request.resumeKey, profile: model?.activeProfileId) ?? 0
+        if UserDefaults.standard.bool(forKey: Pref.resumeAutomatically) {
+            request.startAt = LocalResume.position(for: request.resumeKey, profile: model?.activeProfileId) ?? 0
+        }
         play(request)
     }
 
@@ -333,7 +361,7 @@ final class PlayerPresenter {
 
     private func end(_ session: PlaybackSession) {
         // Closing during the credits, or at the very end, of a movie shows More Like This.
-        let postPlay = session.isMovie && (session.wantsPostPlay || session.inCredits)
+        let postPlay = !session.recovering && session.isMovie && (session.wantsPostPlay || session.inCredits)
         session.requestClose = nil
         session.finish()
         if self.session === session {
@@ -344,7 +372,12 @@ final class PlayerPresenter {
         if let next = pendingNext {
             pendingNext = nil
             // Wait for the player to finish closing, then start the next episode.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in self?.play(next) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+                guard let self, self.session == nil, let account = next.account,
+                      self.model?.currentAccount?.key == account.key,
+                      self.model?.activeProfileId == account.profileId else { return }
+                self.play(next)
+            }
         }
     }
 
@@ -796,32 +829,35 @@ final class UpNextState: ObservableObject {
 @MainActor
 enum UpNext {
     static func request(for target: StreamTarget, model: AppModel) async -> PlaybackRequest? {
-        let addons = model.addons
         let streams = StreamsModel()
-        await streams.load(addons: addons, type: target.meta.type, videoId: target.videoId)
-        guard let stream = streams.best, let url = stream.playURL else { return nil }
+        await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId)
+        guard !Task.isCancelled else { return nil }
+        return build(target, streams: streams, model: model, includeLocal: false)
+    }
+
+    static func build(_ target: StreamTarget, streams: StreamsModel, model: AppModel,
+                      includeLocal: Bool = true, restart: Bool = false) -> PlaybackRequest? {
+        let addons = model.addons
         let type = target.meta.type
         let videoId = target.videoId
-        let filename = stream.filename
-        let size = stream.videoSize
-        return PlaybackRequest(
-            url: url,
-            headers: stream.requestHeaders,
-            title: target.meta.name,
-            subtitle: target.subtitle,
-            filenameHint: filename,
-            // From the beginning, unless Stremio itself has this episode in progress (and Resume is on).
-            // Ignores old on-device positions, so an episode once opened by mistake doesn't start halfway.
-            startAt: UserDefaults.standard.bool(forKey: Pref.resumeAutomatically)
-                ? (model.resumePosition(itemId: target.meta.id, videoId: videoId, includeLocal: false) ?? 0) : 0,
-            seed: LibrarySeed(target.meta),
-            videoId: videoId,
-            nextVideoId: target.nextVideoId,
-            nextTarget: target.nextTarget,
-            subtitleLoader: {
-                await AddonClient.subtitles(addons: addons, type: type, videoId: videoId,
-                                            filename: filename, videoSize: size)
-            }
-        )
+        let shouldResume = !restart && UserDefaults.standard.bool(forKey: Pref.resumeAutomatically)
+        let position = shouldResume ? model.resumePosition(itemId: target.meta.id, videoId: videoId,
+                                                          includeLocal: includeLocal) ?? 0 : 0
+        var candidates = streams.groups.flatMap(\.streams).filter(\.isWorking)
+        var choices: [PlaybackRequest] = []
+        while choices.count < 3, let stream = BestStream.pick(candidates), let url = stream.playURL {
+            candidates.removeAll { $0.playURL == url }
+            choices.append(PlaybackRequest(url: url, headers: stream.requestHeaders,
+                title: target.meta.name, subtitle: target.subtitle, filenameHint: stream.filename,
+                startAt: position, seed: LibrarySeed(target.meta), videoId: videoId,
+                nextVideoId: target.nextVideoId, nextTarget: target.nextTarget,
+                subtitleLoader: {
+                    await AddonClient.subtitles(addons: addons, type: type, videoId: videoId,
+                                                filename: stream.filename, videoSize: stream.videoSize)
+                }, account: model.currentAccount))
+        }
+        guard var first = choices.first else { return nil }
+        first.alternatives = Array(choices.dropFirst())
+        return first
     }
 }

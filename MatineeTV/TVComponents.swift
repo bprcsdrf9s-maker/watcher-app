@@ -50,6 +50,7 @@ struct TVPosterArt: View {
 
 /// A poster that opens the title's page.
 struct TVPosterLink: View {
+    @Environment(AppModel.self) private var model
     let meta: MetaItem
     var route: TVRoute? = nil
     var width: CGFloat? = nil
@@ -59,19 +60,21 @@ struct TVPosterLink: View {
     var onNotInterested: ((MetaItem) -> Void)? = nil
 
     var body: some View {
-        let link = NavigationLink(value: route ?? .meta(meta)) {
+        let link = NavigationLink(value: route ?? .poster(meta)) {
             TVPosterArt(meta: meta, width: width, progress: progress, onFocus: onFocus)
         }
         .buttonStyle(.card)
-        if let onNotInterested {
-            link.contextMenu {
-                Button { onNotInterested(meta) } label: {
-                    Label("Not Interested", systemImage: "hand.thumbsdown")
+        link.onPlayPauseCommand { model.remotePlay = meta }
+            .contextMenu {
+                NavigationLink(value: TVRoute.meta(meta)) { Label("Details", systemImage: "info.circle") }
+                Button { model.toggleLibrary(LibrarySeed(meta)) } label: {
+                    Label(model.entry(for: meta.id)?.isInLibrary == true ? "Remove from My List" : "Add to My List", systemImage: "list.star")
+                }
+                FavoriteAction(meta: meta)
+                if let onNotInterested {
+                    Button { onNotInterested(meta) } label: { Label("Not Interested", systemImage: "hand.thumbsdown") }
                 }
             }
-        } else {
-            link
-        }
     }
 }
 
@@ -115,6 +118,9 @@ struct TVPosterRow: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: TVSize.itemSpacing) {
                     ForEach(items) { meta in
+                        if title.hasPrefix("Top 10"), let rank = items.firstIndex(where: { $0.id == meta.id }) {
+                            RankNumber(number: rank + 1)
+                        }
                         TVPosterLink(meta: meta, width: TVSize.width(for: meta), onFocus: onFocus,
                                      onNotInterested: onNotInterested)
                     }

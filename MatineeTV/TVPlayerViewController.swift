@@ -115,7 +115,11 @@ final class MPVPlayerViewController: UIViewController {
         errorWatch = player.$errorMessage
             .compactMap { $0 }
             .first()
-            .sink { _ in BadStreams.mark(failedURL) }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                BadStreams.mark(failedURL)
+                self?.session.recoverStream()
+            }
         frameRateWatch = player.$videoFrameRate
             .filter { $0 > 1 }
             .removeDuplicates()
@@ -820,7 +824,7 @@ struct TVMPVControlsView: View {
                 }
 
                 header("Speed")
-                ForEach([0.75, 1.0, 1.25, 1.5], id: \.self) { rate in
+                ForEach([0.5, 0.75, 1.0, 1.25, 1.5], id: \.self) { rate in
                     option(rate == 1 ? "Normal" : String(format: "%gx", rate), id: "r\(rate)",
                            selected: abs(player.speed - rate) < 0.01) {
                         player.setSpeed(rate)

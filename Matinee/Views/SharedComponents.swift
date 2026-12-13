@@ -132,3 +132,127 @@ struct NoticeBanner: View {
         }
     }
 }
+
+struct WatchOptions: View {
+    @AppStorage(Pref.playMode) private var mode = "instant"
+    @AppStorage(Pref.autoplayNext) private var autoplay = true
+    @AppStorage(Pref.recover) private var retry = true
+    @AppStorage(Pref.quality) private var quality = 0
+    @AppStorage(Pref.remember) private var remember = false
+    var body: some View {
+        Section {
+            Picker("Opening a movie", selection: $mode) {
+                Text("Instant Play").tag("instant")
+                Text("Show Details First").tag("details")
+                Text("Choose Stream Manually").tag("manual")
+            }
+            Picker("Preferred quality", selection: $quality) {
+                Text("Auto").tag(0)
+                Text("4K").tag(2160)
+                Text("1080p").tag(1080)
+                Text("720p").tag(720)
+            }
+            Toggle("Try another stream on failure", isOn: $retry).disabled(mode == "manual")
+            Toggle("Autoplay next episode", isOn: $autoplay).disabled(mode == "manual")
+            Toggle("Remember last profile", isOn: $remember)
+        } header: {
+            Text("Watching")
+        } footer: {
+            Text("Press and hold a movie for details. Manual selection pauses automatic retries and next episodes.")
+        }
+    }
+}
+
+struct VisibleTabKey: EnvironmentKey { static let defaultValue = true }
+extension EnvironmentValues {
+    var watcherTabVisible: Bool {
+        get { self[VisibleTabKey.self] }
+        set { self[VisibleTabKey.self] = newValue }
+    }
+}
+
+// Resolve sources while artwork is on screen. A slow provider shouldn't block a playable option.
+struct QuickLaunch: View {
+    let target: StreamTarget
+    let restart: Bool
+    let cancel: () -> Void
+    let choose: () -> Void
+    @Environment(AppModel.self) private var model
+    @Environment(\.watcherTabVisible) private var visible
+    @Environment(\.scenePhase) private var phase
+    @State private var streams = StreamsModel()
+    @State private var completed = false
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.84).ignoresSafeArea()
+            VStack(spacing: 20) {
+                ProgressView().tint(Theme.accent)
+                Text(target.subtitle ?? target.meta.name).font(.title3.bold()).lineLimit(2)
+                Text("Finding the best stream…").foregroundStyle(.secondary)
+                Button("Choose Stream") { finish(choose) }.buttonStyle(.borderedProminent)
+                    .foregroundStyle(Theme.onAccent)
+                Button("Cancel") { finish(cancel) }
+            }.padding(28).multilineTextAlignment(.center)
+        }
+        #if os(tvOS)
+        .onExitCommand { finish(cancel) }
+        #endif
+        .onChange(of: visible) { _, active in if !active { finish(cancel) } }
+        .onChange(of: phase) { _, value in if value == .background { finish(cancel) } }
+        .task {
+            await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId)
+        }
+        .task {
+            let account = model.currentAccount
+            for step in 0..<120 {
+                guard !Task.isCancelled, !completed else { return }
+                if streams.started && (streams.allLoaded || (step >= 15 && step % 5 == 0 && streams.best != nil)) { break }
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            }
+            guard !Task.isCancelled, !completed else { return }
+            guard visible, phase == .active, let account, account.key == model.currentAccount?.key,
+                  account.profileId == model.activeProfileId else { finish(cancel); return }
+            guard let request = UpNext.build(target, streams: streams, model: model, restart: restart) else {
+                finish(choose)
+                return
+            }
+            finish(cancel)
+            PlayerPresenter.shared.play(request)
+        }
+    }
+
+    private func finish(_ action: () -> Void) {
+        guard !completed else { return }
+        completed = true
+        action()
+    }
+}
+
+struct RankNumber: View {
+    let number: Int
+    var body: some View {
+        #if os(tvOS)
+        let size: CGFloat = 160
+        #else
+        let size: CGFloat = 84
+        #endif
+        Text(String(number))
+            .font(.system(size: size, weight: .black, design: .rounded))
+            .tracking(-size * 0.08)
+            .foregroundStyle(LinearGradient(colors: [Theme.accent, Theme.accent.opacity(0.28)],
+                                            startPoint: .top, endPoint: .bottom))
+            .accessibilityLabel("Rank \(number)")
+    }
+}
+
+struct FavoriteAction: View {
+    let meta: MetaItem
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        let saved = model.favorites.contains { $0.id == meta.id }
+        Button { model.toggleFavorite(meta) } label: {
+            Label(saved ? "Remove from Favorites" : "Add to Favorites", systemImage: saved ? "heart.fill" : "heart")
+        }
+    }
+}

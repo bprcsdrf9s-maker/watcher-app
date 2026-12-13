@@ -181,6 +181,7 @@ struct TVSettingsView: View {
             .padding(.top, 60)
 
             Form {
+                WatchOptions()
                 Section {
                     Button("Switch Profile") { model.choosingProfile = true }
                 } header: {
@@ -226,7 +227,7 @@ struct TVSettingsView: View {
                             .textInputAutocapitalization(.never)
                     }
                 } header: {
-                    Text("mpv")
+                    Text("Advanced · mpv")
                 } footer: {
                     Text("Languages are comma-separated codes in order of preference.")
                 }

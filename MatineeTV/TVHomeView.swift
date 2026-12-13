@@ -22,6 +22,13 @@ struct TVHomeView: View {
                                 onNotInterested: { recs.notInterested($0, profileId: model.activeProfileId) })
                 }
 
+                ForEach(recs.charts) { row in
+                    TVPosterRow(title: row.title, items: row.items, onFocus: { focused = $0 },
+                                onNotInterested: { recs.notInterested($0, profileId: model.activeProfileId) })
+                }
+                if !model.favorites.isEmpty {
+                    TVPosterRow(title: "Favorites", items: model.favorites, onFocus: { focused = $0 })
+                }
                 if !model.savedLibrary.isEmpty {
                     TVPosterRow(title: "My List", items: model.savedLibrary.prefix(30).map(\.asMeta), onFocus: { focused = $0 })
                 }
@@ -55,6 +62,7 @@ struct TVHomeView: View {
             .padding(.bottom, 60)
         }
         .background { TVBackdrop(meta: hero) }
+        .task(id: model.activeProfileId) { await recs.loadCharts(profile: model.activeProfileId) }
         .task(id: model.addons.map(\.transportUrl)) {
             await home.load(model.boardCatalogs)
             if hero == nil { hero = home.rows.first?.items.first }
@@ -142,7 +150,9 @@ struct TVContinueCard: View {
                 ContinueArt(meta: meta, progress: entry.progress, onFocus: onFocus)
             }
             .buttonStyle(.card)
+            .onPlayPauseCommand { model.remotePlay = meta }
             .contextMenu {
+                Button("Mark as Watched") { model.markFinished(entry) }
                 NavigationLink(value: TVRoute.meta(meta)) {
                     Label("Details", systemImage: "info.circle")
                 }
@@ -155,6 +165,10 @@ struct TVContinueCard: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(meta.name).font(.caption.weight(.semibold)).lineLimit(1)
+                if entry.duration > entry.timeOffset {
+                    Text("\(max(1, Int(ceil((entry.duration - entry.timeOffset) / 60000)))) min left")
+                        .font(.caption2).foregroundStyle(Theme.accent)
+                }
                 if let ep = TVText.episodeLabel(videoId: entry.videoId) {
                     Text(ep).font(.caption2).foregroundStyle(.secondary)
                 }

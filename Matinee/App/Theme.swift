@@ -1,20 +1,21 @@
 import SwiftUI
 
 enum Theme {
-    /// Violet accent.
-    static let accent = Color(red: 0.49, green: 0.40, blue: 1.0)
+    /// Warm highlight against midnight blue.
+    static let accent = Color(red: 0.961, green: 0.722, blue: 0.259)
     /// Text/icons drawn on top of the accent.
-    static let onAccent = Color.white
-    static let background = Color(red: 0.06, green: 0.055, blue: 0.08)
-    static let card = Color(white: 0.13)
+    static let onAccent = Color.black
+    static let background = Color(red: 0.027, green: 0.039, blue: 0.071)
+    static let card = Color(red: 0.094, green: 0.122, blue: 0.188)
     static let pill = Color(white: 1, opacity: 0.09)
-    static let cardRadius: CGFloat = 8
+    static let cardRadius: CGFloat = 12
     /// Room left at the bottom of every screen for the floating tab bar.
     static let tabBarClearance: CGFloat = 84
 }
 
 /// Places the app navigates to from any tab.
 enum Route: Hashable {
+    case poster(MetaItem)
     case meta(MetaItem, autoplayVideoId: String? = nil)
     case catalog(addonUrl: String, type: String, id: String, title: String)
     case search
@@ -26,6 +27,8 @@ extension View {
     func withMatineeDestinations() -> some View {
         navigationDestination(for: Route.self) { route in
             switch route {
+            case let .poster(meta):
+                DetailView(preview: meta, autoplayVideoId: Pref.playID(meta))
             case let .meta(meta, videoId):
                 DetailView(preview: meta, autoplayVideoId: videoId)
             case let .catalog(addonUrl, type, id, title):

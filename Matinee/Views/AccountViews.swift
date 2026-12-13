@@ -188,6 +188,14 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            Section("My Watcher") {
+                NavigationLink("My List") { LibraryView() }
+                NavigationLink("Favorites") { FavoriteGrid() }
+                NavigationLink("Watch History") { WatchHistory() }
+                NavigationLink("Discover") { DiscoverView() }
+                NavigationLink("Add-ons") { AddonsView() }
+            }
+            WatchOptions()
             Section("Profile") {
                 if let profile = model.activeProfile {
                     HStack(spacing: 12) {
@@ -239,7 +247,7 @@ struct SettingsView: View {
                 Toggle("Turn on subtitles automatically", isOn: $autoSubs)
                 Toggle("Skip intros and recaps automatically", isOn: $autoSkip)
             } header: {
-                Text("mpv")
+                Text("Advanced · mpv")
             } footer: {
                 Text("Languages are comma-separated codes in order of preference. Leave hardware decoding on unless a video stutters or shows green frames.")
             }
@@ -270,7 +278,7 @@ struct SettingsView: View {
         }
         .scrollContentBackground(.hidden)
         .background(Theme.background)
-        .navigationTitle("Settings")
+        .navigationTitle("My Watcher")
         .onAppear { badCount = BadStreams.count }
         .confirmationDialog("Sign out and remove \(model.activeProfile?.name ?? "this profile")?",
                             isPresented: $confirmSignOut, titleVisibility: .visible) {

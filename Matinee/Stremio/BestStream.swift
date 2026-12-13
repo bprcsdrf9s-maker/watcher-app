@@ -29,6 +29,8 @@ enum BestStream {
 
     /// 2160 or 1080, from the device and the current network.
     static var targetHeight: Int {
+        let preferred = UserDefaults.standard.integer(forKey: Pref.quality)
+        if [720, 1080, 2160].contains(preferred) { return preferred }
         #if os(iOS)
         return NetworkStatus.shared.isCellular ? 1080 : 2160
         #else
@@ -78,7 +80,7 @@ enum BestStream {
             else if has("720p") { height = 720 }
             else if has("480p", "576p") { height = 480 }
             else { height = nil }
-            let order: [Int] = target >= 2160 ? [2160, 1440, 1080, 720, 480] : [1080, 720, 1440, 480, 2160]
+            let order: [Int] = target >= 2160 ? [2160, 1440, 1080, 720, 480] : (target == 720 ? [720, 480, 1080, 1440, 2160] : [1080, 720, 1440, 480, 2160])
             if let height, let i = order.firstIndex(of: height) { resolution = order.count - i } else { resolution = 0 }
 
             let dv = has("dolby vision", "dovi") || word("dv")

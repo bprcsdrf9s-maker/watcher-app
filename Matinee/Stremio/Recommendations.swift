@@ -110,6 +110,22 @@ enum TMDB {
         return (page?.results ?? []).map { $0.with(kind: kind) }
     }
 
+    static func chart(_ kind: String) async -> [MetaItem] {
+        let page: Page? = try? await get("/trending/\(kind)/day", ["language": "en-US"])
+        let candidates = Array((page?.results ?? []).prefix(10))
+        return await withTaskGroup(of: (Int, MetaItem?).self) { group in
+            for (index, result) in candidates.enumerated() {
+                group.addTask {
+                    guard let key = await imdbId(kind: kind, id: result.id) else { return (index, nil) }
+                    return (index, result.with(kind: kind).meta(imdb: key))
+                }
+            }
+            var ordered: [(Int, MetaItem?)] = []
+            for await row in group { ordered.append(row) }
+            return ordered.sorted { $0.0 < $1.0 }.compactMap(\.1)
+        }
+    }
+
     static func trending() async -> [Item] {
         let page: Page? = try? await get("/trending/all/week", ["language": "en-US"])
         return (page?.results ?? []).filter { $0.mediaType == "movie" || $0.mediaType == "tv" }
@@ -152,6 +168,7 @@ final class RecommendationsModel {
         let items: [MetaItem]
     }
 
+    private(set) var charts: [Row] = []
     private(set) var recommended: [MetaItem] = []
     private(set) var trending: [MetaItem] = []
     private(set) var newForYou: [MetaItem] = []
@@ -172,7 +189,23 @@ final class RecommendationsModel {
         if !trending.isEmpty { rows.append(Row(id: "trending", title: "Trending Now", items: trending)) }
         if !newForYou.isEmpty { rows.append(Row(id: "new", title: "New for You", items: newForYou)) }
         if !hiddenGems.isEmpty { rows.append(Row(id: "gems", title: "Hidden Gems", items: hiddenGems)) }
-        return rows + becauseYouWatched
+        var seen = Set(recommended.map(\.id))
+        return (rows + becauseYouWatched).compactMap { row in
+            let fresh = row.items.filter { seen.insert($0.id).inserted }
+            return fresh.isEmpty ? nil : Row(id: row.id, title: row.title, items: fresh)
+        }
+    }
+
+    func loadCharts(profile: String?) async {
+        async let films = TMDB.chart("movie")
+        async let series = TMDB.chart("tv")
+        let ranked = await (films, series)
+        guard !Task.isCancelled else { return }
+        let excluded = NotInterested.ids(profile: profile)
+        charts = [
+            Row(id: "top-films", title: "Top 10 Movies · TMDB Today", items: ranked.0.filter { !excluded.contains($0.id) }),
+            Row(id: "top-series", title: "Top 10 Shows · TMDB Today", items: ranked.1.filter { !excluded.contains($0.id) })
+        ].filter { !$0.items.isEmpty }
     }
 
     /// A title for the big banner at the top of Home.
@@ -276,6 +309,10 @@ final class RecommendationsModel {
     func notInterested(_ meta: MetaItem, profileId: String?) {
         NotInterested.add(id: meta.id, type: meta.type, profile: profileId)
         let drop: (MetaItem) -> Bool = { $0.id == meta.id }
+        charts = charts.compactMap { row in
+            let keep = row.items.filter { !drop($0) }
+            return keep.isEmpty ? nil : Row(id: row.id, title: row.title, items: keep)
+        }
         recommended.removeAll(where: drop)
         trending.removeAll(where: drop)
         newForYou.removeAll(where: drop)

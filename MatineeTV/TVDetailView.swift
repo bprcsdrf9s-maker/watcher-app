@@ -11,6 +11,14 @@ struct TVDetailView: View {
     @State private var loaded = false
     @State private var season = 1
     @State private var target: StreamTarget?
+    @State private var quick: StreamTarget?
+    @State private var restart = false
+    private func playTitle(_ choice: StreamTarget, fromStart: Bool = false) {
+        restart = fromStart
+        if Pref.manual || choice.video?.isUpcoming == true { target = choice }
+        else { quick = choice }
+    }
+
     @State private var didAutoplay = false
     @State private var similar: [MetaItem] = []
     @State private var people: [Person] = []
@@ -34,7 +42,15 @@ struct TVDetailView: View {
         }
         .background { TVBackdrop(meta: current, dim: 0.6) }
         .fullScreenCover(item: $target) { t in
-            TVStreamPickerView(target: t)
+            TVStreamPickerView(target: t, restart: restart)
+        }
+        .overlay {
+            if let choice = quick {
+                QuickLaunch(target: choice, restart: restart, cancel: { quick = nil }, choose: {
+                    quick = nil
+                    target = choice
+                }).id(choice.id)
+            }
         }
         .task { await load() }
         .task(id: loaded) {
@@ -107,14 +123,30 @@ struct TVDetailView: View {
 
             HStack(spacing: 30) {
                 Button {
-                    target = StreamTarget(meta: current, video: resumeVideo)
+                    playTitle(StreamTarget(meta: current, video: resumeVideo))
                 } label: {
                     Label(primaryLabel, systemImage: "play.fill")
                         .padding(.horizontal, 20)
                 }
                 .buttonStyle(.borderedProminent)
                 .focused($playFocused)
-                .disabled(!loaded && preview.type == "series")
+                .disabled(preview.type == "series" && (!loaded || resumeVideo == nil))
+
+            Menu {
+                Button("Choose Stream") {
+                    restart = false
+                    target = StreamTarget(meta: current, video: resumeVideo)
+                }
+                Button("Start Over") {
+                    playTitle(StreamTarget(meta: current, video: resumeVideo), fromStart: true)
+                }
+                if let entry, entry.isInContinueWatching {
+                    Button("Mark as Watched") { model.markFinished(entry) }
+                }
+                FavoriteAction(meta: current)
+            } label: { Label("More", systemImage: "ellipsis.circle").labelStyle(.iconOnly) }
+            .accessibilityLabel("More playback options")
+            .disabled(preview.type == "series" && (!loaded || resumeVideo == nil))
 
                 Button {
                     model.toggleLibrary(LibrarySeed(current))
@@ -163,7 +195,7 @@ struct TVDetailView: View {
                         TVEpisodeCard(video: video,
                                       progress: entry?.videoId == video.id ? entry?.progress : nil,
                                       isNext: entry?.videoId == video.id) {
-                            target = StreamTarget(meta: current, video: video)
+                            playTitle(StreamTarget(meta: current, video: video))
                         }
                     }
                 }
@@ -195,6 +227,10 @@ struct TVDetailView: View {
     // MARK: Loading
 
     private func load() async {
+        if !didAutoplay, autoplayVideoId != nil, preview.type == "movie" {
+            didAutoplay = true
+            playTitle(StreamTarget(meta: current, video: nil))
+        }
         if meta == nil {
             meta = await AddonClient.meta(addons: model.addons, type: preview.type, id: preview.id)
             if let meta { TitleDetails.shared.remember(meta) }
@@ -202,12 +238,14 @@ struct TVDetailView: View {
             if let v = resumeVideo { season = v.season ?? 1 }
             else if let first = current.seasons.first { season = first }
         }
-        if !didAutoplay, let vid = autoplayVideoId {
+        if !Task.isCancelled, !didAutoplay, let vid = autoplayVideoId {
             didAutoplay = true
             if let video = current.videos.first(where: { $0.id == vid }) {
-                target = StreamTarget(meta: current, video: video)
-            } else if !current.hasEpisodes {
-                target = StreamTarget(meta: current, video: nil)
+                playTitle(StreamTarget(meta: current, video: video))
+            } else if current.hasEpisodes, vid == "first", let first = resumeVideo {
+                playTitle(StreamTarget(meta: current, video: first))
+            } else if !current.hasEpisodes && current.type != "series" {
+                playTitle(StreamTarget(meta: current, video: nil))
             }
         }
     }

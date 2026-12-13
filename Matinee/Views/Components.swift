@@ -13,7 +13,7 @@ struct TopBar: View {
                 Image(systemName: "play.fill")
                     .font(.system(size: 15, weight: .black))
                     .foregroundStyle(
-                        LinearGradient(colors: [Theme.accent, Color(red: 0.36, green: 0.27, blue: 0.95)],
+                        LinearGradient(colors: [Theme.accent, Color(red: 1, green: 0.90, blue: 0.65)],
                                        startPoint: .topLeading, endPoint: .bottomTrailing)
                     )
                     .offset(x: 1.5)
@@ -114,6 +114,7 @@ struct RowHeader: View {
 
 struct PosterRow: View {
     let items: [MetaItem]
+    var ranked = false
     /// Recommendation rows pass this to offer "Not Interested" in the long-press menu.
     var onNotInterested: ((MetaItem) -> Void)? = nil
     @Environment(\.sizing) private var sizing
@@ -123,7 +124,10 @@ struct PosterRow: View {
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(alignment: .top, spacing: 10) {
                 ForEach(items) { meta in
-                    NavigationLink(value: Route.meta(meta)) {
+                    if ranked, let index = items.firstIndex(where: { $0.id == meta.id }) {
+                        RankNumber(number: index + 1)
+                    }
+                    NavigationLink(value: Route.poster(meta)) {
                         PosterCard(meta: meta,
                                    width: meta.posterShape == "landscape" ? sizing.landscapeWidth : sizing.posterWidth)
                     }
@@ -223,36 +227,36 @@ struct OptionSheet: View {
 // MARK: - Floating tab bar
 
 enum MainTab: String, CaseIterable, Identifiable {
-    case board, discover, library, addons, settings
+    case board, search, movies, shows, settings
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .board: return "Board"
-        case .discover: return "Discover"
-        case .library: return "Library"
-        case .addons: return "Addons"
-        case .settings: return "Settings"
+        case .board: return "Home"
+        case .movies: return "Movies"
+        case .shows: return "TV Shows"
+        case .search: return "Search"
+        case .settings: return "My Watcher"
         }
     }
 
     var symbol: String {
         switch self {
         case .board: return "house"
-        case .discover: return "safari"
-        case .library: return "square.stack"
-        case .addons: return "puzzlepiece.extension"
-        case .settings: return "gearshape"
+        case .movies: return "film"
+        case .shows: return "tv"
+        case .search: return "magnifyingglass"
+        case .settings: return "person.crop.circle"
         }
     }
 
     var selectedSymbol: String {
         switch self {
         case .board: return "house.fill"
-        case .discover: return "safari.fill"
-        case .library: return "square.stack.fill"
-        case .addons: return "puzzlepiece.extension.fill"
-        case .settings: return "gearshape.fill"
+        case .movies: return "film.fill"
+        case .shows: return "tv.fill"
+        case .search: return "magnifyingglass"
+        case .settings: return "person.crop.circle.fill"
         }
     }
 }
@@ -306,7 +310,7 @@ struct FloatingTabBar: View {
                             .font(.system(size: 19, weight: .medium))
                             .frame(height: 22)
                         Text(tab.title)
-                            .font(.system(size: 10, weight: .medium))
+                            .font(.system(size: 10, weight: .medium)).lineLimit(1).minimumScaleFactor(0.75)
                     }
                     .foregroundStyle(selected ? Theme.accent : Color.primary.opacity(0.9))
                     .frame(maxWidth: .infinity)

@@ -11,6 +11,14 @@ struct DetailView: View {
     @State private var loaded = false
     @State private var season = 1
     @State private var target: StreamTarget?
+    @State private var quick: StreamTarget?
+    @State private var restart = false
+    private func playTitle(_ choice: StreamTarget, fromStart: Bool = false) {
+        restart = fromStart
+        if Pref.manual || choice.video?.isUpcoming == true { target = choice }
+        else { quick = choice }
+    }
+
     @State private var didAutoplay = false
     @State private var showFullDescription = false
     @State private var similar: [MetaItem] = []
@@ -55,9 +63,17 @@ struct DetailView: View {
         .toolbarBackground(.hidden, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $target) { t in
-            StreamPickerView(target: t)
+            StreamPickerView(target: t, restart: restart)
                 .presentationDetents([.large, .medium])
                 .presentationDragIndicator(.visible)
+        }
+        .overlay {
+            if let choice = quick {
+                QuickLaunch(target: choice, restart: restart, cancel: { quick = nil }, choose: {
+                    quick = nil
+                    target = choice
+                }).id(choice.id)
+            }
         }
         .task { await load() }
         .task(id: loaded) {
@@ -129,7 +145,7 @@ struct DetailView: View {
     private var actionButtons: some View {
         HStack(spacing: 12) {
             Button {
-                target = primaryTarget
+                playTitle(StreamTarget(meta: current, video: resumeVideo))
             } label: {
                 Label(primaryLabel, systemImage: "play.fill")
                     .font(.headline)
@@ -138,7 +154,27 @@ struct DetailView: View {
             }
             .buttonStyle(.borderedProminent)
             .foregroundStyle(Theme.onAccent)
-            .disabled(!loaded && preview.type == "series")
+            .disabled(preview.type == "series" && (!loaded || resumeVideo == nil))
+
+            Menu {
+                Button("Choose Stream") {
+                    restart = false
+                    target = StreamTarget(meta: current, video: resumeVideo)
+                }
+                Button("Start Over") {
+                    playTitle(StreamTarget(meta: current, video: resumeVideo), fromStart: true)
+                }
+                if let entry, entry.isInContinueWatching {
+                    Button("Mark as Watched") { model.markFinished(entry) }
+                }
+                FavoriteAction(meta: current)
+                if let imdb = current.id.split(separator: ":").first, imdb.hasPrefix("tt"),
+                   let link = URL(string: "https://www.imdb.com/title/\(imdb)/") {
+                    ShareLink(item: link)
+                }
+            } label: { Label("More", systemImage: "ellipsis.circle").labelStyle(.iconOnly) }
+            .accessibilityLabel("More playback options")
+            .disabled(preview.type == "series" && (!loaded || resumeVideo == nil))
 
             Button {
                 model.toggleLibrary(LibrarySeed(current))
@@ -232,7 +268,7 @@ struct DetailView: View {
             LazyVStack(alignment: .leading, spacing: 16) {
                 ForEach(current.sortedVideos.filter { ($0.season ?? 0) == season }) { video in
                     Button {
-                        target = StreamTarget(meta: current, video: video)
+                        playTitle(StreamTarget(meta: current, video: video))
                     } label: {
                         EpisodeRow(video: video,
                                    progress: entry?.videoId == video.id ? entry?.progress : nil,
@@ -241,7 +277,7 @@ struct DetailView: View {
                     .buttonStyle(.plain)
                     .contextMenu {
                         Button {
-                            target = StreamTarget(meta: current, video: video)
+                            playTitle(StreamTarget(meta: current, video: video))
                         } label: {
                             Label(video.isUpcoming ? "Find Streams" : "Play", systemImage: "play.fill")
                         }
@@ -278,6 +314,10 @@ struct DetailView: View {
     // MARK: Loading
 
     private func load() async {
+        if !didAutoplay, autoplayVideoId != nil, preview.type == "movie" {
+            didAutoplay = true
+            playTitle(StreamTarget(meta: current, video: nil))
+        }
         if meta == nil {
             let base = preview.id
             meta = await AddonClient.meta(addons: model.addons, type: preview.type, id: base)
@@ -286,12 +326,14 @@ struct DetailView: View {
             if let v = resumeVideo { season = v.season ?? 1 }
             else if let first = current.seasons.first { season = first }
         }
-        if !didAutoplay, let vid = autoplayVideoId {
+        if !Task.isCancelled, !didAutoplay, let vid = autoplayVideoId {
             didAutoplay = true
             if let video = current.videos.first(where: { $0.id == vid }) {
-                target = StreamTarget(meta: current, video: video)
-            } else if !current.hasEpisodes {
-                target = StreamTarget(meta: current, video: nil)
+                playTitle(StreamTarget(meta: current, video: video))
+            } else if current.hasEpisodes, vid == "first", let first = resumeVideo {
+                playTitle(StreamTarget(meta: current, video: first))
+            } else if !current.hasEpisodes && current.type != "series" {
+                playTitle(StreamTarget(meta: current, video: nil))
             }
         }
     }

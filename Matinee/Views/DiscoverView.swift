@@ -15,6 +15,10 @@ struct DiscoverView: View {
     /// Bumped on every reload so pages from an older filter choice are dropped.
     @State private var generation = 0
 
+    init(initialType: String? = nil) {
+        _type = State(initialValue: initialType)
+    }
+
     private enum FilterKind: String, Identifiable {
         case type, catalog, genre
         var id: String { rawValue }
@@ -93,7 +97,7 @@ struct DiscoverView: View {
                 ScrollView {
                     LazyVGrid(columns: posterColumns(for: items, sizing: sizing), spacing: 10) {
                         ForEach(items) { meta in
-                            NavigationLink(value: Route.meta(meta)) {
+                            NavigationLink(value: Route.poster(meta)) {
                                 PosterCard(meta: meta)
                             }
                             .buttonStyle(.plain)

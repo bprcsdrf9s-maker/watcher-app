@@ -199,7 +199,7 @@ struct PersonView: View {
                                      count: sizing.gridColumns),
                       alignment: .leading, spacing: 18) {
                 ForEach(list) { credit in
-                    NavigationLink(value: Route.meta(credit.meta)) {
+                    NavigationLink(value: Route.poster(credit.meta)) {
                         VStack(alignment: .leading, spacing: 5) {
                             PosterCard(meta: credit.meta)
                             Text(credit.meta.name)

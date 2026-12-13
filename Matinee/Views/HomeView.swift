@@ -8,6 +8,8 @@ struct HomeView: View {
     @State private var home = HomeModel()
     @State private var recs = RecommendationsModel()
     @State private var hero: MetaItem?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var paused = false
     @State private var heroFromRecs = false
 
     var body: some View {
@@ -17,8 +19,32 @@ struct HomeView: View {
                 LazyVStack(alignment: .leading, spacing: 22) {
                     if let hero {
                         HeroBanner(meta: hero)
+                            .overlay(alignment: .topTrailing) {
+                                if recs.heroCandidates.count > 1 && !reduceMotion {
+                                    Button { paused.toggle() } label: {
+                                        Image(systemName: paused ? "play.fill" : "pause.fill")
+                                            .frame(width: 44, height: 44).background(.black.opacity(0.65), in: Circle())
+                                    }.foregroundStyle(.white).padding(.trailing, sizing.hPad + 18).padding(.top, 12)
+                                     .accessibilityLabel(paused ? "Rotate featured titles" : "Pause featured titles")
+                                }
+                            }
+                    } else if home.loading || recs.loading {
+                        RoundedRectangle(cornerRadius: 18).fill(Theme.card).frame(height: 300)
+                            .padding(.horizontal, sizing.hPad).overlay { ProgressView() }
                     }
 
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            NavigationLink("My List") { LibraryView() }
+                            NavigationLink("Favorites") { FavoriteGrid() }
+                            NavigationLink("Movies") { DiscoverView(initialType: "movie") }
+                            NavigationLink("TV Shows") { DiscoverView(initialType: "series") }
+                            NavigationLink("New Releases") { GenreGrid(title: "New Releases", genre: "") }
+                            NavigationLink("Top 10") { CollectionGrid(title: "Top 10", items: recs.charts.flatMap(\.items)) }
+                            NavigationLink("Anime") { GenreGrid(title: "Anime", genre: "Anime") }
+                            NavigationLink("Family") { GenreGrid(title: "Family", genre: "Family") }
+                        }.buttonStyle(.bordered).buttonBorderShape(.capsule).padding(.horizontal, sizing.hPad)
+                    }
                     if !model.continueWatching.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             RowHeader(title: "Continue Watching").padding(.horizontal, sizing.hPad)
@@ -30,6 +56,9 @@ struct HomeView: View {
                         section(row.title, items: row.items, recommended: true)
                     }
 
+                    ForEach(recs.charts) { row in
+                        section(row.title, items: row.items, recommended: true)
+                    }
                     if !model.savedLibrary.isEmpty {
                         section("My List", items: model.savedLibrary.prefix(30).map(\.asMeta))
                     }
@@ -72,6 +101,17 @@ struct HomeView: View {
         }
         .background(Theme.background)
         .toolbar(.hidden, for: .navigationBar)
+        .task(id: paused || reduceMotion) {
+            guard !paused && !reduceMotion else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(12)) } catch { return }
+                let pool = recs.heroCandidates
+                guard pool.count > 1 else { continue }
+                let index = pool.firstIndex(where: { $0.id == hero?.id }) ?? -1
+                withAnimation(.easeInOut(duration: 0.45)) { hero = pool[(index + 1) % pool.count] }
+            }
+        }
+        .task(id: model.activeProfileId) { await recs.loadCharts(profile: model.activeProfileId) }
         .task(id: model.addons.map(\.transportUrl)) {
             await home.load(model.boardCatalogs)
             pickHero()
@@ -98,7 +138,7 @@ struct HomeView: View {
     private func section(_ title: String, items: [MetaItem], recommended: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             RowHeader(title: title).padding(.horizontal, sizing.hPad)
-            PosterRow(items: items, onNotInterested: recommended
+            PosterRow(items: items, ranked: title.hasPrefix("Top 10"), onNotInterested: recommended
                       ? { recs.notInterested($0, profileId: model.activeProfileId) } : nil)
         }
     }
@@ -108,13 +148,11 @@ struct HomeView: View {
             LazyHStack(alignment: .top, spacing: 10) {
                 ForEach(model.continueWatching) { entry in
                     NavigationLink(value: Route.meta(entry.asMeta, autoplayVideoId: entry.videoId ?? entry.id)) {
-                        let meta = entry.asMeta
-                        PosterCard(meta: meta,
-                                   width: meta.posterShape == "landscape" ? sizing.landscapeWidth : sizing.posterWidth,
-                                   progress: entry.progress > 0 ? entry.progress : nil)
+                        ResumeCard(entry: entry, width: sizing.landscapeWidth)
                     }
                     .buttonStyle(.plain)
                     .titlePreviewMenu(entry.asMeta, model: model) {
+                        Button("Mark as Watched") { model.markFinished(entry) }
                         Button(role: .destructive) {
                             model.dismissFromContinueWatching(entry)
                         } label: {
@@ -149,14 +187,16 @@ struct HeroBanner: View {
 
     private var card: some View {
         Color.clear
-            .aspectRatio(0.74, contentMode: .fit)
+            .aspectRatio(0.86, contentMode: .fit)
             .overlay { RemoteImage(url: HeroArt.poster(meta), placeholderText: meta.name, fallback: meta.poster) }
             .overlay {
                 LinearGradient(stops: [.init(color: .clear, location: 0.45), .init(color: .black.opacity(0.85), location: 1)],
                                startPoint: .top, endPoint: .bottom)
             }
             .overlay(alignment: .bottom) {
-                VStack(spacing: 12) {
+                VStack(spacing: 10) {
+                    Text(meta.name).font(.title2.bold()).lineLimit(2)
+                        .multilineTextAlignment(.center).shadow(radius: 8)
                     let line = HeroArt.metaLine(meta)
                     if !line.isEmpty {
                         Text(line).font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
@@ -226,7 +266,7 @@ struct HeroBanner: View {
     private var buttons: some View {
         let entry = model.entry(for: meta.id)
         let inList = entry?.isInLibrary == true
-        let resume = entry?.videoId ?? (meta.type == "movie" ? meta.id : nil)
+        let resume = entry?.videoId ?? (meta.type == "movie" ? meta.playableVideoId : "first")
         return HStack(spacing: 10) {
             NavigationLink(value: Route.meta(meta, autoplayVideoId: resume)) {
                 Label(entry?.progress ?? 0 > 0 ? "Resume" : "Play", systemImage: "play.fill")

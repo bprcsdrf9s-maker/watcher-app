@@ -132,7 +132,7 @@ struct LibraryView: View {
                 let metas = items.map(\.asMeta)
                 LazyVGrid(columns: posterColumns(for: metas, sizing: sizing), spacing: 10) {
                     ForEach(items) { entry in
-                        NavigationLink(value: Route.meta(entry.asMeta)) {
+                        NavigationLink(value: Route.poster(entry.asMeta)) {
                             PosterCard(meta: entry.asMeta, progress: entry.progress > 0 ? entry.progress : nil)
                         }
                         .buttonStyle(.plain)
@@ -219,7 +219,7 @@ struct CatalogGridView: View {
 
             LazyVGrid(columns: posterColumns(for: items, sizing: sizing), spacing: 10) {
                 ForEach(items) { meta in
-                    NavigationLink(value: Route.meta(meta)) {
+                    NavigationLink(value: Route.poster(meta)) {
                         PosterCard(meta: meta)
                     }
                     .buttonStyle(.plain)

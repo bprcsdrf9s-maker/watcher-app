@@ -3,6 +3,7 @@ import UIKit
 
 struct StreamPickerView: View {
     let target: StreamTarget
+    var restart = false
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -119,7 +120,7 @@ struct StreamPickerView: View {
                 }
             }
         }
-        .onAppear { resume = resumeDefault }
+        .onAppear { resume = !restart && resumeDefault }
         .task {
             await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId)
         }

@@ -3,6 +3,7 @@ import SwiftUI
 /// Full-screen stream list for one movie or episode. Long-press a stream for more ways to play it.
 struct TVStreamPickerView: View {
     let target: StreamTarget
+    var restart = false
 
     @Environment(AppModel.self) private var model
     @Environment(\.openURL) private var openURL
@@ -27,7 +28,7 @@ struct TVStreamPickerView: View {
         }
         .padding(.horizontal, 20)
         .background { TVBackdrop(meta: target.meta, dim: 0.85) }
-        .onAppear { resume = resumeDefault }
+        .onAppear { resume = !restart && resumeDefault }
         .task {
             await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId)
         }

@@ -110,7 +110,11 @@ final class MPVPlayerViewController: UIViewController {
         errorWatch = player.$errorMessage
             .compactMap { $0 }
             .first()
-            .sink { _ in BadStreams.mark(failedURL) }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                BadStreams.mark(failedURL)
+                self?.session.recoverStream()
+            }
         player.start(url: request.url, headers: request.headers, startAt: startAt, options: options)
         startIntroDetection()
 
@@ -313,6 +317,7 @@ struct MPVControlsView: View {
     let onPictureInPicture: () -> Void
 
     @AppStorage(Pref.skipSeconds) private var skipSeconds = 10
+    @State private var locked = false
     @State private var visible = true
     @State private var scrubbing = false
     @State private var scrubValue: Double = 0
@@ -408,6 +413,15 @@ struct MPVControlsView: View {
                     .transition(.opacity)
                 }
 
+                if locked && player.errorMessage == nil {
+                    Color.black.opacity(0.001).contentShape(Rectangle()).onTapGesture { }
+                        .overlay(alignment: .topTrailing) {
+                            Button { locked = false; visible = true; poke() } label: {
+                                Image(systemName: "lock.fill").frame(width: 48, height: 48)
+                                    .background(.ultraThinMaterial, in: Circle())
+                            }.accessibilityLabel("Unlock controls").padding(20)
+                        }
+                }
                 if let error = player.errorMessage {
                     errorOverlay(error)
                 }
@@ -577,7 +591,9 @@ struct MPVControlsView: View {
 
     private var speedMenu: some View {
         Menu {
-            ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
+            Button("Lock Controls") { locked = true; visible = false }
+            Divider()
+            ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
                 Button {
                     player.setSpeed(rate)
                 } label: {

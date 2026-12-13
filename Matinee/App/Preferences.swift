@@ -24,6 +24,16 @@ enum PlayerEngine: String, CaseIterable, Identifiable {
 
 /// Keys for @AppStorage, with their defaults registered at launch.
 enum Pref {
+    static let playMode = "watcher.mode"
+    static let autoplayNext = "watcher.next"
+    static let quality = "watcher.quality"
+    static let recover = "watcher.recover"
+    static let remember = "watcher.remember"
+    static var manual: Bool { UserDefaults.standard.string(forKey: playMode) == "manual" }
+    static func playID(_ meta: MetaItem) -> String? {
+        meta.type == "movie" && UserDefaults.standard.string(forKey: playMode) != "details"
+            ? meta.playableVideoId : nil
+    }
     static let engine = "player.engine"
     static let hardwareDecoding = "player.hwdec"
     static let autoSkipIntros = "player.autoskip"
@@ -37,6 +47,7 @@ enum Pref {
 
     static func register() {
         UserDefaults.standard.register(defaults: [
+            playMode: "instant", autoplayNext: true, recover: true, quality: 0,
             engine: PlayerEngine.automatic.rawValue,
             hardwareDecoding: true,
             autoSkipIntros: false,

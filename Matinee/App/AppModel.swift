@@ -11,6 +11,31 @@ final class AppModel {
     private(set) var library: [LibraryEntry] = []
     /// A title to open from outside the navigation stack (the end-of-movie screen). The tab view pushes it.
     var pendingDetail: MetaItem?
+    var remotePlay: MetaItem?
+    private(set) var favorites: [MetaItem] = []
+
+    private func loadFavorites() {
+        favorites = []
+        guard let id = activeProfileId,
+              let data = UserDefaults.standard.data(forKey: "watcher.favorites." + id),
+              let items = try? JSONDecoder().decode([MetaItem].self, from: data) else { return }
+        favorites = items
+    }
+
+    func toggleFavorite(_ meta: MetaItem) {
+        guard let profile = activeProfileId else { return }
+        var updated = favorites.filter { $0.id != meta.id }
+        if favorites.count == updated.count { updated.insert(meta, at: 0) }
+        let rows = updated.prefix(300).map { item -> [String: String] in
+            var value = ["id": item.id, "type": item.type, "name": item.name]
+            value["poster"] = item.poster?.absoluteString
+            value["background"] = item.background?.absoluteString
+            return value
+        }
+        guard let data = try? JSONEncoder().encode(rows) else { return }
+        UserDefaults.standard.set(data, forKey: "watcher.favorites." + profile)
+        favorites = Array(updated.prefix(300))
+    }
 
     func openDetail(_ item: MetaItem) { pendingDetail = item }
     /// Same entries keyed by id, for quick lookups from every poster.
@@ -63,7 +88,7 @@ final class AppModel {
             ?? profiles.first?.id
         loadActiveSession()
         // Like the streaming apps: ask who's watching at launch once there's more than one profile.
-        choosingProfile = profiles.count > 1
+        choosingProfile = profiles.count > 1 && !UserDefaults.standard.bool(forKey: Pref.remember)
     }
 
     /// Versions before profiles kept one account under "authKey"; that becomes the first profile.
@@ -80,6 +105,9 @@ final class AppModel {
     }
 
     private func loadActiveSession() {
+        loadFavorites()
+        remotePlay = nil
+        pendingDetail = nil
         addons = []
         setLibrary([])
         errorMessage = nil
@@ -145,6 +173,9 @@ final class AppModel {
         Keychain.set(nil, for: profile.keychainAccount)
         DiskCache.remove("addons-\(id).json")
         DiskCache.remove("library-\(id).json")
+        UserDefaults.standard.removeObject(forKey: "watcher.favorites." + id)
+        NotInterested.clear(profile: id)
+        LocalResume.clear(profile: id)
         profiles.removeAll { $0.id == id }
         ProfileStore.save(profiles)
         if activeProfileId == id {
@@ -217,6 +248,7 @@ final class AppModel {
         if let old = profiles[i].email, let new = account.email, old.lowercased() != new.lowercased() {
             DiskCache.remove("addons-\(profileId).json")
             DiskCache.remove("library-\(profileId).json")
+            UserDefaults.standard.removeObject(forKey: "watcher.favorites." + profileId)
             NotInterested.clear(profile: profileId)
             LocalResume.clear(profile: profileId)
             if profileId == activeProfileId { setLibrary([]) }
@@ -227,6 +259,7 @@ final class AppModel {
         // Someone switched to another profile meanwhile: keep the sign-in saved, but don't switch back.
         guard activeProfileId == profileId else { return }
         ProfileStore.activeId = profileId
+        loadFavorites()
         authKey = account.authKey
         email = account.email
         choosingProfile = false
@@ -541,5 +574,34 @@ final class AppModel {
         guard includeLocal, itemId == nil || !syncing else { return nil }
         if let local = LocalResume.position(for: videoId, profile: profile), local > 5 { return local }
         return nil
+    }
+}
+
+extension AppModel {
+    // Preserve other devices' fields and mark only the current library entry.
+    func markFinished(_ entry: LibraryEntry) {
+        let original = activeProfileId
+        let seed = LibrarySeed(entry.asMeta)
+        enqueue(itemId: seed.id, onFailure: { [weak self] in
+            if self?.activeProfileId == original { self?.notice = "Couldn’t mark as watched. Please retry." }
+        }) { [weak self] key, profile in
+            guard let self else { return }
+            let raw = try await self.latestRaw(key: key, profileId: profile, seed: seed)
+            var item = ProgressRules.dismissFromContinueWatching(raw)
+            var state = item["state"] as? [String: Any] ?? [:]
+            guard (state["video_id"] as? String ?? entry.id) == (entry.videoId ?? entry.id) else {
+                if self.activeProfileId == profile { self.notice = "This episode changed. Refresh and try again." }
+                return
+            }
+            state["flaggedWatched"] = 1
+            state["timesWatched"] = max(1, (state["timesWatched"] as? NSNumber)?.intValue ?? 0)
+            state["lastWatched"] = item["_mtime"]
+            item["state"] = state
+            try await StremioAPI.putLibraryItems(authKey: key, [item])
+            self.confirm(item)
+            self.replaceLocal(item, profileId: profile)
+            LocalResume.save(nil, for: entry.videoId ?? entry.id, profile: profile)
+            LocalResume.setUnsynced(false, for: entry.videoId ?? entry.id, profile: profile)
+        }
     }
 }

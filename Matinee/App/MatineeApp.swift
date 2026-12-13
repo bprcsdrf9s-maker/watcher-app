@@ -76,6 +76,7 @@ struct MainTabs: View {
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         Color.clear.frame(height: Theme.tabBarClearance)
                     }
+                    .environment(\.watcherTabVisible, selection == tab)
                     .opacity(selection == tab ? 1 : 0)
                     .allowsHitTesting(selection == tab)
                     .accessibilityHidden(selection != tab)
@@ -111,9 +112,9 @@ struct MainTabs: View {
     private func root(_ tab: MainTab) -> some View {
         switch tab {
         case .board: HomeView()
-        case .discover: DiscoverView()
-        case .library: LibraryView()
-        case .addons: AddonsView()
+        case .movies: DiscoverView(initialType: "movie")
+        case .shows: DiscoverView(initialType: "series")
+        case .search: SearchView()
         case .settings: SettingsView()
         }
     }
