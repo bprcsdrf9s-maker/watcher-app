@@ -237,9 +237,9 @@ struct HeroBanner: View {
         let resume = inProgress ? (entry?.videoId ?? next) : next
         // "Resume" only when Play will really start from the saved point: the setting is on and the
         // saved time isn't past the credits. The player makes the same check.
-        var saved = StreamTarget(meta: meta, video: nil)
-        saved.savedVideoId = inProgress ? entry?.videoId : nil
-        let started = resumeOn && inProgress && model.startPosition(for: saved) > 0
+        var playing = StreamTarget(meta: meta, video: nil)
+        playing.savedVideoId = inProgress ? entry?.videoId : nil
+        let started = resumeOn && inProgress && model.startPosition(for: playing) > 0
         return HStack(spacing: 12) {
             NavigationLink(value: Route.meta(meta, autoplayVideoId: resume)) {
                 Label(started ? "Resume" : "Play", systemImage: "play.fill")
