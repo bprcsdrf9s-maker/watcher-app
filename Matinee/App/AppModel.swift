@@ -538,10 +538,17 @@ final class AppModel {
     /// lists them twice), with "Live Now" lists first.
     var sportsCatalogs: [(addon: AddonDescriptor, catalog: ManifestCatalog)] {
         var seen = Set<String>()
-        let all = addons.flatMap { addon in
-            addon.manifest.catalogs.filter { $0.isBoard && $0.isSports }.map { (addon: addon, catalog: $0) }
-        }.filter { seen.insert($0.catalog.type + "|" + $0.catalog.id + "|" + ($0.catalog.name ?? "")).inserted }
-        return all.filter(\.catalog.isLiveNow) + all.filter { !$0.catalog.isLiveNow }
+        var live: [(addon: AddonDescriptor, catalog: ManifestCatalog)] = []
+        var others: [(addon: AddonDescriptor, catalog: ManifestCatalog)] = []
+        for addon in addons {
+            for catalog in addon.manifest.catalogs where catalog.isBoard && catalog.isSports {
+                let key: String = catalog.type + "|" + catalog.id + "|" + (catalog.name ?? "")
+                guard seen.insert(key).inserted else { continue }
+                if catalog.isLiveNow { live.append((addon: addon, catalog: catalog)) }
+                else { others.append((addon: addon, catalog: catalog)) }
+            }
+        }
+        return live + others
     }
 
     // MARK: Writing to the library
