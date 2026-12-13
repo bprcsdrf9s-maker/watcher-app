@@ -314,9 +314,15 @@ struct DetailView: View {
     // MARK: Loading
 
     private func load() async {
-        if !didAutoplay, autoplayVideoId != nil, preview.type == "movie" {
+        if !didAutoplay, let requested = autoplayVideoId, preview.type == "movie" {
             didAutoplay = true
-            playTitle(StreamTarget(meta: current, video: nil))
+            var movie = current
+            if requested != movie.id {
+                movie.defaultVideoId = requested
+            } else if movie.defaultVideoId == nil, let entry, entry.isInContinueWatching {
+                movie.defaultVideoId = entry.videoId
+            }
+            playTitle(StreamTarget(meta: movie, video: nil))
         }
         if meta == nil {
             let base = preview.id

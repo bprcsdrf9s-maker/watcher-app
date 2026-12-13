@@ -66,7 +66,11 @@ struct LibraryEntry: Identifiable {
 
     var resumeSeconds: Double { timeOffset / 1000 }
 
-    var asMeta: MetaItem { MetaItem(id: id, type: type, name: name, poster: poster, posterShape: posterShape) }
+    var asMeta: MetaItem {
+        var meta = MetaItem(id: id, type: type, name: name, poster: poster, posterShape: posterShape)
+        if type == "movie", isInContinueWatching { meta.defaultVideoId = videoId }
+        return meta
+    }
 
     // MARK: Building writes
 

@@ -254,6 +254,7 @@ final class PlaybackSession {
         finished = true
         UIApplication.shared.isIdleTimerDisabled = false
         nextLookup?.cancel()
+        if let account, model?.ownsSession(account.key, profileId: account.profileId) != true { return }
         if recovering {
             if unsyncedWatched > 0 { sync(closing: false) }
             return

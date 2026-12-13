@@ -275,6 +275,14 @@ final class AppModel {
 
     var currentAccount: SyncAccount? { authKey.map { SyncAccount(key: $0, profileId: activeProfileId) } }
 
+    /// The device profile can stay the same through a sign-out and a replacement login.
+    /// Check background saves against the original profile, even when another profile is open.
+    func ownsSession(_ key: String, profileId: String?) -> Bool {
+        if profileId == activeProfileId { return authKey == key }
+        guard let profileId, let owner = profiles.first(where: { $0.id == profileId }) else { return false }
+        return Keychain.get(owner.keychainAccount) == key
+    }
+
     /// Signs this profile out of Stremio and removes it from the device.
     func signOut() {
         guard let id = activeProfileId else { return }
@@ -310,6 +318,7 @@ final class AppModel {
     }
 
     @ObservationIgnored private var refreshingProfileId: String?
+    @ObservationIgnored private var refreshingKey: String?
     @ObservationIgnored private var refreshQueued = false
 
     func refresh() async {
@@ -317,13 +326,14 @@ final class AppModel {
         if isRefreshing {
             // A refresh for another profile is still running (a profile switch or sign-in):
             // load this profile as soon as it ends, instead of dropping the request.
-            if refreshingProfileId != activeProfileId { refreshQueued = true }
+            if refreshingProfileId != activeProfileId || refreshingKey != authKey { refreshQueued = true }
             return
         }
         isRefreshing = true
         defer {
             isRefreshing = false
             refreshingProfileId = nil
+            refreshingKey = nil
         }
         repeat {
             refreshQueued = false
@@ -337,13 +347,14 @@ final class AppModel {
         guard let key = authKey else { return }
         let profileId = activeProfileId
         refreshingProfileId = profileId
+        refreshingKey = key
         lastRefresh = Date()
         do {
             async let addonsCall = StremioAPI.addonCollection(authKey: key)
             async let libraryCall = StremioAPI.libraryItems(authKey: key)
             let (collection, items) = try await (addonsCall, libraryCall)
             // The profile may have been switched while this was loading.
-            guard activeProfileId == profileId else { return }
+            guard activeProfileId == profileId, authKey == key else { return }
             addons = collection.addons
             let merged = keepingNewer(items)
             setLibrary(merged.compactMap(LibraryEntry.init))
@@ -353,11 +364,11 @@ final class AppModel {
             }
             errorMessage = nil
         } catch let error as StremioError where error.isSessionExpired {
-            guard activeProfileId == profileId else { return }
+            guard activeProfileId == profileId, authKey == key else { return }
             endSession()
             errorMessage = "Your Stremio session ended. Sign in again."
         } catch {
-            guard activeProfileId == profileId else { return }
+            guard activeProfileId == profileId, authKey == key else { return }
             if addons.isEmpty { errorMessage = error.localizedDescription }
         }
     }
@@ -365,7 +376,7 @@ final class AppModel {
     func refreshLibrary() async {
         let profileId = activeProfileId
         guard let key = authKey, let items = try? await StremioAPI.libraryItems(authKey: key),
-              activeProfileId == profileId else { return }
+              activeProfileId == profileId, authKey == key else { return }
         let merged = keepingNewer(items)
         setLibrary(merged.compactMap(LibraryEntry.init))
         if let data = try? JSONSerialization.data(withJSONObject: merged) {
@@ -443,7 +454,11 @@ final class AppModel {
         let previous = syncChains[key]
         syncChains[key] = Task { @MainActor [weak self] in
             await previous?.value
-            do { try await work(key, profileId) } catch { onFailure?() }
+            if self?.ownsSession(key, profileId: profileId) == true {
+                do { try await work(key, profileId) } catch {
+                    if self?.ownsSession(key, profileId: profileId) == true { onFailure?() }
+                }
+            }
             if let itemId, let self {
                 self.pendingWrites[itemId, default: 1] -= 1
                 if self.pendingWrites[itemId] == 0 { self.pendingWrites[itemId] = nil }
@@ -454,6 +469,7 @@ final class AppModel {
     /// Pulls the account's newest copy first so changes from other devices aren't overwritten.
     private func latestRaw(key: String, profileId: String?, seed: LibrarySeed) async throws -> [String: Any] {
         let remote = try await StremioAPI.libraryItems(authKey: key, ids: [seed.id]).first
+        guard ownsSession(key, profileId: profileId) else { throw CancellationError() }
         // The on-screen library is only a stand-in when it belongs to the same profile; otherwise
         // another profile's watch history would be written into this account.
         let local = profileId == activeProfileId ? entry(for: seed.id)?.raw : nil
@@ -480,6 +496,7 @@ final class AppModel {
             let latest = try await self.latestRaw(key: key, profileId: profileId, seed: seed)
             let updated = ProgressRules.setInLibrary(latest, adding)
             try await StremioAPI.putLibraryItems(authKey: key, [updated])
+            guard self.ownsSession(key, profileId: profileId) else { return }
             self.confirm(updated)
             self.replaceLocal(updated, profileId: profileId)
         }
@@ -498,8 +515,15 @@ final class AppModel {
         }) { [weak self] key, profileId in
             guard let self else { return }
             let latest = try await self.latestRaw(key: key, profileId: profileId, seed: LibrarySeed(entry.asMeta))
+            // The tile could be stale if another device moved to a different episode.
+            if (LibraryEntry(latest)?.videoId ?? entry.id) != (entry.videoId ?? entry.id) {
+                self.replaceLocal(latest, profileId: profileId)
+                if self.activeProfileId == profileId { self.notice = "The episode changed. Your newer progress was kept." }
+                return
+            }
             let fresh = ProgressRules.dismissFromContinueWatching(latest)
             try await StremioAPI.putLibraryItems(authKey: key, [fresh])
+            guard self.ownsSession(key, profileId: profileId) else { return }
             self.confirm(fresh)
             self.replaceLocal(fresh, profileId: profileId)
         }
@@ -534,11 +558,13 @@ final class AppModel {
                                                       closing: closing, nextVideoId: nextVideoId)
                     sentStamp = updated["_mtime"] as? String
                     try await StremioAPI.putLibraryItems(authKey: key, [updated])
+                    guard self.ownsSession(key, profileId: profileId) else { return }
                     self.confirm(updated)
                     self.replaceLocal(updated, profileId: profileId)
                     LocalResume.setUnsynced(false, for: videoId, profile: profileId)
                     return
                 } catch {
+                    guard self.ownsSession(key, profileId: profileId) else { return }
                     attempt += 1
                     if (error as? StremioError)?.isSessionExpired == true || attempt > 3 {
                         if closing { LocalResume.setUnsynced(true, for: videoId, profile: profileId) }
@@ -598,6 +624,7 @@ extension AppModel {
             state["lastWatched"] = item["_mtime"]
             item["state"] = state
             try await StremioAPI.putLibraryItems(authKey: key, [item])
+            guard self.ownsSession(key, profileId: profile) else { return }
             self.confirm(item)
             self.replaceLocal(item, profileId: profile)
             LocalResume.save(nil, for: entry.videoId ?? entry.id, profile: profile)
