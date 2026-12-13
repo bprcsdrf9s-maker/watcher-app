@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SignInView: View {
     @Environment(AppModel.self) private var model
+    @State private var mode: Mode = .create
     @State private var email = ""
     @State private var password = ""
     @State private var working = false
@@ -10,6 +11,30 @@ struct SignInView: View {
     @FocusState private var focus: Field?
 
     private enum Field { case email, password }
+
+    typealias Mode = SignInMode
+
+    private var title: String {
+        switch mode {
+        case .create: return "Create your Watcher account"
+        case .signIn: return "Sign in to Watcher"
+        case .stremio: return "Sign in with Stremio"
+        }
+    }
+
+    private var subtitle: String {
+        switch mode {
+        case .create: return "Just an email and a password. My List, Continue Watching and your progress follow you to every device."
+        case .signIn: return "Welcome back. Your lists and progress are waiting."
+        case .stremio: return "Already use Stremio? Your addons, library and progress come with you."
+        }
+    }
+
+    private var buttonTitle: String { mode == .create ? "Create Account" : "Sign In" }
+
+    private var canSubmit: Bool {
+        !working && !email.isEmpty && (mode == .create ? password.count >= 8 : !password.isEmpty)
+    }
 
     var body: some View {
         ZStack {
@@ -24,7 +49,8 @@ struct SignInView: View {
                             .font(.system(size: 54))
                             .foregroundStyle(Theme.accent)
                         Text("Watcher").font(.system(size: 40, weight: .heavy))
-                        Text("Sign in with your Stremio account.\nYour addons, library and progress come with you.")
+                        Text(title).font(.title3.weight(.semibold))
+                        Text(subtitle)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -42,11 +68,11 @@ struct SignInView: View {
                             .onSubmit { focus = .password }
                             .padding(14)
                             .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                        SecureField("Password", text: $password)
-                            .textContentType(.password)
+                        SecureField(mode == .create ? "Password (at least 8 characters)" : "Password", text: $password)
+                            .textContentType(mode == .create ? .newPassword : .password)
                             .focused($focus, equals: .password)
                             .submitLabel(.go)
-                            .onSubmit { Task { await signIn() } }
+                            .onSubmit { Task { await submit() } }
                             .padding(14)
                             .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
 
@@ -55,10 +81,10 @@ struct SignInView: View {
                         }
 
                         Button {
-                            Task { await signIn() }
+                            Task { await submit() }
                         } label: {
                             Group {
-                                if working { ProgressView().tint(Theme.onAccent) } else { Text("Sign In").font(.headline) }
+                                if working { ProgressView().tint(Theme.onAccent) } else { Text(buttonTitle).font(.headline) }
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)
@@ -66,14 +92,25 @@ struct SignInView: View {
                         .buttonStyle(.borderedProminent)
                         .foregroundStyle(Theme.onAccent)
                         .controlSize(.large)
-                        .disabled(working || email.isEmpty || password.isEmpty)
+                        .disabled(!canSubmit)
                     }
 
-                    VStack(spacing: 8) {
-                        Text("Use Apple or Facebook to sign in to Stremio?").font(.footnote).foregroundStyle(.secondary)
-                        Button("Sign in with a code") { showCode = true }
-                            .font(.subheadline.weight(.semibold))
+                    VStack(spacing: 14) {
+                        switch mode {
+                        case .create:
+                            Button("Already have a Watcher account? Sign in") { switchTo(.signIn) }
+                        case .signIn:
+                            Button("New to Watcher? Create an account") { switchTo(.create) }
+                        case .stremio:
+                            Button("Sign in with a code instead") { showCode = true }
+                            Button("Use a Watcher account instead") { switchTo(.create) }
+                        }
+                        if mode != .stremio {
+                            Button("Have a Stremio account? Sign in with Stremio") { switchTo(.stremio) }
+                                .foregroundStyle(.secondary)
+                        }
                     }
+                    .font(.subheadline.weight(.semibold))
                 }
                 .frame(maxWidth: 420)
                 .padding(.horizontal, 24)
@@ -87,12 +124,22 @@ struct SignInView: View {
         }
     }
 
-    private func signIn() async {
-        guard !working, !email.isEmpty, !password.isEmpty else { return }
+    private func switchTo(_ next: Mode) {
+        mode = next
+        error = nil
+    }
+
+    private func submit() async {
+        guard canSubmit else { return }
         working = true
         error = nil
+        let address = email.trimmingCharacters(in: .whitespaces)
         do {
-            try await model.signIn(email: email.trimmingCharacters(in: .whitespaces), password: password)
+            switch mode {
+            case .create: try await model.signInWatcher(email: address, password: password, create: true)
+            case .signIn: try await model.signInWatcher(email: address, password: password, create: false)
+            case .stremio: try await model.signIn(email: address, password: password)
+            }
         } catch {
             self.error = error.localizedDescription
         }
@@ -184,6 +231,8 @@ struct SettingsView: View {
     @AppStorage(Pref.resumeAutomatically) private var resume = true
     @AppStorage(Pref.onlyWorkingStreams) private var onlyWorking = true
     @State private var confirmSignOut = false
+    @State private var confirmDeleteAccount = false
+    @State private var deleteError: String?
     @State private var badCount = BadStreams.count
 
     var body: some View {
@@ -202,12 +251,15 @@ struct SettingsView: View {
                         ProfileAvatar(avatar: profile.avatar, size: 44)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(profile.name).font(.body.weight(.semibold))
-                            Text(model.email ?? "Signed in to Stremio").font(.footnote).foregroundStyle(.secondary)
+                            Text(model.email ?? (model.usesWatcherAccount ? "Watcher account" : "Signed in to Stremio")).font(.footnote).foregroundStyle(.secondary)
                         }
                     }
                 }
                 Button("Switch Profile") { model.choosingProfile = true }
                 Button("Sign Out and Remove Profile", role: .destructive) { confirmSignOut = true }
+                if model.usesWatcherAccount {
+                    Button("Delete Watcher Account…", role: .destructive) { confirmDeleteAccount = true }
+                }
             }
 
             Section {
@@ -267,9 +319,9 @@ struct SettingsView: View {
             }
 
             Section {
-                Toggle("Save progress to Stremio", isOn: $sync)
+                Toggle("Save progress to your account", isOn: $sync)
             } footer: {
-                Text("Keeps Continue Watching in sync with Stremio on your other devices.")
+                Text("Keeps Continue Watching in sync on your other devices.")
             }
 
             Section {
@@ -284,7 +336,23 @@ struct SettingsView: View {
                             isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button("Sign Out", role: .destructive) { model.signOut() }
         } message: {
-            Text("The profile's Stremio library stays in its account; sign in again any time.")
+            Text(model.usesWatcherAccount
+                 ? "Your Watcher account keeps your lists and progress; sign in again any time."
+                 : "The profile's Stremio library stays in its account; sign in again any time.")
+        }
+        .confirmationDialog("Delete your Watcher account?", isPresented: $confirmDeleteAccount, titleVisibility: .visible) {
+            Button("Delete Account", role: .destructive) {
+                Task {
+                    do { try await model.deleteWatcherAccount() } catch { deleteError = error.localizedDescription }
+                }
+            }
+        } message: {
+            Text("This permanently deletes the account, its My List, Continue Watching, progress and addons on every device. It can't be undone.")
+        }
+        .alert("Couldn't delete the account", isPresented: Binding(get: { deleteError != nil }, set: { if !$0 { deleteError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(deleteError ?? "")
         }
     }
 }
@@ -292,6 +360,10 @@ struct SettingsView: View {
 /// Installed addons, in the order Stremio uses them.
 struct AddonsView: View {
     @Environment(AppModel.self) private var model
+    @State private var adding = false
+    @State private var link = ""
+    @State private var working = false
+    @State private var error: String?
 
     var body: some View {
         List {
@@ -318,22 +390,74 @@ struct AddonsView: View {
                         }
                     }
                     .padding(.vertical, 4)
+                    .swipeActions {
+                        if model.usesWatcherAccount && addon.manifest.id != "com.linvo.cinemeta" {
+                            Button("Remove", role: .destructive) { remove(addon) }
+                        }
+                    }
                 }
             } footer: {
-                Text("Install or remove addons in any Stremio app or at web.stremio.com, then pull down here to reload.")
+                if model.usesWatcherAccount {
+                    Text("Tap + and paste an addon's link (it ends in manifest.json) to add movies, shows or streams. Swipe left to remove one. Addons follow your account to every device.")
+                } else {
+                    Text("Install or remove addons in any Stremio app or at web.stremio.com, then pull down here to reload.")
+                }
             }
         }
         .scrollContentBackground(.hidden)
         .background(Theme.background)
         .navigationTitle("Addons")
+        .toolbar {
+            if model.usesWatcherAccount {
+                ToolbarItem(placement: .primaryAction) {
+                    if working { ProgressView() } else {
+                        Button { link = ""; adding = true } label: { Image(systemName: "plus") }
+                            .accessibilityLabel("Add an addon")
+                    }
+                }
+            }
+        }
+        .alert("Add an Addon", isPresented: $adding) {
+            TextField("https://…/manifest.json", text: $link)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+            Button("Add") { install() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Paste the addon's install link.")
+        }
+        .alert("Addons", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(error ?? "")
+        }
         .refreshable { await model.refresh() }
         .overlay {
             if model.addons.isEmpty {
                 if model.isRefreshing { ProgressView() } else {
                     EmptyStateView(symbol: "puzzlepiece.extension", title: "No addons",
-                                   message: "Your Stremio account has no addons yet.")
+                                   message: model.usesWatcherAccount ? "Tap + to add one." : "Your Stremio account has no addons yet.")
                 }
             }
+        }
+    }
+
+    private func install() {
+        let text = link
+        guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        working = true
+        Task {
+            do { try await model.installAddon(from: text) } catch { self.error = error.localizedDescription }
+            working = false
+        }
+    }
+
+    private func remove(_ addon: AddonDescriptor) {
+        working = true
+        Task {
+            do { try await model.removeAddon(addon) } catch { self.error = error.localizedDescription }
+            working = false
         }
     }
 

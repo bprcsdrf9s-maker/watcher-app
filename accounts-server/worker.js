@@ -1,0 +1,250 @@
+// Watcher accounts (Cloudflare Worker + D1).
+//
+// Lets people use Watcher without a Stremio account. It answers the same calls, in the same
+// shape, as Stremio's account API (POST /api/<method>, {"result": …} or {"error": {message, code}}),
+// so the apps keep one sync code path for both kinds of account:
+//   register, login, logout, getUser, deleteAccount,
+//   datastoreGet / datastorePut (collection "libraryItem"),
+//   addonCollectionGet / addonCollectionSet.
+// Watcher auth keys start with "w1_", which is how the apps know where to send a call.
+//
+// Passwords are stored as PBKDF2-SHA256 hashes with a per-account salt. Sign-in and sign-up
+// attempts are rate limited per email and per IP address.
+
+const WEB_ORIGIN = "https://bprcsdrf9s-maker.github.io";
+const ITERATIONS = 100000;
+const MAX_BODY = 1024 * 1024;
+const MAX_ITEMS = 10000;
+const MAX_ADDONS = 60;
+
+// Error codes follow Stremio's where they overlap: 1 = session does not exist.
+const E = {
+  session: [1, "Session does not exist. Sign in again."],
+  input: [2, "Something in that request wasn't valid."],
+  credentials: [3, "That email and password don't match a Watcher account."],
+  taken: [4, "There's already a Watcher account with that email. Sign in instead."],
+  weak: [5, "Use a password with at least 8 characters."],
+  email: [6, "Enter a valid email address."],
+  slow: [7, "Too many attempts. Wait a few minutes and try again."],
+  size: [8, "That's more than a Watcher account can hold."],
+  unknown: [9, "Unknown request."],
+};
+
+class ApiError extends Error {
+  constructor([code, message]) { super(message); this.code = code; }
+}
+
+const DEFAULT_ADDONS = [
+  "https://v3-cinemeta.strem.io/manifest.json",
+  "https://opensubtitles-v3.strem.io/manifest.json",
+];
+
+export default {
+  async fetch(request, env) {
+    const origin = request.headers.get("Origin");
+    const cors = origin === WEB_ORIGIN ? { "Access-Control-Allow-Origin": WEB_ORIGIN, "Vary": "Origin" } : { "Vary": "Origin" };
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: { ...cors,
+        "Access-Control-Allow-Methods": "POST", "Access-Control-Allow-Headers": "Content-Type", "Access-Control-Max-Age": "86400" } });
+    }
+    const url = new URL(request.url);
+    const match = url.pathname.match(/^\/api\/([A-Za-z]+)$/);
+    if (request.method !== "POST" || !match) return new Response("Not found", { status: 404, headers: cors });
+
+    const reply = (body) => new Response(JSON.stringify(body), {
+      headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" },
+    });
+    try {
+      const text = await request.text();
+      if (text.length > MAX_BODY) throw new ApiError(E.size);
+      let body;
+      try { body = JSON.parse(text || "{}"); } catch { throw new ApiError(E.input); }
+      if (!body || typeof body !== "object" || Array.isArray(body)) throw new ApiError(E.input);
+      const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+      return reply({ result: await handle(match[1], body, env, ip) });
+    } catch (err) {
+      if (err instanceof ApiError) return reply({ error: { message: err.message, code: err.code } });
+      console.error(err);
+      return reply({ error: { message: "Watcher's account server had a problem. Try again.", code: 0 } });
+    }
+  },
+};
+
+async function handle(method, body, env, ip) {
+  const db = env.DB;
+  switch (method) {
+    case "register": return register(db, body, ip);
+    case "login": return login(db, body, ip);
+    case "logout": {
+      if (typeof body.authKey === "string") await db.prepare("DELETE FROM sessions WHERE auth_key = ?").bind(body.authKey).run();
+      return { success: true };
+    }
+    case "getUser": {
+      const user = await userFor(db, body.authKey);
+      return { _id: user.id, email: user.email };
+    }
+    case "deleteAccount": {
+      const user = await userFor(db, body.authKey);
+      await db.batch([
+        db.prepare("DELETE FROM library WHERE user_id = ?").bind(user.id),
+        db.prepare("DELETE FROM addons WHERE user_id = ?").bind(user.id),
+        db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user.id),
+        db.prepare("DELETE FROM users WHERE id = ?").bind(user.id),
+      ]);
+      return { success: true };
+    }
+    case "datastoreGet": {
+      const user = await userFor(db, body.authKey);
+      if (body.collection !== "libraryItem") throw new ApiError(E.input);
+      const ids = Array.isArray(body.ids) ? body.ids.filter((x) => typeof x === "string").slice(0, 500) : [];
+      let rows;
+      if (body.all || ids.length === 0) {
+        rows = (await db.prepare("SELECT json FROM library WHERE user_id = ?").bind(user.id).all()).results;
+      } else {
+        const marks = ids.map(() => "?").join(",");
+        rows = (await db.prepare(`SELECT json FROM library WHERE user_id = ? AND id IN (${marks})`).bind(user.id, ...ids).all()).results;
+      }
+      return rows.map((r) => JSON.parse(r.json));
+    }
+    case "datastorePut": {
+      const user = await userFor(db, body.authKey);
+      if (body.collection !== "libraryItem" || !Array.isArray(body.changes)) throw new ApiError(E.input);
+      const changes = body.changes.filter((x) => x && typeof x === "object" && typeof x._id === "string" && x._id.length <= 300);
+      if (changes.length === 0) return { success: true };
+      const count = (await db.prepare("SELECT COUNT(*) AS n FROM library WHERE user_id = ?").bind(user.id).first()).n;
+      if (count + changes.length > MAX_ITEMS) throw new ApiError(E.size);
+      await db.batch(changes.map((item) =>
+        db.prepare("INSERT INTO library (user_id, id, json, mtime) VALUES (?, ?, ?, ?) " +
+                   "ON CONFLICT (user_id, id) DO UPDATE SET json = excluded.json, mtime = excluded.mtime")
+          .bind(user.id, item._id, JSON.stringify(item), String(item._mtime || ""))));
+      return { success: true };
+    }
+    case "addonCollectionGet": {
+      const user = await userFor(db, body.authKey);
+      const row = await db.prepare("SELECT json, updated FROM addons WHERE user_id = ?").bind(user.id).first();
+      return { addons: row ? JSON.parse(row.json) : [], lastModified: row ? row.updated : new Date().toISOString() };
+    }
+    case "addonCollectionSet": {
+      const user = await userFor(db, body.authKey);
+      if (!Array.isArray(body.addons) || body.addons.length > MAX_ADDONS) throw new ApiError(E.input);
+      const addons = body.addons.filter((a) => a && typeof a.transportUrl === "string" && /^https:\/\//.test(a.transportUrl)
+        && a.manifest && typeof a.manifest === "object" && typeof a.manifest.id === "string");
+      await saveAddons(db, user.id, addons);
+      return { success: true };
+    }
+    default:
+      throw new ApiError(E.unknown);
+  }
+}
+
+// MARK: Accounts
+
+function cleanEmail(value) {
+  const email = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError(E.email);
+  return email;
+}
+
+async function register(db, body, ip) {
+  const email = cleanEmail(body.email);
+  const password = typeof body.password === "string" ? body.password : "";
+  if (password.length < 8 || password.length > 200) throw new ApiError(E.weak);
+  await limit(db, "register:" + ip, 5, 3600);
+  const existing = await db.prepare("SELECT id FROM users WHERE email = ?").bind(email).first();
+  if (existing) throw new ApiError(E.taken);
+
+  const id = randomHex(12);
+  const salt = randomHex(16);
+  const hash = await hashPassword(password, salt);
+  try {
+    await db.prepare("INSERT INTO users (id, email, salt, hash, created) VALUES (?, ?, ?, ?, ?)")
+      .bind(id, email, salt, hash, new Date().toISOString()).run();
+  } catch {
+    throw new ApiError(E.taken);   // two sign-ups with one email at the same moment
+  }
+  await saveAddons(db, id, await defaultAddons());
+  return { authKey: await newSession(db, id), user: { _id: id, email } };
+}
+
+async function login(db, body, ip) {
+  const email = cleanEmail(body.email);
+  const password = typeof body.password === "string" ? body.password : "";
+  await limit(db, "login-ip:" + ip, 30, 900);
+  await limit(db, "login:" + email, 10, 900);
+  const user = await db.prepare("SELECT id, email, salt, hash FROM users WHERE email = ?").bind(email).first();
+  // Hash even when there's no account, so the answer takes the same time either way.
+  const hash = await hashPassword(password, user ? user.salt : "00000000000000000000000000000000");
+  if (!user || !equal(hash, user.hash)) throw new ApiError(E.credentials);
+  await db.prepare("DELETE FROM attempts WHERE key = ?").bind("login:" + email).run();
+  return { authKey: await newSession(db, user.id), user: { _id: user.id, email: user.email } };
+}
+
+async function userFor(db, authKey) {
+  if (typeof authKey !== "string" || !authKey.startsWith("w1_")) throw new ApiError(E.session);
+  const user = await db.prepare(
+    "SELECT users.id AS id, users.email AS email FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.auth_key = ?"
+  ).bind(authKey).first();
+  if (!user) throw new ApiError(E.session);
+  return user;
+}
+
+async function newSession(db, userId) {
+  const key = "w1_" + randomHex(24);
+  await db.prepare("INSERT INTO sessions (auth_key, user_id, created) VALUES (?, ?, ?)")
+    .bind(key, userId, new Date().toISOString()).run();
+  return key;
+}
+
+async function saveAddons(db, userId, addons) {
+  await db.prepare("INSERT INTO addons (user_id, json, updated) VALUES (?, ?, ?) " +
+                   "ON CONFLICT (user_id) DO UPDATE SET json = excluded.json, updated = excluded.updated")
+    .bind(userId, JSON.stringify(addons), new Date().toISOString()).run();
+}
+
+async function defaultAddons() {
+  const list = [];
+  for (const transportUrl of DEFAULT_ADDONS) {
+    try {
+      const res = await fetch(transportUrl, { cf: { cacheTtl: 86400 } });
+      if (!res.ok) continue;
+      const manifest = await res.json();
+      list.push({ transportUrl, transportName: "", manifest,
+        flags: { official: true, protected: transportUrl.includes("cinemeta") } });
+    } catch {}
+  }
+  return list;
+}
+
+/// Counts attempts per key in a sliding window; throws once the limit is reached.
+async function limit(db, key, max, seconds) {
+  const now = Math.floor(Date.now() / 1000);
+  const row = await db.prepare("SELECT count, since FROM attempts WHERE key = ?").bind(key).first();
+  if (!row || now - row.since > seconds) {
+    await db.prepare("INSERT INTO attempts (key, count, since) VALUES (?, 1, ?) " +
+                     "ON CONFLICT (key) DO UPDATE SET count = 1, since = excluded.since").bind(key, now).run();
+    return;
+  }
+  if (row.count >= max) throw new ApiError(E.slow);
+  await db.prepare("UPDATE attempts SET count = count + 1 WHERE key = ?").bind(key).run();
+}
+
+// MARK: Crypto
+
+function randomHex(bytes) {
+  const a = crypto.getRandomValues(new Uint8Array(bytes));
+  return [...a].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function hashPassword(password, saltHex) {
+  const salt = new Uint8Array(saltHex.match(/../g).map((h) => parseInt(h, 16)));
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: ITERATIONS }, key, 256);
+  return [...new Uint8Array(bits)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function equal(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}

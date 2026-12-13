@@ -1,0 +1,30 @@
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  salt TEXT NOT NULL,
+  hash TEXT NOT NULL,
+  created TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  auth_key TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  created TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id);
+CREATE TABLE IF NOT EXISTS library (
+  user_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  json TEXT NOT NULL,
+  mtime TEXT NOT NULL,
+  PRIMARY KEY (user_id, id)
+);
+CREATE TABLE IF NOT EXISTS addons (
+  user_id TEXT PRIMARY KEY,
+  json TEXT NOT NULL,
+  updated TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS attempts (
+  key TEXT PRIMARY KEY,
+  count INTEGER NOT NULL,
+  since INTEGER NOT NULL
+);

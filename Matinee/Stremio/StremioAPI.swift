@@ -27,6 +27,11 @@ enum StremioError: LocalizedError {
 enum StremioAPI {
     static let apiBase = URL(string: "https://api.strem.io/api/")!
     static let linkBase = URL(string: "https://link.stremio.com/api/v2/")!
+    /// Watcher's own accounts answer the same calls in the same shape (accounts-server/worker.js).
+    /// Their auth keys start with "w1_", so every call that carries one goes there.
+    static let watcherBase = URL(string: "https://watcher-accounts.danielayala.workers.dev/api/")!
+
+    static func isWatcherKey(_ key: String?) -> Bool { key?.hasPrefix("w1_") == true }
 
     static let session: URLSession = {
         let config = URLSessionConfiguration.default
@@ -37,8 +42,9 @@ enum StremioAPI {
 
     // MARK: Transport
 
-    private static func call(_ method: String, _ body: [String: Any]) async throws -> Any {
-        var request = URLRequest(url: apiBase.appendingPathComponent(method))
+    private static func call(_ method: String, _ body: [String: Any], base: URL? = nil) async throws -> Any {
+        let base = base ?? (isWatcherKey(body["authKey"] as? String) ? watcherBase : apiBase)
+        var request = URLRequest(url: base.appendingPathComponent(method))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -80,6 +86,23 @@ enum StremioAPI {
     static func login(email: String, password: String) async throws -> Account {
         let result = try await call("login", ["type": "Login", "email": email, "password": password, "facebook": false])
         return try account(from: result)
+    }
+
+    /// Creates a Watcher account (no Stremio needed). It starts with Cinemeta and OpenSubtitles.
+    static func registerWatcher(email: String, password: String) async throws -> Account {
+        let result = try await call("register", ["email": email, "password": password], base: watcherBase)
+        return try account(from: result)
+    }
+
+    static func loginWatcher(email: String, password: String) async throws -> Account {
+        let result = try await call("login", ["email": email, "password": password], base: watcherBase)
+        return try account(from: result)
+    }
+
+    /// Permanently deletes a Watcher account with its library and addons.
+    static func deleteWatcherAccount(authKey: String) async throws {
+        guard isWatcherKey(authKey) else { return }
+        _ = try await call("deleteAccount", ["authKey": authKey])
     }
 
     static func loginWithToken(_ token: String) async throws -> Account {
@@ -134,6 +157,16 @@ enum StremioAPI {
         let result = try await call("addonCollectionGet", ["type": "AddonCollectionGet", "authKey": authKey, "update": true])
         let raw = try JSONSerialization.data(withJSONObject: result)
         return (raw, decodeAddons(raw))
+    }
+
+    /// The collection's addons exactly as stored, so a change keeps every field the server sent.
+    static func addonDescriptors(authKey: String) async throws -> [[String: Any]] {
+        let result = try await call("addonCollectionGet", ["type": "AddonCollectionGet", "authKey": authKey, "update": true])
+        return (result as? [String: Any])?["addons"] as? [[String: Any]] ?? []
+    }
+
+    static func setAddons(authKey: String, _ addons: [[String: Any]]) async throws {
+        _ = try await call("addonCollectionSet", ["type": "AddonCollectionSet", "authKey": authKey, "addons": addons])
     }
 
     static func decodeAddons(_ raw: Data) -> [AddonDescriptor] {

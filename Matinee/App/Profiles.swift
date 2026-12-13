@@ -7,6 +7,10 @@ struct Profile: Codable, Identifiable, Hashable {
     var name: String
     var avatar: Int
     var email: String?
+    /// "watcher" for a Watcher account; nil for a Stremio account.
+    var service: String?
+
+    var usesWatcherAccount: Bool { service == "watcher" }
 
     init(name: String, avatar: Int, email: String? = nil) {
         id = UUID().uuidString
@@ -25,6 +29,10 @@ struct Profile: Codable, Identifiable, Hashable {
         return String(word.prefix(12)).capitalized
     }
 }
+
+/// What the sign-in screen is doing. A Watcher account is all anyone needs; a Stremio account
+/// still works for people who have one.
+enum SignInMode: Hashable { case create, signIn, stremio }
 
 /// Profile avatars: a symbol on a two-tone gradient, like streaming apps' profile tiles.
 enum Avatar {

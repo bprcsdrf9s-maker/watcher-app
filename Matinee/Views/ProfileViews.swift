@@ -144,7 +144,7 @@ struct ProfileEditorView: View {
                     Section {
                         Button("Delete Profile", role: .destructive) { confirmDelete = true }
                     } footer: {
-                        if let mail = existing.email { Text("Signed in to Stremio as \(mail).") }
+                        if let mail = existing.email { Text("Signed in to \(existing.usesWatcherAccount ? "Watcher" : "Stremio") as \(mail).") }
                     }
                 }
             }
@@ -175,7 +175,7 @@ struct ProfileEditorView: View {
                     dismiss()
                 }
             } message: {
-                Text("This removes the profile from this device and signs it out of Stremio. Its Stremio library isn't deleted.")
+                Text("This removes the profile from this device and signs it out. Its account and library aren't deleted.")
             }
         }
         .onAppear {

@@ -134,7 +134,7 @@ struct TVStreamPickerView: View {
 
             if streams.started && streams.groups.isEmpty {
                 EmptyStateView(symbol: "antenna.radiowaves.left.and.right.slash", title: "No stream addons",
-                               message: "Install a stream addon like Torrentio in Stremio.")
+                               message: "Add a stream addon to your account from Watcher on your phone or the web, then reload here.")
             } else if streams.allLoaded && !streams.groups.isEmpty
                         && streams.groups.allSatisfy({ streams.visible($0, showAll: showAll).isEmpty }) {
                 EmptyStateView(symbol: "film.stack", title: "No working streams",

@@ -13,6 +13,7 @@ struct TVSignInView: View {
     @State private var password = ""
     @State private var working = false
     @State private var error: String?
+    @State private var mode: SignInMode = .create
 
     var body: some View {
         HStack(alignment: .center, spacing: 140) {
@@ -21,6 +22,66 @@ struct TVSignInView: View {
                     Image(systemName: "play.circle.fill").font(.system(size: 64)).foregroundStyle(Theme.accent)
                     Text("Watcher").font(.system(size: 72, weight: .heavy))
                 }
+                if mode == .stremio {
+                    stremioCode
+                } else {
+                    Text(mode == .create ? "All you need is an email and a password." : "Welcome back.")
+                        .font(.title3.weight(.semibold))
+                    Text("My List, Continue Watching and your progress follow your Watcher account to every device. Tip: type with your iPhone when the keyboard appears.")
+                        .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
+            }
+            .frame(width: 640)
+
+            VStack(alignment: .leading, spacing: 24) {
+                Picker("Account", selection: $mode) {
+                    Text("Create Account").tag(SignInMode.create)
+                    Text("Sign In").tag(SignInMode.signIn)
+                    Text("Stremio").tag(SignInMode.stremio)
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: mode) { error = nil }
+                Text(mode == .stremio ? "Or sign in to Stremio with email" : mode == .create ? "Create your Watcher account" : "Sign in to Watcher")
+                    .font(.title3.weight(.semibold))
+                TextField("Email", text: $email)
+                    .textContentType(.username)
+                    .keyboardType(.emailAddress)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                SecureField(mode == .create ? "Password (at least 8 characters)" : "Password", text: $password)
+                    .textContentType(mode == .create ? .newPassword : .password)
+                if let error {
+                    Text(error).font(.callout).foregroundStyle(.red)
+                }
+                Button {
+                    Task { await signIn() }
+                } label: {
+                    Group {
+                        if working { ProgressView() } else { Text(mode == .create ? "Create Account" : "Sign In") }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(working || email.isEmpty || (mode == .create ? password.count < 8 : password.isEmpty))
+                Text(mode == .stremio ? "Your addons, library and Continue Watching come with you."
+                                      : "No Stremio account needed.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(width: 620)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            LinearGradient(colors: [Color(red: 0.13, green: 0.09, blue: 0.27), Theme.background],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+        }
+        .task(id: mode == .stremio) {
+            if mode == .stremio { await runLinkCode() }
+        }
+    }
+
+    @ViewBuilder private var stremioCode: some View {
                 Text("Scan with your phone to sign in")
                     .font(.title3.weight(.semibold))
 
@@ -51,53 +112,19 @@ struct TVSignInView: View {
                             .kerning(8)
                     }
                 }
-            }
-            .frame(width: 640)
-
-            VStack(alignment: .leading, spacing: 24) {
-                Text("Or sign in with email")
-                    .font(.title3.weight(.semibold))
-                TextField("Email", text: $email)
-                    .textContentType(.username)
-                    .keyboardType(.emailAddress)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                SecureField("Password", text: $password)
-                    .textContentType(.password)
-                if let error {
-                    Text(error).font(.callout).foregroundStyle(.red)
-                }
-                Button {
-                    Task { await signIn() }
-                } label: {
-                    Group {
-                        if working { ProgressView() } else { Text("Sign In") }
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(working || email.isEmpty || password.isEmpty)
-                Text("Your addons, library and Continue Watching come with you.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(width: 620)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
-            LinearGradient(colors: [Color(red: 0.13, green: 0.09, blue: 0.27), Theme.background],
-                           startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
-        }
-        .task { await runLinkCode() }
     }
 
     private func signIn() async {
-        guard !working, !email.isEmpty, !password.isEmpty else { return }
+        guard !working, !email.isEmpty, !password.isEmpty, mode != .create || password.count >= 8 else { return }
         working = true
         error = nil
         do {
-            try await model.signIn(email: email.trimmingCharacters(in: .whitespaces), password: password)
+            let address = email.trimmingCharacters(in: .whitespaces)
+            switch mode {
+            case .create: try await model.signInWatcher(email: address, password: password, create: true)
+            case .signIn: try await model.signInWatcher(email: address, password: password, create: false)
+            case .stremio: try await model.signIn(email: address, password: password)
+            }
         } catch {
             self.error = error.localizedDescription
         }
@@ -172,7 +199,7 @@ struct TVSettingsView: View {
                         Text(profile.name).font(.headline)
                     }
                 }
-                Text(model.email ?? "Signed in to Stremio")
+                Text(model.email ?? (model.usesWatcherAccount ? "Watcher account" : "Signed in to Stremio"))
                     .font(.callout).foregroundStyle(.secondary)
                 Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")")
                     .font(.caption).foregroundStyle(.tertiary)
@@ -245,9 +272,9 @@ struct TVSettingsView: View {
                 }
 
                 Section {
-                    Toggle("Save Progress to Stremio", isOn: $sync)
+                    Toggle("Save Progress to Your Account", isOn: $sync)
                 } footer: {
-                    Text("Keeps Continue Watching in sync with Stremio on your other devices.")
+                    Text("Keeps Continue Watching in sync on your other devices.")
                 }
 
                 Section {
@@ -260,7 +287,7 @@ struct TVSettingsView: View {
                 } header: {
                     Text("Addons")
                 } footer: {
-                    Text("Install or remove addons in any Stremio app or at web.stremio.com.")
+                    Text(model.usesWatcherAccount ? "Add or remove addons from Watcher on your phone or the web; they follow your account here." : "Install or remove addons in any Stremio app or at web.stremio.com.")
                 }
 
                 Section {

@@ -208,6 +208,15 @@ final class AppModel {
         await finishSignIn(account, ticket: ticket)
     }
 
+    /// Signs in to (or creates) a Watcher account: no Stremio account needed.
+    func signInWatcher(email: String, password: String, create: Bool) async throws {
+        let ticket = beginSignIn()
+        let account = create
+            ? try await StremioAPI.registerWatcher(email: email, password: password)
+            : try await StremioAPI.loginWatcher(email: email, password: password)
+        await finishSignIn(account, ticket: ticket)
+    }
+
     /// `ticket` comes from beginSignIn() when the code sign-in screen opened.
     func signIn(linkAuthKey: String, ticket: SignInTicket) async throws {
         // The link service hands back an auth key; confirm it and fetch the account email.
@@ -243,9 +252,12 @@ final class AppModel {
             if activeProfileId == nil { activeProfileId = profile.id }
         }
         guard let i = profiles.firstIndex(where: { $0.id == profileId }) else { return }
-        // Signed in to a different Stremio account than before: drop the old account's cached
-        // library, Not Interested list and resume points, so none of it carries over.
-        if let old = profiles[i].email, let new = account.email, old.lowercased() != new.lowercased() {
+        // Signed in to a different account than before (another email, or Watcher instead of
+        // Stremio): drop the old account's cached library, Not Interested list and resume points,
+        // so none of it carries over.
+        let service: String? = StremioAPI.isWatcherKey(account.authKey) ? "watcher" : nil
+        if let old = profiles[i].email, let new = account.email,
+           old.lowercased() != new.lowercased() || profiles[i].service != service {
             DiskCache.remove("addons-\(profileId).json")
             DiskCache.remove("library-\(profileId).json")
             UserDefaults.standard.removeObject(forKey: "watcher.favorites." + profileId)
@@ -254,6 +266,7 @@ final class AppModel {
             if profileId == activeProfileId { setLibrary([]) }
         }
         profiles[i].email = account.email
+        profiles[i].service = service
         ProfileStore.save(profiles)
         Keychain.set(account.authKey, for: profiles[i].keychainAccount)
         // Someone switched to another profile meanwhile: keep the sign-in saved, but don't switch back.
@@ -286,6 +299,59 @@ final class AppModel {
     /// Signs this profile out of Stremio and removes it from the device.
     func signOut() {
         guard let id = activeProfileId else { return }
+        deleteProfile(id)
+    }
+
+    /// Watcher accounts keep their addons on Watcher's server, so they're managed in the app.
+    var usesWatcherAccount: Bool { StremioAPI.isWatcherKey(authKey) }
+
+    /// Adds an addon by its link (https://… or stremio://…/manifest.json) to a Watcher account.
+    func installAddon(from link: String) async throws {
+        guard let key = authKey, usesWatcherAccount else { return }
+        var text = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.lowercased().hasPrefix("stremio://") { text = "https://" + text.dropFirst("stremio://".count) }
+        if !text.lowercased().hasPrefix("http") { text = "https://" + text }
+        if !text.hasSuffix("manifest.json") { text += text.hasSuffix("/") ? "manifest.json" : "/manifest.json" }
+        guard let url = URL(string: text), url.scheme == "https", url.host() != nil else { throw AddonError.badLink }
+        var request = URLRequest(url: url, timeoutInterval: 20)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, _) = try await URLSession.shared.data(for: request)
+        guard let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              manifest["id"] is String, manifest["name"] is String,
+              (try? JSONDecoder().decode(Manifest.self, from: data)) != nil else { throw AddonError.notAddon }
+        var list = try await StremioAPI.addonDescriptors(authKey: key)
+        guard authKey == key else { return }
+        list.removeAll { ($0["transportUrl"] as? String) == url.absoluteString }
+        list.append(["transportUrl": url.absoluteString, "transportName": "", "manifest": manifest,
+                     "flags": ["official": false, "protected": false]])
+        try await StremioAPI.setAddons(authKey: key, list)
+        await refresh()
+    }
+
+    func removeAddon(_ addon: AddonDescriptor) async throws {
+        guard let key = authKey, usesWatcherAccount else { return }
+        var list = try await StremioAPI.addonDescriptors(authKey: key)
+        guard authKey == key else { return }
+        list.removeAll { ($0["transportUrl"] as? String) == addon.transportUrl
+            && (($0["flags"] as? [String: Any])?["protected"] as? Bool) != true }
+        try await StremioAPI.setAddons(authKey: key, list)
+        await refresh()
+    }
+
+    enum AddonError: LocalizedError {
+        case badLink, notAddon
+        var errorDescription: String? {
+            switch self {
+            case .badLink: return "That doesn't look like an addon link."
+            case .notAddon: return "That link isn't a Stremio-style addon (no valid manifest.json)."
+            }
+        }
+    }
+
+    /// Permanently deletes this profile's Watcher account, then removes the profile from the device.
+    func deleteWatcherAccount() async throws {
+        guard let key = authKey, usesWatcherAccount, let id = activeProfileId else { return }
+        try await StremioAPI.deleteWatcherAccount(authKey: key)
         deleteProfile(id)
     }
 
@@ -366,7 +432,7 @@ final class AppModel {
         } catch let error as StremioError where error.isSessionExpired {
             guard activeProfileId == profileId, authKey == key else { return }
             endSession()
-            errorMessage = "Your Stremio session ended. Sign in again."
+            errorMessage = usesWatcherAccount || activeProfile?.usesWatcherAccount == true ? "Your Watcher session ended. Sign in again." : "Your Stremio session ended. Sign in again."
         } catch {
             guard activeProfileId == profileId, authKey == key else { return }
             if addons.isEmpty { errorMessage = error.localizedDescription }

@@ -1,0 +1,9 @@
+name = "watcher-accounts"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "watcher-accounts"
+database_id = "30be4d9d-c2c0-4db9-b56a-c7106b1be138"
