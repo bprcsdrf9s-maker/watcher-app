@@ -8,9 +8,17 @@ struct TVHomeView: View {
     @State private var recs = RecommendationsModel()
     @State private var focused: MetaItem?
     @State private var hero: MetaItem?
+    /// Set once the sports lists have answered, so the Live Sports link doesn't flicker while they reload.
+    @State private var sportsChecked = false
     @Namespace private var homeScope
     @State private var lastCard: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// The first title this profile hasn't marked Not Interested.
+    private func firstShown(_ items: [MetaItem]) -> MetaItem? {
+        let hidden = NotInterested.ids(profile: model.activeProfileId)
+        return items.first { !hidden.contains($0.id) }
+    }
 
     private func memory(_ row: String) -> WatcherTVMemory {
         WatcherTVMemory(scope: homeScope, key: $lastCard, row: row)
@@ -30,10 +38,15 @@ struct TVHomeView: View {
                                 onNotInterested: { recs.notInterested($0, profileId: model.activeProfileId) })
                 }
 
-                if !model.sportsCatalogs.isEmpty, let row = live.rows.first, !row.items.isEmpty {
-                    TVPosterRow(title: "Live Sports", items: Array(row.items.prefix(20)), seeAll: .liveSports,
-                                sports: true, memory: memory("sports"),
-                                onFocus: { focused = $0 })
+                if !model.sportsCatalogs.isEmpty {
+                    if let row = live.rows.first, !row.items.isEmpty {
+                        TVPosterRow(title: "Live Sports", items: Array(row.items.prefix(20)), seeAll: .liveSports,
+                                    sports: true, memory: memory("sports"),
+                                    onFocus: { focused = $0 })
+                    } else if sportsChecked {
+                        // No games listed right now: keep Live Sports reachable.
+                        TVLiveSportsLink()
+                    }
                 }
 
                 ForEach(recs.charts) { row in
@@ -75,18 +88,20 @@ struct TVHomeView: View {
         .focusScope(homeScope)
         .background { TVBackdrop(meta: hero) }
         .task(id: model.activeProfileId) { await recs.loadCharts(profile: model.activeProfileId) }
-        .task(id: model.sportsCatalogs.prefix(1).map { $0.addon.transportUrl + $0.catalog.id }.joined()) {
-            // "Live Now" from your sports addons, refreshed every two minutes.
-            let catalogs = Array(model.sportsCatalogs.prefix(1))
+        .task(id: model.sportsCatalogs.prefix(TVLiveSportsLink.tries).map { $0.addon.transportUrl + $0.catalog.id }.joined()) {
+            // "Live Now" from your sports addons, refreshed every two minutes. If the first list is
+            // empty or offline, the row shows the next one that has games.
+            let catalogs = Array(model.sportsCatalogs.prefix(TVLiveSportsLink.tries))
             guard !catalogs.isEmpty else { return }
             while !Task.isCancelled {
                 await live.load(catalogs, force: true)
+                if !Task.isCancelled { sportsChecked = true }
                 do { try await Task.sleep(for: .seconds(120)) } catch { return }
             }
         }
         .task(id: model.addons.map(\.transportUrl)) {
             await home.load(model.boardCatalogs)
-            if hero == nil { hero = home.rows.first?.items.first }
+            if hero == nil { hero = firstShown(home.rows.first?.items ?? []) }
         }
         .task(id: "\(model.activeProfileId ?? "")|\(model.library.count)") {
             await recs.load(library: model.library, profileId: model.activeProfileId)
@@ -100,7 +115,7 @@ struct TVHomeView: View {
         }
         .onAppear {
             if hero == nil {
-                hero = recs.heroCandidates.first ?? model.continueWatching.first?.asMeta ?? home.rows.first?.items.first
+                hero = recs.heroCandidates.first ?? model.continueWatching.first?.asMeta ?? firstShown(home.rows.first?.items ?? [])
             }
         }
     }
@@ -227,5 +242,32 @@ struct TVContinueCard: View {
                     if isFocused { onFocus(entry.asMeta) }
                 }
         }
+    }
+}
+
+/// Live Sports on Home when no list has games right now, so the section stays reachable with the remote.
+struct TVLiveSportsLink: View {
+    /// How many sports lists Home tries for its row.
+    static let tries = 4
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Live Sports").font(.title3.weight(.semibold))
+            NavigationLink(value: TVRoute.liveSports) {
+                HStack(spacing: 20) {
+                    Image(systemName: "sportscourt.fill").font(.system(size: 40, weight: .semibold))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("No games listed right now").font(.headline)
+                        Text("Open Live Sports").font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 36)
+                .frame(width: TVSize.landscapeWidth * 1.6, height: TVSize.landscapeWidth * 9 / 16, alignment: .leading)
+                .background(Color(white: 0.16))
+            }
+            .buttonStyle(.card)
+            .padding(.vertical, 36)
+        }
+        .focusSection()
     }
 }

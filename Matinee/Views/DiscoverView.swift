@@ -36,7 +36,7 @@ struct DiscoverView: View {
     private var sources: [Source] {
         model.addons.flatMap { addon in
             addon.manifest.catalogs
-                .filter { $0.requiredExtras.isSubset(of: ["genre"]) && !($0.requiredExtras.contains("genre") && $0.genres.isEmpty) }
+                .filter(\.isDiscoverable)
                 .map { Source(addon: addon, catalog: $0) }
         }
     }
@@ -80,9 +80,16 @@ struct DiscoverView: View {
 
     // MARK: View
 
+    private var title: String {
+        switch type {
+        case "movie": return "Movies"
+        case "series": return "TV Shows"
+        default: return "Browse"
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            TopBar()
             if sources.isEmpty {
                 Spacer()
                 if model.addons.isEmpty {
@@ -91,6 +98,13 @@ struct DiscoverView: View {
                     EmptyStateView(symbol: "square.grid.3x3", title: "Nothing to discover",
                                    message: "None of your addons have browsable catalogs. Add Cinemeta in Profile → Add-ons.")
                 }
+                Spacer()
+            } else if currentSource == nil {
+                // Opened for a type none of the addons list (a movie-only or series-only provider).
+                Spacer()
+                EmptyStateView(symbol: "square.grid.3x3",
+                               title: type == "series" ? "No TV shows to browse" : "No movies to browse",
+                               message: "None of your addons list \(type == "series" ? "TV shows" : "movies"). Add one in Profile → Add-ons.")
                 Spacer()
             } else {
                 filters
@@ -123,7 +137,9 @@ struct DiscoverView: View {
             }
         }
         .background(Theme.background)
-        .toolbar(.hidden, for: .navigationBar)
+        // Always pushed from Home or Profile: a normal bar gives it a visible Back button.
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $sheet) { which in
             switch which {
             case .type:

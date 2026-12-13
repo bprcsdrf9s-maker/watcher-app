@@ -310,8 +310,12 @@ final class RecommendationsModel {
     }
 
     /// "Not Interested": saved for this profile and taken out of every row right away.
+    /// Bumped on every Not Interested, so views that filter by it redraw.
+    private(set) var dismissals = 0
+
     func notInterested(_ meta: MetaItem, profileId: String?) {
         NotInterested.add(id: meta.id, type: meta.type, profile: profileId)
+        dismissals += 1
         let drop: (MetaItem) -> Bool = { $0.id == meta.id }
         charts = charts.compactMap { row in
             let keep = row.items.filter { !drop($0) }

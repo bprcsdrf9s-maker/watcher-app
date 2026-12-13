@@ -12,7 +12,10 @@ struct HomeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var picks: [MetaItem] {
-        var seen = Set<String>()
+        // Titles this profile marked Not Interested never come back here, including through the catalog
+        // fallback. Reading `dismissals` redraws the banner when one is dismissed.
+        _ = recs.dismissals
+        var seen = NotInterested.ids(profile: model.activeProfileId)
         let pool = recs.heroCandidates + home.rows.prefix(2).flatMap { $0.items.prefix(6) }
         return Array(pool.filter {
             ($0.backdrop != nil || $0.poster != nil) && !$0.isLive && seen.insert($0.id).inserted
@@ -199,6 +202,8 @@ extension View {
 struct HeroBanner: View {
     let meta: MetaItem
     @Environment(AppModel.self) private var model
+    /// Read here so the Play/Resume label follows the setting.
+    @AppStorage(Pref.resumeAutomatically) private var resumeOn = true
     @Environment(\.sizing) private var sizing
     @Environment(\.verticalSizeClass) private var vertical
 
@@ -228,8 +233,13 @@ struct HeroBanner: View {
         let entry = model.entry(for: meta.id)
         let saved = entry?.isInLibrary == true
         let next = meta.type == "series" ? "first" : meta.playableVideoId
-        let resume = entry?.isInContinueWatching == true ? (entry?.videoId ?? next) : next
-        let started = entry?.isInContinueWatching == true && (entry?.timeOffset ?? 0) > 1
+        let inProgress = entry?.isInContinueWatching == true
+        let resume = inProgress ? (entry?.videoId ?? next) : next
+        // "Resume" only when Play will really start from the saved point: the setting is on and the
+        // saved time isn't past the credits. The player makes the same check.
+        var saved = StreamTarget(meta: meta, video: nil)
+        saved.savedVideoId = inProgress ? entry?.videoId : nil
+        let started = resumeOn && inProgress && model.startPosition(for: saved) > 0
         return HStack(spacing: 12) {
             NavigationLink(value: Route.meta(meta, autoplayVideoId: resume)) {
                 Label(started ? "Resume" : "Play", systemImage: "play.fill")
@@ -261,11 +271,16 @@ private struct WatcherExplore: View {
             Text("Explore").font(.title3.bold()).padding(.horizontal, sizing.hPad).accessibilityAddTraits(.isHeader)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
-                    NavigationLink { DiscoverView(initialType: "movie") } label: {
-                        tile("Movies", symbol: "film.fill", tint: .indigo)
+                    // Only types an addon can actually list, so neither tile opens a blank page.
+                    if model.canDiscover("movie") {
+                        NavigationLink { DiscoverView(initialType: "movie") } label: {
+                            tile("Movies", symbol: "film.fill", tint: .indigo)
+                        }
                     }
-                    NavigationLink { DiscoverView(initialType: "series") } label: {
-                        tile("TV Shows", symbol: "tv.fill", tint: .blue)
+                    if model.canDiscover("series") {
+                        NavigationLink { DiscoverView(initialType: "series") } label: {
+                            tile("TV Shows", symbol: "tv.fill", tint: .blue)
+                        }
                     }
                     if !model.sportsCatalogs.isEmpty {
                         NavigationLink(value: Route.liveSports) {

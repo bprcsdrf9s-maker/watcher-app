@@ -84,7 +84,9 @@ struct TVTabs: View {
         }
         .onChange(of: model.remotePlay) { _, item in
             guard let item else { return }
-            let vid = model.entry(for: item.id)?.videoId ?? (item.type == "series" ? "first" : item.playableVideoId)
+            // A game that hasn't started opens its details (with the start time) instead of playing.
+            let vid: String? = item.startsLater ? nil
+                : model.entry(for: item.id)?.videoId ?? (item.type == "series" ? "first" : item.playableVideoId)
             paths[selection, default: NavigationPath()].append(TVRoute.meta(item, autoplayVideoId: vid))
             model.remotePlay = nil
         }

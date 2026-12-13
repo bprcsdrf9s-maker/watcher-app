@@ -155,6 +155,10 @@ struct ManifestCatalog: Decodable, Hashable {
 
     /// Catalogs that load with no extra parameters are the ones shown on Home.
     var isBoard: Bool { requiredExtras.isEmpty }
+    /// Discover (Movies, TV Shows) can show it: it needs nothing, or only a genre it lists.
+    var isDiscoverable: Bool {
+        requiredExtras.isSubset(of: ["genre"]) && !(requiredExtras.contains("genre") && genres.isEmpty)
+    }
     /// Live sports and events: shown in the Live Sports section instead of as Home rows.
     var isSports: Bool { ["sport", "sports", "events"].contains(type.lowercased()) }
     /// A "Live Now" style list, shown first.
@@ -292,10 +296,35 @@ struct MetaItem: Decodable, Identifiable, Hashable {
         return next
     }
 
+    /// The episode a saved video id points to. The exact id first; if the addon has since renamed its
+    /// episodes, the one episode with the same season and episode number. `ambiguous` is true when
+    /// several episodes share that number, so the person should pick.
+    func episode(savedAs savedId: String?) -> (video: Video?, ambiguous: Bool) {
+        guard let savedId, !savedId.isEmpty else { return (nil, false) }
+        if let exact = videos.first(where: { $0.id == savedId }) { return (exact, false) }
+        guard let number = Self.seasonEpisode(savedId) else { return (nil, false) }
+        let matches = videos.filter { $0.season == number.season && $0.episode == number.episode }
+        if matches.count == 1 { return (matches[0], false) }
+        return (nil, matches.count > 1)
+    }
+
+    /// Season and episode from a video id like tt0903747:2:5.
+    static func seasonEpisode(_ videoId: String) -> (season: Int, episode: Int)? {
+        let parts = videoId.split(separator: ":")
+        guard parts.count >= 3, let s = Int(parts[parts.count - 2]), let e = Int(parts[parts.count - 1]) else { return nil }
+        return (s, e)
+    }
+
     /// The video id to request streams for when the item has no episodes.
     var playableVideoId: String { defaultVideoId ?? id }
     /// Live sports, events and TV channels: they play right away and never go into Continue Watching.
     var isLive: Bool { ["sport", "sports", "events", "tv", "channel"].contains(type.lowercased()) }
+    /// A scheduled game that hasn't started: the provider gave a future start time and didn't mark it live.
+    /// These open their details page instead of playing.
+    var startsLater: Bool {
+        guard let event, !event.live, let kickoff = event.kickoff else { return false }
+        return kickoff > Date()
+    }
 
     /// Wide artwork: the addon's background, or Stremio's image service for IMDb titles.
     var backdrop: URL? {

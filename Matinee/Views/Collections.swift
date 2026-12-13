@@ -136,7 +136,8 @@ struct LiveSportsRow: View {
     @State private var live = HomeModel()
 
     var body: some View {
-        let catalogs = Array(model.sportsCatalogs.prefix(1))
+        // The first sports list that has games: an empty or offline list falls through to the next.
+        let catalogs = Array(model.sportsCatalogs.prefix(4))
         Group {
             if let row = live.rows.first, !row.items.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {

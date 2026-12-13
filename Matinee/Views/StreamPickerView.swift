@@ -19,7 +19,7 @@ struct StreamPickerView: View {
     private var loadingCount: Int { streams.groups.filter(\.loading).count }
 
     private var resumeAt: Double? {
-        model.resumePosition(itemId: target.meta.id, videoId: target.videoId)
+        model.resumePosition(itemId: target.meta.id, videoId: target.resumeVideoId)
     }
 
     var body: some View {

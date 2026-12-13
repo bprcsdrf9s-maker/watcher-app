@@ -369,7 +369,7 @@ struct WatcherStill: View {
 
     var body: some View {
         let item = TitleDetails.shared.enriched(entry.asMeta)
-        let still = item.videos.first(where: { $0.id == entry.videoId })?.thumbnail
+        let still = item.episode(savedAs: entry.videoId).video?.thumbnail
         let wide = item.backdrop ?? item.poster
         RemoteImage(url: still ?? wide, fallback: still == nil ? item.poster : wide)
             .accessibilityHidden(true)

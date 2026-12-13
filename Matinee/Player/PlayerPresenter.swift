@@ -207,7 +207,8 @@ final class PlaybackSession {
               !recovering, let start = upNextStart, !finished,
               account?.key == model?.currentAccount?.key else { return }
         // Find the next episode's stream a minute early, so it starts the moment it's needed.
-        if position >= start - 60, nextLookup == nil, let target = request.nextTarget, let model {
+        if position >= start - 60, nextLookup == nil, let target = request.nextTarget, target.video?.isUpcoming != true,
+           let model {
             nextLookup = Task { @MainActor [weak self] in
                 let next = await UpNext.request(for: target, model: model)
                 self?.nextRequest = next
@@ -975,9 +976,7 @@ enum UpNext {
         let videoId = target.videoId
         // Live sports and channels start at the live edge and never go into Continue Watching.
         let live = target.meta.isLive
-        let shouldResume = !live && !restart && UserDefaults.standard.bool(forKey: Pref.resumeAutomatically)
-        let position = shouldResume ? model.resumePosition(itemId: target.meta.id, videoId: videoId,
-                                                          includeLocal: includeLocal) ?? 0 : 0
+        let position = model.startPosition(for: target, restart: restart, includeLocal: includeLocal)
         var candidates = streams.groups.flatMap(\.streams).filter(\.isWorking)
         var choices: [PlaybackRequest] = []
         while choices.count < 4, let stream = BestStream.pick(candidates), let url = stream.playURL {

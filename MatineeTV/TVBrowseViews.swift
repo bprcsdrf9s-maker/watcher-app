@@ -71,7 +71,7 @@ struct TVDiscoverView: View {
     private var sources: [Source] {
         model.addons.flatMap { addon in
             addon.manifest.catalogs
-                .filter { $0.requiredExtras.isSubset(of: ["genre"]) && !($0.requiredExtras.contains("genre") && $0.genres.isEmpty) }
+                .filter(\.isDiscoverable)
                 .map { Source(addon: addon, catalog: $0) }
         }
     }
@@ -407,6 +407,13 @@ struct TVLiveSportsView: View {
                                    message: model.sportsCatalogs.isEmpty
                                        ? "None of your addons list sports. Add a sports addon from Watcher on your phone (Profile → Add-ons)."
                                        : "Nothing is listed right now. Check back closer to game time.")
+                    if !model.sportsCatalogs.isEmpty {
+                        // Something to focus, so the page never looks stuck.
+                        Button("Check Again") {
+                            Task { await sports.load(model.sportsCatalogs, force: true) }
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
                 }
             }
             .padding(.bottom, 60)

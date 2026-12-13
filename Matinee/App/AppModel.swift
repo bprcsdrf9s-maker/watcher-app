@@ -534,6 +534,11 @@ final class AppModel {
         }
     }
 
+    /// True when some addon has a Movies or TV Shows list Discover can open for this type.
+    func canDiscover(_ type: String) -> Bool {
+        addons.contains { $0.manifest.catalogs.contains { $0.type == type && $0.isDiscoverable } }
+    }
+
     /// Sports catalogs for the Live Sports section: one of each (the same addon installed twice
     /// lists them twice), with "Live Now" lists first.
     var sportsCatalogs: [(addon: AddonDescriptor, catalog: ManifestCatalog)] {
@@ -542,7 +547,8 @@ final class AppModel {
         var others: [(addon: AddonDescriptor, catalog: ManifestCatalog)] = []
         for addon in addons {
             for catalog in addon.manifest.catalogs where catalog.isBoard && catalog.isSports {
-                let key: String = catalog.type + "|" + catalog.id + "|" + (catalog.name ?? "")
+                // The provider is part of the key: two providers can both call their list "live".
+                let key: String = addon.manifest.id + "|" + catalog.type + "|" + catalog.id
                 guard seen.insert(key).inserted else { continue }
                 if catalog.isLiveNow { live.append((addon: addon, catalog: catalog)) }
                 else { others.append((addon: addon, catalog: catalog)) }
@@ -703,6 +709,13 @@ final class AppModel {
     /// Where to resume a video: the synced position if Stremio's library is on this video, else the local one.
     /// `includeLocal: false` ignores this device's own resume points (Next Episode starts at the beginning
     /// unless Stremio itself has that episode in progress).
+    /// Where Play starts `target`, in seconds: its saved position when Resume Where I Left Off is on and
+    /// the position is usable (not past the credits), else 0. The Play/Resume label asks the same question.
+    func startPosition(for target: StreamTarget, restart: Bool = false, includeLocal: Bool = true) -> Double {
+        guard !target.meta.isLive, !restart, UserDefaults.standard.bool(forKey: Pref.resumeAutomatically) else { return 0 }
+        return resumePosition(itemId: target.meta.id, videoId: target.resumeVideoId, includeLocal: includeLocal) ?? 0
+    }
+
     func resumePosition(itemId: String?, videoId: String, includeLocal: Bool = true) -> Double? {
         let profile = activeProfileId
         let syncing = UserDefaults.standard.bool(forKey: Pref.syncProgress)

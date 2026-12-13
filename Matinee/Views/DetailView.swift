@@ -7,6 +7,8 @@ struct DetailView: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.sizing) private var sizing
+    /// Read here so the Play/Resume label follows the setting.
+    @AppStorage(Pref.resumeAutomatically) private var resumeOn = true
 
     @State private var meta: MetaItem?
     @State private var loaded = false
@@ -16,7 +18,7 @@ struct DetailView: View {
     @State private var restart = false
     private func playTitle(_ choice: StreamTarget, fromStart: Bool = false) {
         restart = fromStart
-        if Pref.manual || choice.video?.isUpcoming == true { target = choice }
+        if Pref.manual || choice.video?.isUpcoming == true || choice.meta.startsLater || kickoff != nil { target = choice }
         else { quick = choice }
     }
 
@@ -99,6 +101,11 @@ struct DetailView: View {
                          logoHeight: sizing.regular ? 108 : 76)
                 .frame(maxWidth: sizing.regular ? 420 : 300, alignment: .leading)
             metaLine
+            if let kickoff {
+                Label("Starts \(kickoff.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute()))",
+                      systemImage: "clock")
+                    .font(.subheadline.weight(.semibold))
+            }
             actionButtons
         }
         .padding(.horizontal, sizing.hPad)
@@ -126,7 +133,7 @@ struct DetailView: View {
     private var actionButtons: some View {
         HStack(spacing: 12) {
             Button {
-                playTitle(StreamTarget(meta: current, video: resumeVideo))
+                playTitle(primaryTarget)
             } label: {
                 Label(primaryLabel, systemImage: "play.fill")
                     .font(.headline)
@@ -142,10 +149,10 @@ struct DetailView: View {
             Menu {
                 Button("Choose Stream") {
                     restart = false
-                    target = StreamTarget(meta: current, video: resumeVideo)
+                    target = primaryTarget
                 }
                 Button("Start Over") {
-                    playTitle(StreamTarget(meta: current, video: resumeVideo), fromStart: true)
+                    playTitle(primaryTarget, fromStart: true)
                 }
                 if let entry, entry.isInContinueWatching {
                     Button("Mark as Watched") { model.markFinished(entry) }
@@ -245,18 +252,19 @@ struct DetailView: View {
             .scrollClipDisabled()
 
             LazyVStack(alignment: .leading, spacing: 16) {
+                let savedEpisode = current.episode(savedAs: entry?.videoId).video?.id
                 ForEach(current.sortedVideos.filter { ($0.season ?? 0) == season }) { video in
                     Button {
-                        playTitle(StreamTarget(meta: current, video: video))
+                        playTitle(StreamTarget(meta: current, video: video, saved: entry?.videoId))
                     } label: {
                         EpisodeRow(video: video,
-                                   progress: entry?.videoId == video.id ? entry?.progress : nil,
+                                   progress: savedEpisode == video.id ? entry?.progress : nil,
                                    regular: sizing.regular)
                     }
                     .buttonStyle(.plain)
                     .contextMenu {
                         Button {
-                            playTitle(StreamTarget(meta: current, video: video))
+                            playTitle(StreamTarget(meta: current, video: video, saved: entry?.videoId))
                         } label: {
                             Label(video.isUpcoming ? "Find Streams" : "Play", systemImage: "play.fill")
                         }
@@ -270,30 +278,38 @@ struct DetailView: View {
 
     // MARK: Play button
 
-    /// The episode to continue: the library's current one, else the first regular episode.
+    /// The episode to continue: the library's current one (matched by season and episode if the addon
+    /// renamed it), else the first regular episode.
     private var resumeVideo: Video? {
         guard current.hasEpisodes else { return nil }
-        if let vid = entry?.videoId, let v = current.videos.first(where: { $0.id == vid }) { return v }
+        if let v = current.episode(savedAs: entry?.videoId).video { return v }
         return current.sortedVideos.first { ($0.season ?? 0) > 0 } ?? current.sortedVideos.first
     }
 
     private var primaryTarget: StreamTarget {
-        StreamTarget(meta: current, video: resumeVideo)
+        StreamTarget(meta: current, video: resumeVideo, saved: entry?.videoId)
+    }
+
+    /// A game's start time while it's still ahead.
+    private var kickoff: Date? {
+        guard let event = current.event ?? preview.event, !event.live,
+              let start = event.kickoff, start > Date() else { return nil }
+        return start
     }
 
     private var primaryLabel: String {
-        if current.event?.live == true { return "Watch Live" }
-        if let v = resumeVideo {
-            let started = entry?.videoId == v.id && (entry?.timeOffset ?? 0) > 1
-            return "\(started ? "Resume" : "Play") \(v.episodeLabel)"
-        }
-        if let entry, entry.progress > 0 { return "Resume" }
-        return "Play"
+        if (current.event ?? preview.event)?.live == true { return "Watch Live" }
+        // Resume only when Play really starts from the saved point (setting on, not past the credits).
+        let resumes = resumeOn && model.startPosition(for: primaryTarget) > 0
+        if let v = resumeVideo { return "\(resumes ? "Resume" : "Play") \(v.episodeLabel)" }
+        return resumes ? "Resume" : "Play"
     }
 
     // MARK: Loading
 
     private func load() async {
+        // A game that hasn't started opens its details with the start time instead of playing.
+        if preview.startsLater { didAutoplay = true }
         if !didAutoplay, let requested = autoplayVideoId, preview.type == "movie" || preview.isLive {
             didAutoplay = true
             var movie = current
@@ -314,8 +330,12 @@ struct DetailView: View {
         }
         if !Task.isCancelled, !didAutoplay, let vid = autoplayVideoId {
             didAutoplay = true
-            if let video = current.videos.first(where: { $0.id == vid }) {
-                playTitle(StreamTarget(meta: current, video: video), fromStart: startAtBeginning)
+            let saved = current.episode(savedAs: vid)
+            if let video = saved.video {
+                playTitle(StreamTarget(meta: current, video: video, saved: vid), fromStart: startAtBeginning)
+            } else if saved.ambiguous {
+                // Several episodes share the saved number: open that season so the person picks.
+                if let number = MetaItem.seasonEpisode(vid) { season = number.season }
             } else if current.hasEpisodes, vid == "first", let first = resumeVideo {
                 playTitle(StreamTarget(meta: current, video: first), fromStart: startAtBeginning)
             } else if !current.hasEpisodes && current.type != "series" {

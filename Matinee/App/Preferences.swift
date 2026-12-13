@@ -31,7 +31,8 @@ enum Pref {
     static let remember = "watcher.remember"
     static var manual: Bool { UserDefaults.standard.string(forKey: playMode) == "manual" }
     static func playID(_ meta: MetaItem) -> String? {
-        (meta.type == "movie" || meta.isLive) && UserDefaults.standard.string(forKey: playMode) != "details"
+        // A game with a future start time isn't live yet: open its details instead of looking for streams.
+        (meta.type == "movie" || meta.isLive) && !meta.startsLater && UserDefaults.standard.string(forKey: playMode) != "details"
             ? meta.playableVideoId : nil
     }
     static let engine = "player.engine"
