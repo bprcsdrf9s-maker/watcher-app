@@ -4,6 +4,7 @@ import SwiftUI
 struct TVDetailView: View {
     let preview: MetaItem
     let autoplayVideoId: String?
+    var startAtBeginning = false
 
     @Environment(AppModel.self) private var model
 
@@ -70,15 +71,8 @@ struct TVDetailView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 20) {
-            if let logo = current.logo {
-                RemoteImage(url: logo, contentMode: .fit)
-                    .frame(maxWidth: 640, maxHeight: 200, alignment: .leading)
-                    .accessibilityLabel(current.name)
-            } else {
-                Text(current.name)
-                    .font(.system(size: 72, weight: .heavy))
-                    .lineLimit(2)
-            }
+            WatcherTitle(meta: current, size: 68, logoHeight: 174)
+                .frame(maxWidth: 700, alignment: .leading)
 
             let line = TVText.metaLine(current)
             if !line.isEmpty {
@@ -113,10 +107,10 @@ struct TVDetailView: View {
                     .font(.callout)
                     .foregroundStyle(.tertiary)
             }
-            if let entry, entry.progress > 0, !current.hasEpisodes {
+            if let entry, entry.isInContinueWatching, entry.timeOffset > 1, entry.progress > 0 {
                 HStack(spacing: 16) {
                     ProgressLine(value: entry.progress).frame(width: 300)
-                    Text("\(Format.clock(entry.resumeSeconds)) watched")
+                    Text(entry.watcherTimeLabel)
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -129,6 +123,8 @@ struct TVDetailView: View {
                         .padding(.horizontal, 20)
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(.white)
+                .foregroundStyle(.black)
                 .focused($playFocused)
                 .disabled(preview.type == "series" && (!loaded || resumeVideo == nil))
 
@@ -151,7 +147,7 @@ struct TVDetailView: View {
                     model.toggleLibrary(LibrarySeed(current))
                 } label: {
                     let saved = entry?.isInLibrary ?? false
-                    Label(saved ? "In Library" : "Add to Library", systemImage: saved ? "checkmark" : "plus")
+                    Label(saved ? "In My List" : "My List", systemImage: saved ? "checkmark" : "plus")
                 }
             }
             .padding(.top, 10)
@@ -159,7 +155,7 @@ struct TVDetailView: View {
             if !loaded {
                 ProgressView().padding(.top, 10)
             } else if meta == nil {
-                Label("No addon had details for this title.", systemImage: "exclamationmark.triangle")
+                Label("Full details are unavailable right now.", systemImage: "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
@@ -215,6 +211,7 @@ struct TVDetailView: View {
     }
 
     private var primaryLabel: String {
+        if current.event?.live == true { return "Watch Live" }
         if let v = resumeVideo {
             let started = entry?.videoId == v.id && (entry?.timeOffset ?? 0) > 1
             return "\(started ? "Resume" : "Play") \(v.episodeLabel)"
@@ -234,7 +231,7 @@ struct TVDetailView: View {
             } else if movie.defaultVideoId == nil, let entry, entry.isInContinueWatching {
                 movie.defaultVideoId = entry.videoId
             }
-            playTitle(StreamTarget(meta: movie, video: nil))
+            playTitle(StreamTarget(meta: movie, video: nil), fromStart: startAtBeginning)
         }
         if meta == nil {
             meta = await AddonClient.meta(addons: model.addons, type: preview.type, id: preview.id)
@@ -246,11 +243,11 @@ struct TVDetailView: View {
         if !Task.isCancelled, !didAutoplay, let vid = autoplayVideoId {
             didAutoplay = true
             if let video = current.videos.first(where: { $0.id == vid }) {
-                playTitle(StreamTarget(meta: current, video: video))
+                playTitle(StreamTarget(meta: current, video: video), fromStart: startAtBeginning)
             } else if current.hasEpisodes, vid == "first", let first = resumeVideo {
-                playTitle(StreamTarget(meta: current, video: first))
+                playTitle(StreamTarget(meta: current, video: first), fromStart: startAtBeginning)
             } else if !current.hasEpisodes && current.type != "series" {
-                playTitle(StreamTarget(meta: current, video: nil))
+                playTitle(StreamTarget(meta: current, video: nil), fromStart: startAtBeginning)
             }
         }
     }

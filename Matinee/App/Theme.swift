@@ -16,6 +16,10 @@ enum Theme {
 /// Places the app navigates to from any tab.
 enum Route: Hashable {
     case poster(MetaItem)
+    #if os(iOS)
+    case zoomPoster(MetaItem, Namespace.ID)
+    #endif
+    case restart(MetaItem, videoId: String)
     case meta(MetaItem, autoplayVideoId: String? = nil)
     case catalog(addonUrl: String, type: String, id: String, title: String)
     case search
@@ -28,6 +32,11 @@ extension View {
     func withMatineeDestinations() -> some View {
         navigationDestination(for: Route.self) { route in
             switch route {
+            case let .restart(meta, videoId):
+                DetailView(preview: meta, autoplayVideoId: videoId, startAtBeginning: true)
+            case let .zoomPoster(meta, scope):
+                DetailView(preview: meta, autoplayVideoId: Pref.playID(meta))
+                    .navigationTransition(.zoom(sourceID: meta.id, in: scope))
             case let .poster(meta):
                 DetailView(preview: meta, autoplayVideoId: Pref.playID(meta))
             case let .meta(meta, videoId):

@@ -96,6 +96,7 @@ struct MainTabs: View {
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .background(Theme.background.ignoresSafeArea())
+        .sensoryFeedback(.selection, trigger: selection)
         .onChange(of: selection) { _, tab in opened.insert(tab) }
         .onChange(of: model.pendingDetail) { _, item in
             guard let item else { return }

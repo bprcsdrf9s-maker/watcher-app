@@ -4,20 +4,25 @@ struct ResumeCard: View {
     let entry: LibraryEntry
     let width: CGFloat
     var body: some View {
-        let meta = entry.asMeta
         VStack(alignment: .leading, spacing: 6) {
             Color.clear.frame(width: width, height: width * 9 / 16)
-                .overlay { RemoteImage(url: meta.backdrop ?? entry.poster, placeholderText: entry.name, fallback: entry.poster) }
-                .overlay { Color.black.opacity(0.15) }
-                .overlay { Image(systemName: "play.circle.fill").font(.largeTitle).shadow(radius: 6) }
-                .overlay(alignment: .bottom) { ProgressLine(value: entry.progress).padding(10) }
+                .overlay { WatcherStill(entry: entry) }
+                .overlay {
+                    LinearGradient(colors: [.clear, .black.opacity(0.76)], startPoint: .center, endPoint: .bottom)
+                }
+                .overlay(alignment: .bottomLeading) {
+                    HStack(spacing: 9) {
+                        Image(systemName: "play.fill").font(.caption.bold()).foregroundStyle(.white)
+                        if entry.timeOffset > 1 && entry.progress > 0 {
+                            ProgressLine(value: entry.progress)
+                        }
+                    }.padding(10)
+                }
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             Text(entry.name).font(.subheadline.bold()).lineLimit(1)
             HStack {
                 if let ep = entry.episodeLabel { Text(ep) }
-                if entry.duration > entry.timeOffset && entry.timeOffset > 1 {
-                    Text("\(max(1, Int(ceil((entry.duration - entry.timeOffset) / 60000)))) min left")
-                } else { Text("Up next") }
+                Text(entry.watcherTimeLabel)
             }.font(.caption).foregroundStyle(.secondary)
         }
         .frame(width: width, alignment: .leading)
@@ -94,7 +99,7 @@ struct LiveSportsView: View {
                                   destination: .catalog(addonUrl: row.addon.transportUrl, type: row.catalog.type,
                                                         id: row.catalog.id, title: row.catalog.pickerName(addonName: row.addon.manifest.name)))
                             .padding(.horizontal, sizing.hPad)
-                        PosterRow(items: row.items)
+                        WatcherSportsRow(items: row.items)
                     }
                 }
                 if sports.loading {
@@ -136,7 +141,7 @@ struct LiveSportsRow: View {
             if let row = live.rows.first, !row.items.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     RowHeader(title: "Live Sports", destination: .liveSports).padding(.horizontal, sizing.hPad)
-                    PosterRow(items: Array(row.items.prefix(20)))
+                    WatcherSportsRow(items: Array(row.items.prefix(20)))
                 }
             }
         }
@@ -147,6 +152,26 @@ struct LiveSportsRow: View {
                 do { try await Task.sleep(for: .seconds(120)) } catch { return }
                 await live.load(catalogs, force: true)
             }
+        }
+    }
+}
+
+struct WatcherSportsRow: View {
+    let items: [MetaItem]
+    @Environment(AppModel.self) private var model
+    @Environment(\.sizing) private var sizing
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(spacing: 12) {
+                ForEach(items) { item in
+                    NavigationLink(value: Route.poster(item)) {
+                        WatcherEventArt(meta: item, width: sizing.regular ? 340 : 264)
+                    }
+                    .buttonStyle(.plain)
+                    .titlePreviewMenu(item, model: model)
+                }
+            }.padding(.horizontal, sizing.hPad)
         }
     }
 }

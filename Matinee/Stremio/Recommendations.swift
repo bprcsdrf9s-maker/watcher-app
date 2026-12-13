@@ -180,7 +180,9 @@ final class RecommendationsModel {
     /// Rows in display order, after Continue Watching.
     var leadingRows: [Row] {
         var rows: [Row] = []
-        if !recommended.isEmpty { rows.append(Row(id: "rec", title: "Recommended for You", items: recommended)) }
+        var seen = Set<String>()
+        let picks = recommended.filter { seen.insert($0.id).inserted }
+        if !picks.isEmpty { rows.append(Row(id: "rec", title: "Recommended for You", items: picks)) }
         return rows
     }
 
@@ -189,7 +191,9 @@ final class RecommendationsModel {
         if !trending.isEmpty { rows.append(Row(id: "trending", title: "Trending Now", items: trending)) }
         if !newForYou.isEmpty { rows.append(Row(id: "new", title: "New for You", items: newForYou)) }
         if !hiddenGems.isEmpty { rows.append(Row(id: "gems", title: "Hidden Gems", items: hiddenGems)) }
+        // Preserve the actual chart rankings and avoid repeats in the later suggestions.
         var seen = Set(recommended.map(\.id))
+        for row in charts { seen.formUnion(row.items.map(\.id)) }
         return (rows + becauseYouWatched).compactMap { row in
             let fresh = row.items.filter { seen.insert($0.id).inserted }
             return fresh.isEmpty ? nil : Row(id: row.id, title: row.title, items: fresh)

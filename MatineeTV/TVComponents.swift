@@ -30,6 +30,8 @@ struct TVPosterArt: View {
             .aspectRatio(1 / meta.posterAspect, contentMode: .fit)
             .frame(width: width)
             .overlay { RemoteImage(url: meta.poster, placeholderText: meta.name) }
+            .clipped()
+            .watcherFocusRing(focused)
             .overlay(alignment: .topLeading) {
                 if watched { WatchedBadge().scaleEffect(1.4).padding(14) }
             }
@@ -56,15 +58,26 @@ struct TVPosterLink: View {
     var width: CGFloat? = nil
     var progress: Double? = nil
     var onFocus: ((MetaItem) -> Void)? = nil
+    var sports = false
+    var memory: WatcherTVMemory? = nil
+    private func remember(_ item: MetaItem) {
+        memory?.remember(item)
+        onFocus?(item)
+    }
+
     /// Recommendation rows pass this: press and hold Select for "Not Interested".
     var onNotInterested: ((MetaItem) -> Void)? = nil
 
     var body: some View {
         let link = NavigationLink(value: route ?? .poster(meta)) {
-            TVPosterArt(meta: meta, width: width, progress: progress, onFocus: onFocus)
+            if sports {
+                WatcherTVEvent(meta: meta, onFocus: remember)
+            } else {
+                TVPosterArt(meta: meta, width: width, progress: progress, onFocus: remember)
+            }
         }
         .buttonStyle(.card)
-        link.onPlayPauseCommand { model.remotePlay = meta }
+        link.watcherPreferred(memory, item: meta).onPlayPauseCommand { model.remotePlay = meta }
             .contextMenu {
                 NavigationLink(value: TVRoute.meta(meta)) { Label("Details", systemImage: "info.circle") }
                 Button { model.toggleLibrary(LibrarySeed(meta)) } label: {
@@ -106,6 +119,8 @@ struct TVPosterRow: View {
     let title: String
     let items: [MetaItem]
     var seeAll: TVRoute? = nil
+    var sports = false
+    var memory: WatcherTVMemory? = nil
     var onFocus: ((MetaItem) -> Void)? = nil
     var onNotInterested: ((MetaItem) -> Void)? = nil
 
@@ -121,10 +136,11 @@ struct TVPosterRow: View {
                             RankNumber(number: rank + 1)
                         }
                         TVPosterLink(meta: meta, width: TVSize.width(for: meta), onFocus: onFocus,
-                                     onNotInterested: onNotInterested)
+                                     sports: sports, memory: memory, onNotInterested: onNotInterested)
                     }
                     if let seeAll, let first = items.first {
-                        TVSeeAllCard(route: seeAll, width: TVSize.width(for: first), aspect: 1 / first.posterAspect)
+                        TVSeeAllCard(route: seeAll, width: sports ? TVSize.landscapeWidth : TVSize.width(for: first),
+                                     aspect: sports ? 16.0 / 9.0 : 1 / first.posterAspect)
                     }
                 }
                 .padding(.vertical, 36)
@@ -141,6 +157,7 @@ struct TVPosterRow: View {
 struct TVBackdrop: View {
     let meta: MetaItem?
     var dim: Double = 0.55
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
@@ -160,7 +177,7 @@ struct TVBackdrop: View {
             }
         }
         .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.45), value: meta?.id)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: meta?.id)
     }
 }
 
@@ -207,5 +224,49 @@ enum TVText {
         guard let parts = videoId?.split(separator: ":"), parts.count >= 3,
               let s = Int(parts[parts.count - 2]), let e = Int(parts[parts.count - 1]) else { return nil }
         return "S\(s) E\(e)"
+    }
+}
+
+/// Prefer the same shelf and item on return, leaving actual navigation to the tvOS focus engine.
+struct WatcherTVMemory {
+    let scope: Namespace.ID
+    @Binding var key: String?
+    let row: String
+
+    func token(_ item: MetaItem) -> String { "\(row)|\(item.type)|\(item.id)" }
+    func remember(_ item: MetaItem) { key = token(item) }
+}
+
+extension View {
+    @ViewBuilder
+    func watcherPreferred(_ memory: WatcherTVMemory?, item: MetaItem) -> some View {
+        if let memory {
+            self.prefersDefaultFocus(memory.key == memory.token(item), in: memory.scope)
+        } else { self }
+    }
+
+    // The native card supplies the lift. Draw the outline inside so the scroll view never clips it.
+    func watcherFocusRing(_ active: Bool) -> some View {
+        self.overlay {
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .strokeBorder(.white.opacity(active ? 0.92 : 0), lineWidth: 4)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+private struct WatcherTVEvent: View {
+    let meta: MetaItem
+    let onFocus: (MetaItem) -> Void
+    @Environment(\.isFocused) private var focused
+    var body: some View {
+        WatcherEventArt(meta: meta, width: TVSize.landscapeWidth)
+            .watcherFocusRing(focused)
+            .onChange(of: focused) { _, active in
+                if active {
+                    TVFocus.shared.meta = meta
+                    onFocus(meta)
+                }
+            }
     }
 }

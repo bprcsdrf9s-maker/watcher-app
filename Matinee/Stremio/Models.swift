@@ -174,6 +174,7 @@ struct MetaItem: Decodable, Identifiable, Hashable {
     var name: String
     var poster: URL?
     var background: URL?
+    var event: WatcherEvent? = nil
     var logo: URL?
     var posterShape: String?
     var description: String?
@@ -203,6 +204,9 @@ struct MetaItem: Decodable, Identifiable, Hashable {
         id = try c.decode(String.self, forKey: .id)
         type = c.flexibleString(.type) ?? "movie"
         name = c.flexibleString(.name) ?? ""
+        if ["sports", "sport", "events"].contains(type.lowercased()) {
+            event = try? WatcherEvent(from: decoder)
+        }
         poster = c.url(.poster)
         background = c.url(.background)
         logo = c.url(.logo)
@@ -493,5 +497,40 @@ enum ISODate {
     /// Same shape stremio-core writes: 2026-11-15T18:40:12.345Z
     static func string(_ date: Date) -> String {
         fractional.string(from: date)
+    }
+}
+
+/// Sports providers vary. Never infer a live game from its category or its scheduled time.
+struct WatcherEvent: Decodable {
+    let live: Bool
+    let kickoff: Date?
+    let homeLogo: URL?
+    let awayLogo: URL?
+
+    private enum CodingKeys: String, CodingKey {
+        case status, isLive, live, startTime, start, scheduledAt, released
+        case homeTeamLogo, awayTeamLogo, homeLogo, awayLogo
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let status = c.flexibleString(.status)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let flag = (try? c.decode(Bool.self, forKey: .isLive)) ?? (try? c.decode(Bool.self, forKey: .live))
+        let timestamp = c.flexibleString(.startTime) ?? c.flexibleString(.scheduledAt)
+            ?? c.flexibleString(.start) ?? c.flexibleString(.released)
+        let start = timestamp.flatMap(Self.startDate)
+        kickoff = start
+        let playing = ["live", "in progress", "in_progress", "inprogress"].contains(status)
+        let upcoming = start.map { $0 > Date() } ?? false
+        live = !upcoming && (flag ?? playing) && (status.isEmpty || playing)
+        homeLogo = c.url(.homeTeamLogo) ?? c.url(.homeLogo)
+        awayLogo = c.url(.awayTeamLogo) ?? c.url(.awayLogo)
+    }
+
+    private static func startDate(_ text: String) -> Date? {
+        if let parsed = ISODate.parse(text) { return parsed }
+        guard [10, 13].contains(text.count), text.allSatisfy({ $0.isNumber }),
+              let n = Double(text) else { return nil }
+        return Date(timeIntervalSince1970: text.count == 13 ? n / 1000 : n)
     }
 }

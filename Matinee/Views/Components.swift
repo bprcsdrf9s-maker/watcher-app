@@ -113,6 +113,9 @@ struct RowHeader: View {
 }
 
 struct PosterRow: View {
+    @Namespace private var artwork
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var leadingItem: String?
     let items: [MetaItem]
     var ranked = false
     /// Recommendation rows pass this to offer "Not Interested" in the long-press menu.
@@ -127,9 +130,11 @@ struct PosterRow: View {
                     if ranked, let index = items.firstIndex(where: { $0.id == meta.id }) {
                         RankNumber(number: index + 1)
                     }
-                    NavigationLink(value: Route.poster(meta)) {
+                    let destination = reduceMotion ? Route.poster(meta) : Route.zoomPoster(meta, artwork)
+                    NavigationLink(value: destination) {
                         PosterCard(meta: meta,
                                    width: meta.posterShape == "landscape" ? sizing.landscapeWidth : sizing.posterWidth)
+                            .matchedTransitionSource(id: meta.id, in: artwork)
                     }
                     .buttonStyle(.plain)
                     .titlePreviewMenu(meta, model: model) {
@@ -141,8 +146,10 @@ struct PosterRow: View {
                     }
                 }
             }
+            .scrollTargetLayout(isEnabled: !ranked)
             .padding(.horizontal, sizing.hPad)
         }
+        .scrollPosition(id: $leadingItem, anchor: .leading)
         .scrollClipDisabled()
     }
 }
@@ -293,6 +300,7 @@ struct FloatingTabBar: View {
     /// Tapping the current tab again: back to its first screen, or to the top if already there.
     var onReselect: (MainTab) -> Void = { _ in }
     @Namespace private var highlight
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 2) {
@@ -300,7 +308,7 @@ struct FloatingTabBar: View {
                 let selected = tab == selection
                 Button {
                     if selected { onReselect(tab) }
-                    withAnimation(.snappy(duration: 0.25)) { selection = tab }
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { selection = tab }
                 } label: {
                     VStack(spacing: 3) {
                         Image(systemName: selected ? tab.selectedSymbol : tab.symbol)

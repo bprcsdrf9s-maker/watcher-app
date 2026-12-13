@@ -4,6 +4,7 @@ import UIKit
 // Views used by both the iPhone/iPad app and the Apple TV app.
 
 struct RemoteImage: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let url: URL?
     var contentMode: ContentMode = .fill
     var placeholderText: String? = nil
@@ -11,7 +12,7 @@ struct RemoteImage: View {
     var fallback: URL? = nil
 
     var body: some View {
-        AsyncImage(url: url, transaction: Transaction(animation: .easeOut(duration: 0.2))) { phase in
+        AsyncImage(url: url, transaction: Transaction(animation: reduceMotion ? nil : .easeOut(duration: 0.25))) { phase in
             switch phase {
             case let .success(image):
                 image.resizable().aspectRatio(contentMode: contentMode)
@@ -202,13 +203,15 @@ struct QuickLaunch: View {
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.84).ignoresSafeArea()
+            Theme.background.opacity(0.94).ignoresSafeArea()
             VStack(spacing: 20) {
                 ProgressView().tint(Theme.accent)
-                Text(target.subtitle ?? target.meta.name).font(.title3.bold()).lineLimit(2)
-                Text("Finding the best stream…").foregroundStyle(.secondary)
-                Button("Choose Stream") { finish(choose) }.buttonStyle(.borderedProminent)
-                    .foregroundStyle(Theme.onAccent)
+                Text(target.meta.name).font(.title3.bold()).lineLimit(2)
+                if let episode = target.subtitle { Text(episode).font(.headline).lineLimit(2) }
+                Text(target.meta.isLive ? "Connecting…" : (target.video == nil
+                     ? "Getting your movie ready…" : "Getting your episode ready…"))
+                    .foregroundStyle(.secondary)
+                Button("Choose Stream") { finish(choose) }.buttonStyle(.bordered)
                 Button("Cancel") { finish(cancel) }
             }.padding(28).multilineTextAlignment(.center)
         }
@@ -290,3 +293,171 @@ struct RankNumber: View {
     }
 }
 
+
+// MARK: - Watcher artwork and playback state
+
+struct WatcherTitle: View {
+    let meta: MetaItem
+    let size: CGFloat
+    let logoHeight: CGFloat
+    var centered = false
+
+    var body: some View {
+        Group {
+            if let logo = meta.logo {
+                AsyncImage(url: logo) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFit()
+                    } else { name }
+                }
+                .frame(height: logoHeight, alignment: centered ? .bottom : .bottomLeading)
+            } else { name }
+        }
+        .shadow(color: .black.opacity(0.5), radius: 8, y: 3)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(meta.name)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private var name: some View {
+        Text(meta.name).font(.system(size: size, weight: .heavy))
+            .multilineTextAlignment(centered ? .center : .leading)
+            .foregroundStyle(.white)
+            .lineLimit(2).minimumScaleFactor(0.62)
+    }
+}
+
+struct WatcherBackdrop: View {
+    let meta: MetaItem
+    var body: some View {
+        Theme.background
+            .overlay { RemoteImage(url: meta.backdrop ?? meta.poster, fallback: meta.poster) }
+            .clipped()
+            .overlay {
+                LinearGradient(stops: [
+                    .init(color: .black.opacity(0.58), location: 0),
+                    .init(color: .clear, location: 0.27),
+                    .init(color: Theme.background.opacity(0.20), location: 0.46),
+                    .init(color: Theme.background.opacity(0.9), location: 0.87),
+                    .init(color: Theme.background, location: 1)
+                ], startPoint: .top, endPoint: .bottom)
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+extension LibraryEntry {
+    var watcherTimeLabel: String {
+        if timeOffset <= 1 { return "Up next" }
+        if duration > timeOffset {
+            let left = ceil((duration - timeOffset) / 60_000)
+            if left.isFinite && left < 1_000_000 { return "\(max(1, Int(left))) min left" }
+        }
+        return "Resume"
+    }
+
+    var watcherVideoID: String {
+        videoId ?? (type == "series" ? "first" : id)
+    }
+}
+
+/// Only visible series cards need episode stills. Share the existing title cache with Details.
+struct WatcherStill: View {
+    let entry: LibraryEntry
+    @Environment(AppModel.self) private var model
+    @Environment(\.watcherTabVisible) private var visible
+
+    var body: some View {
+        let item = TitleDetails.shared.enriched(entry.asMeta)
+        let still = item.videos.first(where: { $0.id == entry.videoId })?.thumbnail
+        let wide = item.backdrop ?? item.poster
+        RemoteImage(url: still ?? wide, fallback: still == nil ? item.poster : wide)
+            .accessibilityHidden(true)
+            .task(id: "\(entry.id)|\(entry.watcherVideoID)|\(visible)") {
+                guard visible, entry.type == "series", still == nil else { return }
+                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+                await TitleDetails.shared.ensure(entry.asMeta, addons: model.addons)
+            }
+    }
+}
+
+struct WatcherEventArt: View {
+    let meta: MetaItem
+    let width: CGFloat
+    @ScaledMetric(relativeTo: .caption) private var inset: CGFloat = 12
+
+    var body: some View {
+        let event = meta.event
+        let pad = min(inset, width * 0.065)
+        Color.clear.frame(width: width, height: width * 9 / 16)
+            .background {
+                LinearGradient(colors: [Color.indigo.opacity(0.55), Theme.card],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            }
+            .overlay {
+                if let image = meta.background ?? meta.poster {
+                    RemoteImage(url: image, fallback: meta.poster)
+                }
+            }
+            .clipped()
+            .overlay {
+                LinearGradient(colors: [.black.opacity(0.18), .black.opacity(0.22), .black.opacity(0.94)],
+                               startPoint: .top, endPoint: .bottom)
+            }
+            .overlay(alignment: .topLeading) {
+                if event?.live == true {
+                    Text("LIVE").font(.caption.bold()).foregroundStyle(.white)
+                        .padding(.horizontal, 9).padding(.vertical, 4)
+                        .background(Color(red: 0.79, green: 0.06, blue: 0.16), in: Capsule())
+                        .padding(pad)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if let away = event?.awayLogo, let home = event?.homeLogo {
+                    HStack(spacing: 6) {
+                        badge(away)
+                        badge(home)
+                    }.padding(pad)
+                }
+            }
+            .overlay(alignment: .bottomLeading) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(meta.name).font(.subheadline.bold()).lineLimit(2).minimumScaleFactor(0.75)
+                    if let date = event?.kickoff, event?.live != true {
+                        Text(date.formatted(date: .abbreviated, time: .shortened))
+                            .font(.caption).lineLimit(1).minimumScaleFactor(0.75)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .foregroundStyle(.white).padding(pad)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            .accessibilityElement(children: .combine)
+    }
+
+    private func badge(_ url: URL) -> some View {
+        AsyncImage(url: url) { phase in
+            if let image = phase.image {
+                image.resizable().scaledToFit().padding(4)
+                    .frame(width: width * 0.15, height: width * 0.15)
+                    .background(.black.opacity(0.5), in: Circle())
+            }
+        }.accessibilityHidden(true)
+    }
+}
+
+struct WatcherPlaceholders: View {
+    let width: CGFloat
+    var body: some View {
+        HStack(spacing: width * 0.08) {
+            ForEach(0..<6, id: \.self) { _ in
+                RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                    .fill(LinearGradient(colors: [Theme.card, Theme.pill], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: width, height: width * 1.48)
+            }
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .clipped()
+        .accessibilityElement(children: .ignore).accessibilityLabel("Loading titles")
+    }
+}

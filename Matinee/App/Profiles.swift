@@ -70,6 +70,10 @@ struct ProfileAvatar: View {
             .fill(LinearGradient(colors: style.colors, startPoint: .topLeading, endPoint: .bottomTrailing))
             .frame(width: size, height: size)
             .overlay {
+                RoundedRectangle(cornerRadius: size * 0.16, style: .continuous)
+                    .strokeBorder(.white.opacity(0.22), lineWidth: 1)
+            }
+            .overlay {
                 Image(systemName: style.symbol)
                     .font(.system(size: size * 0.42, weight: .bold))
                     .foregroundStyle(.white.opacity(0.95))

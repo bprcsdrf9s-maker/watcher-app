@@ -66,7 +66,7 @@ extension View {
                 Button {
                     model.toggleLibrary(LibrarySeed(meta))
                 } label: {
-                    Label(saved ? "Remove from Library" : "Add to Library", systemImage: saved ? "checkmark" : "plus")
+                    Label(saved ? "Remove from My List" : "Add to My List", systemImage: saved ? "checkmark" : "plus")
                 }
             }
             extraItems

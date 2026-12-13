@@ -8,6 +8,13 @@ struct TVHomeView: View {
     @State private var recs = RecommendationsModel()
     @State private var focused: MetaItem?
     @State private var hero: MetaItem?
+    @Namespace private var homeScope
+    @State private var lastCard: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private func memory(_ row: String) -> WatcherTVMemory {
+        WatcherTVMemory(scope: homeScope, key: $lastCard, row: row)
+    }
 
     var body: some View {
         ScrollView {
@@ -19,25 +26,26 @@ struct TVHomeView: View {
                 }
 
                 ForEach(recs.leadingRows) { row in
-                    TVPosterRow(title: row.title, items: row.items, onFocus: { focused = $0 },
+                    TVPosterRow(title: row.title, items: row.items, memory: memory(row.id), onFocus: { focused = $0 },
                                 onNotInterested: { recs.notInterested($0, profileId: model.activeProfileId) })
                 }
 
-                if let row = live.rows.first, !row.items.isEmpty {
+                if !model.sportsCatalogs.isEmpty, let row = live.rows.first, !row.items.isEmpty {
                     TVPosterRow(title: "Live Sports", items: Array(row.items.prefix(20)), seeAll: .liveSports,
+                                sports: true, memory: memory("sports"),
                                 onFocus: { focused = $0 })
                 }
 
                 ForEach(recs.charts) { row in
-                    TVPosterRow(title: row.title, items: row.items, onFocus: { focused = $0 },
+                    TVPosterRow(title: row.title, items: row.items, memory: memory(row.id), onFocus: { focused = $0 },
                                 onNotInterested: { recs.notInterested($0, profileId: model.activeProfileId) })
                 }
                 if !model.savedLibrary.isEmpty {
-                    TVPosterRow(title: "My List", items: model.savedLibrary.prefix(30).map(\.asMeta), onFocus: { focused = $0 })
+                    TVPosterRow(title: "My List", items: model.savedLibrary.prefix(30).map(\.asMeta), memory: memory("saved"), onFocus: { focused = $0 })
                 }
 
                 ForEach(recs.trailingRows) { row in
-                    TVPosterRow(title: row.title, items: row.items, onFocus: { focused = $0 },
+                    TVPosterRow(title: row.title, items: row.items, memory: memory(row.id), onFocus: { focused = $0 },
                                 onNotInterested: { recs.notInterested($0, profileId: model.activeProfileId) })
                 }
 
@@ -47,13 +55,13 @@ struct TVHomeView: View {
                         items: row.items,
                         seeAll: .catalog(addonUrl: row.addon.transportUrl, type: row.catalog.type,
                                          id: row.catalog.id, title: row.title),
-                        onFocus: { focused = $0 }
+                        memory: memory(row.id), onFocus: { focused = $0 }
                     )
                 }
 
-                if home.loading {
-                    ProgressView().frame(maxWidth: .infinity).padding(.top, 80)
-                } else if home.rows.isEmpty && model.continueWatching.isEmpty && recs.leadingRows.isEmpty {
+                if home.loading || recs.loading {
+                    WatcherPlaceholders(width: TVSize.posterWidth)
+                } else if home.rows.isEmpty && model.continueWatching.isEmpty && recs.leadingRows.isEmpty && recs.trailingRows.isEmpty && recs.charts.isEmpty && model.savedLibrary.isEmpty && model.sportsCatalogs.isEmpty {
                     if let error = model.errorMessage {
                         EmptyStateView(symbol: "wifi.exclamationmark", title: "Couldn't load", message: error)
                     } else if !model.addons.isEmpty {
@@ -64,6 +72,7 @@ struct TVHomeView: View {
             }
             .padding(.bottom, 60)
         }
+        .focusScope(homeScope)
         .background { TVBackdrop(meta: hero) }
         .task(id: model.activeProfileId) { await recs.loadCharts(profile: model.activeProfileId) }
         .task(id: model.sportsCatalogs.prefix(1).map { $0.addon.transportUrl + $0.catalog.id }.joined()) {
@@ -86,7 +95,7 @@ struct TVHomeView: View {
         .task(id: focused?.id) {
             // Wait for focus to settle so quick scrolling doesn't flash every backdrop.
             try? await Task.sleep(for: .milliseconds(280))
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, let focused else { return }
             hero = focused
         }
         .onAppear {
@@ -101,29 +110,27 @@ struct TVHomeView: View {
     private var heroInfo: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let hero = hero.map({ TitleDetails.shared.enriched($0) }) {
-                if let logo = hero.logo {
-                    RemoteImage(url: logo, contentMode: .fit)
-                        .frame(maxWidth: 560, maxHeight: 160, alignment: .leading)
-                } else {
-                    Text(hero.name)
-                        .font(.system(size: 64, weight: .heavy))
-                        .lineLimit(2)
-                }
+                WatcherTitle(meta: hero, size: 62, logoHeight: 142)
+                    .frame(maxWidth: 590, alignment: .leading)
                 let line = TVText.metaLine(hero)
                 if !line.isEmpty {
                     Text(line).font(.callout.weight(.medium)).foregroundStyle(.secondary)
                 }
-                if let d = TitleDetails.shared.summary(for: hero) {
+                if let active = model.entry(for: hero.id), active.isInContinueWatching {
+                    let details = [active.episodeLabel, Optional(active.watcherTimeLabel)].compactMap { $0 }
+                    Label(details.joined(separator: "  ·  "), systemImage: "play.fill")
+                        .font(.callout.bold()).foregroundStyle(.white)
+                } else if let d = TitleDetails.shared.summary(for: hero) {
                     Text(d)
                         .font(.callout)
                         .foregroundStyle(.secondary)
-                        .lineLimit(3)
+                        .lineLimit(2)
                         .frame(maxWidth: 1000, alignment: .leading)
                 }
             }
         }
         .frame(maxWidth: .infinity, minHeight: 330, alignment: .bottomLeading)
-        .animation(.easeInOut(duration: 0.3), value: hero?.id)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.27), value: hero?.id)
         .task(id: hero?.id) {
             if let hero { await TitleDetails.shared.ensure(hero, addons: model.addons) }
         }
@@ -137,7 +144,7 @@ struct TVHomeView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: TVSize.itemSpacing) {
                     ForEach(model.continueWatching) { entry in
-                        TVContinueCard(entry: entry) { focused = $0 }
+                        TVContinueCard(entry: entry, onFocus: { focused = $0 }, memory: memory("continue"))
                     }
                 }
                 .padding(.vertical, 36)
@@ -152,21 +159,29 @@ struct TVHomeView: View {
 struct TVContinueCard: View {
     let entry: LibraryEntry
     var onFocus: (MetaItem) -> Void
+    var memory: WatcherTVMemory? = nil
 
     @Environment(AppModel.self) private var model
 
     var body: some View {
         let meta = entry.asMeta
         VStack(alignment: .leading, spacing: 12) {
-            NavigationLink(value: TVRoute.meta(meta, autoplayVideoId: entry.videoId ?? entry.id)) {
-                ContinueArt(meta: meta, progress: entry.progress, onFocus: onFocus)
+            NavigationLink(value: TVRoute.meta(meta, autoplayVideoId: entry.watcherVideoID)) {
+                ContinueArt(entry: entry) { item in
+                    memory?.remember(item)
+                    onFocus(item)
+                }
             }
             .buttonStyle(.card)
+            .watcherPreferred(memory, item: meta)
             .onPlayPauseCommand { model.remotePlay = meta }
             .contextMenu {
+                NavigationLink(value: TVRoute.restart(meta, videoId: entry.watcherVideoID)) {
+                    Label("Start Over", systemImage: "arrow.counterclockwise")
+                }
                 Button("Mark as Watched") { model.markFinished(entry) }
                 NavigationLink(value: TVRoute.meta(meta)) {
-                    Label("Details", systemImage: "info.circle")
+                    Label(entry.type == "series" ? "View Episodes" : "Details", systemImage: "info.circle")
                 }
                 Button(role: .destructive) {
                     model.dismissFromContinueWatching(entry)
@@ -177,40 +192,39 @@ struct TVContinueCard: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(meta.name).font(.caption.weight(.semibold)).lineLimit(1)
-                if entry.duration > entry.timeOffset {
-                    Text("\(max(1, Int(ceil((entry.duration - entry.timeOffset) / 60000)))) min left")
-                        .font(.caption2).foregroundStyle(Theme.accent)
-                }
-                if let ep = TVText.episodeLabel(videoId: entry.videoId) {
-                    Text(ep).font(.caption2).foregroundStyle(.secondary)
-                }
+                HStack(spacing: 12) {
+                    if let ep = entry.episodeLabel { Text(ep) }
+                    Text(entry.watcherTimeLabel)
+                }.font(.caption2).foregroundStyle(.secondary)
             }
             .frame(width: TVSize.landscapeWidth, alignment: .leading)
         }
     }
 
     private struct ContinueArt: View {
-        let meta: MetaItem
-        let progress: Double
+        let entry: LibraryEntry
         let onFocus: (MetaItem) -> Void
         @Environment(\.isFocused) private var focused
 
         var body: some View {
             Color.clear
                 .frame(width: TVSize.landscapeWidth, height: TVSize.landscapeWidth * 9 / 16)
-                .overlay { RemoteImage(url: meta.backdrop ?? meta.poster, placeholderText: meta.name, fallback: meta.poster) }
+                .overlay { WatcherStill(entry: entry) }
+                .clipped()
                 .overlay {
                     LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .center, endPoint: .bottom)
                 }
                 .overlay(alignment: .bottomLeading) {
                     HStack(spacing: 12) {
                         Image(systemName: "play.fill").font(.callout)
-                        if progress > 0 { ProgressLine(value: progress) }
+                        if entry.timeOffset > 1 && entry.progress > 0 { ProgressLine(value: entry.progress) }
                     }
                     .padding(16)
                 }
+                .watcherFocusRing(focused)
+                .accessibilityLabel(entry.name)
                 .onChange(of: focused) { _, isFocused in
-                    if isFocused { onFocus(meta) }
+                    if isFocused { onFocus(entry.asMeta) }
                 }
         }
     }

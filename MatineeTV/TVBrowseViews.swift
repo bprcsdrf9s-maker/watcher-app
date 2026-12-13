@@ -208,12 +208,14 @@ struct TVDiscoverView: View {
 /// A grid of posters that asks for more when its last poster appears.
 struct TVPosterGrid: View {
     let items: [MetaItem]
+    var sports = false
     var onLastAppear: (() -> Void)? = nil
 
     var body: some View {
-        LazyVGrid(columns: tvPosterColumns(for: items), spacing: 60) {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: TVSize.itemSpacing), count: 3)
+        LazyVGrid(columns: sports ? columns : tvPosterColumns(for: items), spacing: 60) {
             ForEach(items) { meta in
-                TVPosterLink(meta: meta)
+                TVPosterLink(meta: meta, sports: sports)
                     .onAppear {
                         if meta == items.last { onLastAppear?() }
                     }
@@ -279,7 +281,7 @@ struct TVLibraryView: View {
                                 Button(role: .destructive) {
                                     model.toggleLibrary(LibrarySeed(entry.asMeta))
                                 } label: {
-                                    Label("Remove from Library", systemImage: "trash")
+                                    Label("Remove from My List", systemImage: "trash")
                                 }
                             }
                     }
@@ -289,7 +291,7 @@ struct TVLibraryView: View {
 
                 if items.isEmpty && !model.isRefreshing {
                     EmptyStateView(symbol: "square.stack", title: "Nothing saved yet",
-                                   message: "Choose Add to Library on any movie or series to save it here.")
+                                   message: "Choose My List on any movie or series to save it here.")
                 }
             }
             .padding(.bottom, 60)
@@ -343,7 +345,8 @@ struct TVCatalogGridView: View {
                 }
                 .focusSection()
 
-                TVPosterGrid(items: items, onLastAppear: { Task { await loadMore() } })
+                TVPosterGrid(items: items, sports: source?.1.isSports == true,
+                             onLastAppear: { Task { await loadMore() } })
                 if loadingMore { ProgressView().frame(maxWidth: .infinity).padding(30) }
             }
             .padding(.bottom, 60)
@@ -394,7 +397,7 @@ struct TVLiveSportsView: View {
                         items: row.items,
                         seeAll: .catalog(addonUrl: row.addon.transportUrl, type: row.catalog.type, id: row.catalog.id,
                                          title: row.catalog.pickerName(addonName: row.addon.manifest.name)),
-                        onFocus: { focused = $0 }
+                        sports: true, onFocus: { focused = $0 }
                     )
                 }
                 if sports.loading {

@@ -3,6 +3,7 @@ import SwiftUI
 struct DetailView: View {
     let preview: MetaItem
     let autoplayVideoId: String?
+    var startAtBeginning = false
 
     @Environment(AppModel.self) private var model
     @Environment(\.sizing) private var sizing
@@ -91,40 +92,19 @@ struct DetailView: View {
     // MARK: Header
 
     private var header: some View {
-        // The backdrop sits in an overlay so a wide image can't widen the page and push content off-screen.
-        Color.clear
-            .frame(maxWidth: .infinity)
-            .frame(height: sizing.regular ? 480 : 330)
-            .overlay {
-                RemoteImage(url: current.backdrop ?? current.poster, fallback: current.poster)
-            }
-            .clipped()
-            .overlay {
-                LinearGradient(colors: [.black.opacity(0.35), .clear, Theme.background.opacity(0.85), Theme.background],
-                               startPoint: .top, endPoint: .bottom)
-            }
-            .overlay(alignment: .bottomLeading) {
-                headerContent
-            }
-    }
-
-    private var headerContent: some View {
+        // Let large text grow the header. Artwork never determines the page width.
         VStack(alignment: .leading, spacing: 12) {
-                if let logo = current.logo {
-                    RemoteImage(url: logo, contentMode: .fit)
-                        .frame(maxWidth: sizing.regular ? 420 : 260, maxHeight: sizing.regular ? 130 : 84, alignment: .leading)
-                        .accessibilityLabel(current.name)
-                } else {
-                    Text(current.name)
-                        .font(sizing.regular ? .system(size: 44, weight: .heavy) : .largeTitle.weight(.heavy))
-                        .lineLimit(3)
-                }
-                metaLine
-                actionButtons
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, sizing.hPad)
-            .padding(.bottom, 16)
+            Spacer(minLength: sizing.regular ? 210 : 144)
+            WatcherTitle(meta: current, size: sizing.regular ? 44 : 32,
+                         logoHeight: sizing.regular ? 108 : 76)
+                .frame(maxWidth: sizing.regular ? 420 : 300, alignment: .leading)
+            metaLine
+            actionButtons
+        }
+        .padding(.horizontal, sizing.hPad)
+        .padding(.bottom, 16)
+        .frame(maxWidth: .infinity, minHeight: sizing.regular ? 430 : 334, alignment: .bottomLeading)
+        .background { WatcherBackdrop(meta: current) }
     }
 
     private var metaLine: some View {
@@ -135,7 +115,8 @@ struct DetailView: View {
                 Label(rating, systemImage: "star.fill").labelStyle(.titleAndIcon)
             }
             if current.hasEpisodes {
-                Text("\(current.seasons.filter { $0 > 0 }.count) Seasons")
+                let count = current.seasons.filter { $0 > 0 }.count
+                if count > 0 { Text(count == 1 ? "1 Season" : "\(count) Seasons") }
             }
         }
         .font(.subheadline.weight(.medium))
@@ -153,7 +134,9 @@ struct DetailView: View {
                     .padding(.vertical, 6)
             }
             .buttonStyle(.borderedProminent)
-            .foregroundStyle(Theme.onAccent)
+            .buttonBorderShape(.capsule)
+            .tint(.white)
+            .foregroundStyle(.black)
             .disabled(preview.type == "series" && (!loaded || resumeVideo == nil))
 
             Menu {
@@ -167,7 +150,8 @@ struct DetailView: View {
                 if let entry, entry.isInContinueWatching {
                     Button("Mark as Watched") { model.markFinished(entry) }
                 }
-            } label: { Label("More", systemImage: "ellipsis.circle").labelStyle(.iconOnly) }
+            } label: { Image(systemName: "ellipsis").watcherGlass() }
+            .buttonStyle(.plain)
             .accessibilityLabel("More playback options")
             .disabled(preview.type == "series" && (!loaded || resumeVideo == nil))
 
@@ -176,12 +160,11 @@ struct DetailView: View {
             } label: {
                 Image(systemName: (entry?.isInLibrary ?? false) ? "checkmark" : "plus")
                     .font(.headline)
-                    .frame(width: 28)
-                    .padding(.vertical, 6)
-                    .contentTransition(.symbolEffect(.replace))
+                    .watcherGlass()
             }
-            .buttonStyle(.bordered)
-            .accessibilityLabel((entry?.isInLibrary ?? false) ? "Remove from Library" : "Add to Library")
+            .buttonStyle(.plain)
+            .sensoryFeedback(.selection, trigger: entry?.isInLibrary == true)
+            .accessibilityLabel((entry?.isInLibrary ?? false) ? "Remove from My List" : "Add to My List")
         }
         .controlSize(.large)
         .padding(.top, 4)
@@ -218,10 +201,10 @@ struct DetailView: View {
                     .font(.body)
                     .foregroundStyle(.tertiary)
             }
-            if let entry, entry.progress > 0, !current.hasEpisodes {
+            if let entry, entry.isInContinueWatching, entry.timeOffset > 1, entry.progress > 0 {
                 VStack(alignment: .leading, spacing: 6) {
                     ProgressLine(value: entry.progress)
-                    Text("\(Format.clock(entry.resumeSeconds)) watched")
+                    Text(entry.watcherTimeLabel)
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: 360)
@@ -229,7 +212,7 @@ struct DetailView: View {
             if !loaded {
                 ProgressView().padding(.top, 8)
             } else if meta == nil {
-                Label("No addon had details for this title.", systemImage: "exclamationmark.triangle")
+                Label("Full details are unavailable right now.", systemImage: "exclamationmark.triangle")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
@@ -240,6 +223,7 @@ struct DetailView: View {
 
     private var episodes: some View {
         VStack(alignment: .leading, spacing: 14) {
+            Text("Episodes").font(.title2.bold()).accessibilityAddTraits(.isHeader)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(current.seasons, id: \.self) { s in
@@ -298,6 +282,7 @@ struct DetailView: View {
     }
 
     private var primaryLabel: String {
+        if current.event?.live == true { return "Watch Live" }
         if let v = resumeVideo {
             let started = entry?.videoId == v.id && (entry?.timeOffset ?? 0) > 1
             return "\(started ? "Resume" : "Play") \(v.episodeLabel)"
@@ -317,7 +302,7 @@ struct DetailView: View {
             } else if movie.defaultVideoId == nil, let entry, entry.isInContinueWatching {
                 movie.defaultVideoId = entry.videoId
             }
-            playTitle(StreamTarget(meta: movie, video: nil))
+            playTitle(StreamTarget(meta: movie, video: nil), fromStart: startAtBeginning)
         }
         if meta == nil {
             let base = preview.id
@@ -330,11 +315,11 @@ struct DetailView: View {
         if !Task.isCancelled, !didAutoplay, let vid = autoplayVideoId {
             didAutoplay = true
             if let video = current.videos.first(where: { $0.id == vid }) {
-                playTitle(StreamTarget(meta: current, video: video))
+                playTitle(StreamTarget(meta: current, video: video), fromStart: startAtBeginning)
             } else if current.hasEpisodes, vid == "first", let first = resumeVideo {
-                playTitle(StreamTarget(meta: current, video: first))
+                playTitle(StreamTarget(meta: current, video: first), fromStart: startAtBeginning)
             } else if !current.hasEpisodes && current.type != "series" {
-                playTitle(StreamTarget(meta: current, video: nil))
+                playTitle(StreamTarget(meta: current, video: nil), fromStart: startAtBeginning)
             }
         }
     }

@@ -140,7 +140,7 @@ struct LibraryView: View {
                             Button(role: .destructive) {
                                 model.toggleLibrary(LibrarySeed(entry.asMeta))
                             } label: {
-                                Label("Remove from Library", systemImage: "trash")
+                                Label("Remove from My List", systemImage: "trash")
                             }
                         }
                     }
@@ -217,10 +217,19 @@ struct CatalogGridView: View {
                 .padding(.bottom, 6)
             }
 
-            LazyVGrid(columns: posterColumns(for: items, sizing: sizing), spacing: 10) {
+            let sports = source?.1.isSports == true
+            let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: sizing.regular ? 2 : 1)
+            LazyVGrid(columns: sports ? columns : posterColumns(for: items, sizing: sizing), spacing: 10) {
                 ForEach(items) { meta in
                     NavigationLink(value: Route.poster(meta)) {
-                        PosterCard(meta: meta)
+                        if sports {
+                            Color.clear.aspectRatio(16.0 / 9.0, contentMode: .fit)
+                                .overlay {
+                                    GeometryReader { geo in
+                                        WatcherEventArt(meta: meta, width: geo.size.width)
+                                    }
+                                }
+                        } else { PosterCard(meta: meta) }
                     }
                     .buttonStyle(.plain)
                     .titlePreviewMenu(meta, model: model)

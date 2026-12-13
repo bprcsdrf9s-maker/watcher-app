@@ -105,6 +105,7 @@ struct TVTabs: View {
 /// Places the Apple TV app navigates to from any tab.
 enum TVRoute: Hashable {
     case poster(MetaItem)
+    case restart(MetaItem, videoId: String)
     case meta(MetaItem, autoplayVideoId: String? = nil)
     case catalog(addonUrl: String, type: String, id: String, title: String)
     case person(Person)
@@ -115,6 +116,8 @@ extension View {
     func tvDestinations() -> some View {
         navigationDestination(for: TVRoute.self) { route in
             switch route {
+            case let .restart(meta, videoId):
+                TVDetailView(preview: meta, autoplayVideoId: videoId, startAtBeginning: true)
             case let .poster(meta):
                 TVDetailView(preview: meta, autoplayVideoId: Pref.playID(meta))
             case let .meta(meta, videoId):

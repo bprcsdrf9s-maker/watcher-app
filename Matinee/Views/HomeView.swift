@@ -7,127 +7,147 @@ struct HomeView: View {
     @Environment(\.sizing) private var sizing
     @State private var home = HomeModel()
     @State private var recs = RecommendationsModel()
-    @State private var hero: MetaItem?
+    @State private var featuredID: String?
+    @State private var leadingResume: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var heroFromRecs = false
+
+    private var picks: [MetaItem] {
+        var seen = Set<String>()
+        let pool = recs.heroCandidates + home.rows.prefix(2).flatMap { $0.items.prefix(6) }
+        return Array(pool.filter {
+            ($0.backdrop != nil || $0.poster != nil) && !$0.isLive && seen.insert($0.id).inserted
+        }.prefix(6))
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            TopBar()
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 22) {
-                    if let hero {
-                        HeroBanner(meta: hero)
-                    } else if home.loading || recs.loading {
-                        RoundedRectangle(cornerRadius: 18).fill(Theme.card).frame(height: 300)
-                            .padding(.horizontal, sizing.hPad).overlay { ProgressView() }
-                    }
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
-                            if !model.sportsCatalogs.isEmpty {
-                                NavigationLink("Live Sports") { LiveSportsView() }
-                            }
-                            NavigationLink("Movies") { DiscoverView(initialType: "movie") }
-                            NavigationLink("TV Shows") { DiscoverView(initialType: "series") }
-                            NavigationLink("New Releases") { GenreGrid(title: "New Releases", genre: "") }
-                            NavigationLink("Top 10") { CollectionGrid(title: "Top 10", items: recs.charts.flatMap(\.items)) }
-                            NavigationLink("Anime") { GenreGrid(title: "Anime", genre: "Anime") }
-                            NavigationLink("Family") { GenreGrid(title: "Family", genre: "Family") }
-                        }.buttonStyle(.bordered).buttonBorderShape(.capsule).padding(.horizontal, sizing.hPad)
-                    }
-                    if !model.continueWatching.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            RowHeader(title: "Continue Watching").padding(.horizontal, sizing.hPad)
-                            continueRow
-                        }
-                    }
-
-                    ForEach(recs.leadingRows) { row in
-                        section(row.title, items: row.items, recommended: true)
-                    }
-
-                    if !model.sportsCatalogs.isEmpty {
-                        LiveSportsRow()
-                    }
-
-                    ForEach(recs.charts) { row in
-                        section(row.title, items: row.items, recommended: true)
-                    }
-                    if !model.savedLibrary.isEmpty {
-                        section("My List", items: model.savedLibrary.prefix(30).map(\.asMeta))
-                    }
-
-                    ForEach(recs.trailingRows) { row in
-                        section(row.title, items: row.items, recommended: true)
-                    }
-
-                    ForEach(home.rows) { row in
-                        VStack(alignment: .leading, spacing: 10) {
-                            RowHeader(title: row.title,
-                                      destination: .catalog(addonUrl: row.addon.transportUrl, type: row.catalog.type,
-                                                            id: row.catalog.id, title: row.title))
-                                .padding(.horizontal, sizing.hPad)
-                            PosterRow(items: row.items)
-                        }
-                    }
-
-                    if home.loading {
-                        ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
-                    } else if home.rows.isEmpty && model.continueWatching.isEmpty && recs.leadingRows.isEmpty {
-                        if let error = model.errorMessage {
-                            EmptyStateView(symbol: "wifi.exclamationmark", title: "Couldn't load", message: error)
-                        } else if !model.addons.isEmpty {
-                            EmptyStateView(symbol: "square.stack.3d.up.slash", title: "No catalogs",
-                                           message: "None of your addons have catalogs. Add Cinemeta in Profile → Add-ons to fill Home.")
-                        }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 24) {
+                featured
+                if !model.continueWatching.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        RowHeader(title: "Continue Watching").padding(.horizontal, sizing.hPad)
+                        continueRow
                     }
                 }
-                .padding(.top, 2)
-                .padding(.bottom, 24)
+
+                WatcherExplore(charts: recs.charts.flatMap(\.items))
+
+                ForEach(recs.leadingRows) { row in
+                    section(row.title, items: row.items, recommended: true)
+                }
+
+                if !model.sportsCatalogs.isEmpty {
+                    LiveSportsRow()
+                }
+
+                ForEach(recs.charts) { row in
+                    section(row.title, items: row.items, recommended: true)
+                }
+                if !model.savedLibrary.isEmpty {
+                    section("My List", items: model.savedLibrary.prefix(30).map(\.asMeta))
+                }
+
+                ForEach(recs.trailingRows) { row in
+                    section(row.title, items: row.items, recommended: true)
+                }
+
+                ForEach(home.rows) { row in
+                    VStack(alignment: .leading, spacing: 10) {
+                        RowHeader(title: row.title,
+                                  destination: .catalog(addonUrl: row.addon.transportUrl, type: row.catalog.type,
+                                                        id: row.catalog.id, title: row.title))
+                            .padding(.horizontal, sizing.hPad)
+                        PosterRow(items: row.items)
+                    }
+                }
+
+                if home.loading || recs.loading {
+                    WatcherPlaceholders(width: sizing.posterWidth).padding(.leading, sizing.hPad)
+                } else if home.rows.isEmpty && model.continueWatching.isEmpty && recs.leadingRows.isEmpty && recs.trailingRows.isEmpty && recs.charts.isEmpty && model.savedLibrary.isEmpty && model.sportsCatalogs.isEmpty {
+                    if let error = model.errorMessage {
+                        EmptyStateView(symbol: "wifi.exclamationmark", title: "Couldn't load", message: error)
+                    } else if !model.addons.isEmpty {
+                        EmptyStateView(symbol: "square.stack.3d.up.slash", title: "No catalogs",
+                                       message: "Add a catalog in Profile → Add-ons to see more titles.")
+                    } else {
+                        EmptyStateView(symbol: "film", title: "Welcome to Watcher",
+                                       message: "Explore movies and shows above or add a catalog in Profile → Add-ons.")
+                    }
+                }
             }
-            .refreshable {
-                await model.refresh()
-                async let a: Void = home.load(model.boardCatalogs, force: true)
-                async let b: Void = recs.load(library: model.library, profileId: model.activeProfileId, force: true)
-                _ = await (a, b)
-            }
-            .scrollsToTopOnReselect()
+            .padding(.bottom, 24)
         }
-        .background(Theme.background)
+        .refreshable {
+            await model.refresh()
+            async let a: Void = home.load(model.boardCatalogs, force: true)
+            async let b: Void = recs.load(library: model.library, profileId: model.activeProfileId, force: true)
+            _ = await (a, b)
+        }
+        .scrollsToTopOnReselect()
+        .background(Theme.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
-        .task(id: reduceMotion) {
-            guard !reduceMotion else { return }
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(12)) } catch { return }
-                let pool = recs.heroCandidates
-                guard pool.count > 1 else { continue }
-                let index = pool.firstIndex(where: { $0.id == hero?.id }) ?? -1
-                withAnimation(.easeInOut(duration: 0.45)) { hero = pool[(index + 1) % pool.count] }
-            }
-        }
         .task(id: model.activeProfileId) { await recs.loadCharts(profile: model.activeProfileId) }
         .task(id: model.addons.map(\.transportUrl)) {
             await home.load(model.boardCatalogs)
-            pickHero()
         }
         .task(id: "\(model.activeProfileId ?? "")|\(model.library.count)") {
             await recs.load(library: model.library, profileId: model.activeProfileId)
-            pickHero()
         }
     }
 
-    /// Picks the banner title once: a recommendation when there are some, else something from the first catalog.
-    private func pickHero() {
-        let fromRecs = recs.heroCandidates
-        if !fromRecs.isEmpty {
-            if !heroFromRecs {
-                hero = fromRecs.randomElement()
-                heroFromRecs = true
+    private var featured: some View {
+        let items = picks
+        let index = items.firstIndex(where: { $0.id == featuredID }) ?? 0
+        return VStack(spacing: 0) {
+            HStack(spacing: 7) {
+                Image(systemName: "play.fill").foregroundStyle(Theme.accent)
+                Text("Watcher").font(.title2.bold()).tracking(-0.7)
+                Spacer()
+                ProfileButton(size: 44)
             }
-        } else if hero == nil {
-            hero = home.rows.first?.items.prefix(6).filter { $0.backdrop != nil }.randomElement()
+            .font(.title2.bold()).foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.6), radius: 6)
+            .padding(.horizontal, sizing.hPad).padding(.top, 4)
+
+            if !items.isEmpty {
+                HeroBanner(meta: items[index])
+                if items.count > 1 {
+                    HStack(spacing: 0) {
+                        ForEach(items.indices, id: \.self) { i in
+                            Button {
+                                featuredID = items[i].id
+                            } label: {
+                                Capsule().fill(i == index ? Color.white : Color.white.opacity(0.35))
+                                    .frame(width: i == index ? 17 : 5, height: 5)
+                                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Feature \(i + 1) of \(items.count), \(items[i].name)")
+                            .accessibilityAddTraits(i == index ? .isSelected : [])
+                        }
+                    }
+                }
+            } else if home.loading || recs.loading {
+                RoundedRectangle(cornerRadius: 18).fill(Theme.card)
+                    .frame(height: 225).padding(sizing.hPad)
+                    .accessibilityLabel("Loading featured titles")
+            }
         }
+        .background {
+            if !items.isEmpty {
+                WatcherBackdrop(meta: items[index])
+                    .ignoresSafeArea(edges: .top)
+                    .id(items[index].id).transition(.opacity)
+            }
+        }
+        .contentShape(Rectangle())
+        .simultaneousGesture(DragGesture(minimumDistance: 28).onEnded { swipe in
+            let delta = swipe.translation
+            guard items.count > 1, abs(delta.width) > abs(delta.height) * 1.5 else { return }
+            let next = (index + (delta.width < 0 ? 1 : -1) + items.count) % items.count
+            featuredID = items[next].id
+        })
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: featuredID)
     }
 
     private func section(_ title: String, items: [MetaItem], recommended: Bool = false) -> some View {
@@ -142,11 +162,14 @@ struct HomeView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(alignment: .top, spacing: 10) {
                 ForEach(model.continueWatching) { entry in
-                    NavigationLink(value: Route.meta(entry.asMeta, autoplayVideoId: entry.videoId ?? entry.id)) {
+                    NavigationLink(value: Route.meta(entry.asMeta, autoplayVideoId: entry.watcherVideoID)) {
                         ResumeCard(entry: entry, width: sizing.landscapeWidth)
                     }
                     .buttonStyle(.plain)
                     .titlePreviewMenu(entry.asMeta, model: model) {
+                        NavigationLink(value: Route.restart(entry.asMeta, videoId: entry.watcherVideoID)) {
+                            Label("Start Over", systemImage: "arrow.counterclockwise")
+                        }
                         Button("Mark as Watched") { model.markFinished(entry) }
                         Button(role: .destructive) {
                             model.dismissFromContinueWatching(entry)
@@ -156,160 +179,138 @@ struct HomeView: View {
                     }
                 }
             }
+            .scrollTargetLayout()
             .padding(.horizontal, sizing.hPad)
         }
+        .scrollPosition(id: $leadingResume, anchor: .leading)
         .scrollClipDisabled()
     }
 }
 
-/// The featured title: a tall poster card on iPhone, a wide backdrop on iPad, with Play, My List and Info.
+extension View {
+    func watcherGlass() -> some View {
+        self.font(.title3.weight(.semibold)).foregroundStyle(.white)
+            .frame(width: 46, height: 46)
+            .background(.thinMaterial, in: Circle())
+            .overlay { Circle().strokeBorder(.white.opacity(0.18), lineWidth: 1) }
+    }
+}
+
 struct HeroBanner: View {
     let meta: MetaItem
     @Environment(AppModel.self) private var model
     @Environment(\.sizing) private var sizing
+    @Environment(\.verticalSizeClass) private var vertical
 
     var body: some View {
-        Group {
-            if sizing.regular { wide } else { card }
+        let item = TitleDetails.shared.enriched(meta)
+        let wide = sizing.regular || vertical == .compact
+        let parts = [item.year, item.genres.first, item.runtime].compactMap { $0 }.filter { !$0.isEmpty }
+        VStack(alignment: wide ? .leading : .center, spacing: 10) {
+            Spacer(minLength: wide ? 50 : 66)
+            WatcherTitle(meta: item, size: wide ? 44 : 34, logoHeight: wide ? 94 : 68, centered: !wide)
+                .frame(maxWidth: wide ? 410 : 290, alignment: wide ? .leading : .center)
+            if !parts.isEmpty {
+                Text(parts.joined(separator: "  ·  "))
+                    .font(.subheadline.weight(.medium)).lineLimit(1)
+                    .foregroundStyle(.white.opacity(0.88))
+            }
+            buttons.frame(maxWidth: 354)
         }
-        .animation(.easeInOut(duration: 0.3), value: meta.id)
+        .frame(maxWidth: .infinity, minHeight: vertical == .compact ? 198 : (sizing.regular ? 352 : 238),
+               alignment: wide ? .bottomLeading : .bottom)
+        .padding(.horizontal, sizing.hPad + 6)
+        .padding(.bottom, 4)
         .task(id: meta.id) { await TitleDetails.shared.ensure(meta, addons: model.addons) }
     }
 
-    private var summary: String? { TitleDetails.shared.summary(for: meta) }
-
-    // MARK: iPhone: poster card
-
-    private var card: some View {
-        Color.clear
-            .aspectRatio(0.86, contentMode: .fit)
-            .overlay { RemoteImage(url: HeroArt.poster(meta), placeholderText: meta.name, fallback: meta.poster) }
-            .overlay {
-                LinearGradient(stops: [.init(color: .clear, location: 0.45), .init(color: .black.opacity(0.85), location: 1)],
-                               startPoint: .top, endPoint: .bottom)
-            }
-            .overlay(alignment: .bottom) {
-                VStack(spacing: 10) {
-                    Text(meta.name).font(.title2.bold()).lineLimit(2)
-                        .multilineTextAlignment(.center).shadow(radius: 8)
-                    let line = HeroArt.metaLine(meta)
-                    if !line.isEmpty {
-                        Text(line).font(.footnote.weight(.semibold)).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
-                    }
-                    if let summary {
-                        Text(summary)
-                            .font(.footnote)
-                            .foregroundStyle(.white.opacity(0.8))
-                            .multilineTextAlignment(.center)
-                            .lineLimit(2)
-                    }
-                    buttons
-                }
-                .padding(16)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.12), lineWidth: 1)
-            }
-            .shadow(color: .black.opacity(0.4), radius: 18, y: 8)
-            .padding(.horizontal, sizing.hPad + 10)
-            .padding(.top, 4)
-    }
-
-    // MARK: iPad: backdrop banner
-
-    private var wide: some View {
-        Color.clear
-            .frame(height: 470)
-            .overlay { RemoteImage(url: meta.backdrop ?? meta.poster, placeholderText: meta.name, fallback: meta.poster) }
-            .overlay {
-                LinearGradient(colors: [.black.opacity(0.75), .clear], startPoint: .leading, endPoint: .center)
-            }
-            .overlay {
-                LinearGradient(stops: [.init(color: .clear, location: 0.55), .init(color: Theme.background, location: 1)],
-                               startPoint: .top, endPoint: .bottom)
-            }
-            .overlay(alignment: .bottomLeading) {
-                VStack(alignment: .leading, spacing: 12) {
-                    if let logo = meta.logo {
-                        RemoteImage(url: logo, contentMode: .fit)
-                            .frame(maxWidth: 380, maxHeight: 120, alignment: .leading)
-                    } else {
-                        Text(meta.name)
-                            .font(.system(size: 44, weight: .heavy))
-                            .lineLimit(2)
-                            .shadow(color: .black.opacity(0.5), radius: 8)
-                    }
-                    let line = HeroArt.metaLine(meta)
-                    if !line.isEmpty {
-                        Text(line).font(.subheadline.weight(.semibold)).foregroundStyle(.white.opacity(0.85))
-                    }
-                    if let d = summary {
-                        Text(d).font(.subheadline).foregroundStyle(.white.opacity(0.8)).lineLimit(3)
-                            .frame(maxWidth: 520, alignment: .leading)
-                    }
-                    buttons.frame(maxWidth: 460)
-                }
-                .padding(.horizontal, sizing.hPad + 8)
-                .padding(.bottom, 26)
-            }
-            .clipped()
-    }
-
-    // MARK: Buttons
-
     private var buttons: some View {
         let entry = model.entry(for: meta.id)
-        let inList = entry?.isInLibrary == true
-        let resume = entry?.videoId ?? (meta.type == "movie" ? meta.playableVideoId : "first")
-        return HStack(spacing: 10) {
+        let saved = entry?.isInLibrary == true
+        let next = meta.type == "series" ? "first" : meta.playableVideoId
+        let resume = entry?.isInContinueWatching == true ? (entry?.videoId ?? next) : next
+        let started = entry?.isInContinueWatching == true && (entry?.timeOffset ?? 0) > 1
+        return HStack(spacing: 12) {
             NavigationLink(value: Route.meta(meta, autoplayVideoId: resume)) {
-                Label(entry?.progress ?? 0 > 0 ? "Resume" : "Play", systemImage: "play.fill")
-                    .font(.body.weight(.bold))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .foregroundStyle(.black)
-                    .background(.white, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                Label(started ? "Resume" : "Play", systemImage: "play.fill")
+                    .font(.headline.bold()).lineLimit(1).minimumScaleFactor(0.8)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .foregroundStyle(.black).background(.white, in: Capsule())
             }
-            .buttonStyle(.plain)
-
-            Button {
-                model.toggleLibrary(LibrarySeed(meta))
-            } label: {
-                Label("My List", systemImage: inList ? "checkmark" : "plus")
-                    .font(.body.weight(.bold))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .foregroundStyle(.white)
-                    .background(.white.opacity(0.22), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .accessibilityHint(meta.name)
+            Button { model.toggleLibrary(LibrarySeed(meta)) } label: {
+                Image(systemName: saved ? "checkmark" : "plus").watcherGlass()
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(inList ? "Remove from My List" : "Add to My List")
-
+            .accessibilityLabel(saved ? "Remove from My List" : "Add to My List")
+            .sensoryFeedback(.selection, trigger: saved)
+            .id(meta.id)
             NavigationLink(value: Route.meta(meta)) {
-                Image(systemName: "info.circle")
-                    .font(.title3.weight(.semibold))
-                    .frame(width: 44, height: 44)
-                    .foregroundStyle(.white)
-                    .background(.white.opacity(0.22), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("More info")
-        }
+                Image(systemName: "info.circle").watcherGlass()
+            }.accessibilityLabel("More information about \(meta.name)")
+        }.buttonStyle(.plain)
     }
 }
 
-/// Bigger art and a short info line for the featured title.
-enum HeroArt {
-    static func poster(_ meta: MetaItem) -> URL? {
-        guard let url = meta.poster?.absoluteString else { return nil }
-        let upgraded = url
-            .replacingOccurrences(of: "image.tmdb.org/t/p/w342", with: "image.tmdb.org/t/p/w780")
-            .replacingOccurrences(of: "/poster/medium/", with: "/poster/large/")
-            .replacingOccurrences(of: "/poster/small/", with: "/poster/large/")
-        return URL(string: upgraded)
+private struct WatcherExplore: View {
+    let charts: [MetaItem]
+    @Environment(AppModel.self) private var model
+    @Environment(\.sizing) private var sizing
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Explore").font(.title3.bold()).padding(.horizontal, sizing.hPad).accessibilityAddTraits(.isHeader)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    NavigationLink { DiscoverView(initialType: "movie") } label: {
+                        tile("Movies", symbol: "film.fill", tint: .indigo)
+                    }
+                    NavigationLink { DiscoverView(initialType: "series") } label: {
+                        tile("TV Shows", symbol: "tv.fill", tint: .blue)
+                    }
+                    if !model.sportsCatalogs.isEmpty {
+                        NavigationLink(value: Route.liveSports) {
+                            tile("Live Sports", symbol: "sportscourt.fill", tint: .teal)
+                        }
+                    }
+                    NavigationLink { GenreGrid(title: "New Releases", genre: "") } label: {
+                        tile("New Releases", symbol: "sparkles", tint: .orange)
+                    }
+                    if !charts.isEmpty {
+                        NavigationLink { CollectionGrid(title: "Top 10", items: charts) } label: {
+                            tile("Top 10", symbol: "trophy.fill", tint: .pink)
+                        }
+                    }
+                    NavigationLink { GenreGrid(title: "Anime", genre: "Anime") } label: {
+                        tile("Anime", symbol: "bolt.fill", tint: .purple)
+                    }
+                    NavigationLink { GenreGrid(title: "Family", genre: "Family") } label: {
+                        tile("Family", symbol: "moon.stars.fill", tint: .cyan)
+                    }
+                }.padding(.horizontal, sizing.hPad).buttonStyle(.plain)
+            }
+        }
     }
 
+    private func tile(_ name: String, symbol: String, tint: Color) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
+        return ZStack(alignment: .bottomLeading) {
+            LinearGradient(colors: [tint.opacity(0.84), Theme.card], startPoint: .topTrailing, endPoint: .bottomLeading)
+            Circle().stroke(.white.opacity(0.12), lineWidth: 12).offset(x: 44, y: -30)
+            Image(systemName: symbol).font(.system(size: 46, weight: .bold))
+                .rotationEffect(.degrees(-12)).foregroundStyle(.white.opacity(0.6))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .padding(10).accessibilityHidden(true)
+            LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
+            Text(name).font(.subheadline.bold()).foregroundStyle(.white)
+                .lineLimit(1).minimumScaleFactor(0.65).padding(12)
+        }
+        .frame(width: sizing.regular ? 182 : 140, height: sizing.regular ? 108 : 88)
+        .clipShape(shape).overlay { shape.strokeBorder(.white.opacity(0.12)) }
+    }
+}
+
+/// Short info line for a title preview.
+enum HeroArt {
     static func metaLine(_ meta: MetaItem) -> String {
         var parts: [String] = []
         if let r = meta.releaseInfo, !r.isEmpty { parts.append(r) }
