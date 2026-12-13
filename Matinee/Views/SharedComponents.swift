@@ -223,10 +223,12 @@ struct QuickLaunch: View {
             guard !Task.isCancelled, !completed else { return }
             guard visible, phase == .active, let account, account.key == model.currentAccount?.key,
                   account.profileId == model.activeProfileId else { finish(cancel); return }
-            guard let request = UpNext.build(target, streams: streams, model: model, restart: restart) else {
+            guard var request = UpNext.build(target, streams: streams, model: model, restart: restart) else {
                 finish(choose)
                 return
             }
+            request.launchID = UUID()
+            for i in request.alternatives.indices { request.alternatives[i].launchID = request.launchID }
             finish(cancel)
             PlayerPresenter.shared.play(request)
             guard !streams.allLoaded else { return }

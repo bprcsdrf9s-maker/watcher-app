@@ -13,6 +13,9 @@ struct PlaybackRequest {
     /// Present for Stremio titles, so progress can sync; nil for local files.
     var seed: LibrarySeed? = nil
     var videoId: String? = nil
+    /// Shared by one Instant Play launch and the backups that replace it, so late results from an
+    /// earlier launch of the same title never land in a new one.
+    var launchID: UUID? = nil
     var nextVideoId: String? = nil
     /// The next episode, for the Next Episode countdown. Nil for movies and the last episode.
     var nextTarget: StreamTarget? = nil
@@ -168,6 +171,7 @@ final class PlaybackSession {
         upNext.hide()
         replacement.startAt = position > 0 ? position : request.startAt
         replacement.alternatives = Array(pool.dropFirst())
+        replacement.launchID = request.launchID
         launch(replacement)
     }
 
@@ -340,13 +344,12 @@ final class PlayerPresenter {
     private var session: PlaybackSession?
 
     /// Adds backups found after Instant Play started, if that playback is still the one showing.
-    /// Matched by the video and account, so a backup that already took over still gets the rest.
+    /// Only for the same launch (a backup that already took over still counts) and the same account.
     func addLateBackups(_ more: [PlaybackRequest], for first: PlaybackRequest) {
-        guard let session, !session.finished else { return }
-        let same = session.request.url == first.url
-            || (first.videoId != nil && session.request.videoId == first.videoId
-                && session.request.account?.key == first.account?.key)
-        guard same else { return }
+        guard let session, !session.finished, let launch = first.launchID,
+              session.request.launchID == launch,
+              session.request.account?.key == first.account?.key,
+              session.request.account?.profileId == first.account?.profileId else { return }
         session.addLateBackups(more)
     }
     private var scopedURL: URL?

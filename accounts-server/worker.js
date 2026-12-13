@@ -117,14 +117,28 @@ async function handle(method, body, env, ip) {
       const added = ids.filter((id) => !existing.has(id)).length;
       const count = (await db.prepare("SELECT COUNT(*) AS n FROM library WHERE user_id = ?").bind(user.id).first()).n;
       if (added > 0 && count + added > MAX_ITEMS) throw new ApiError(E.size);
-      // The cap is checked again inside each write (one transaction), so two saves at the same
-      // moment can't push an account past it.
-      await db.batch(changes.map((item) =>
-        db.prepare("INSERT INTO library (user_id, id, json, mtime) SELECT ?, ?, ?, ? " +
-                   "WHERE EXISTS (SELECT 1 FROM library WHERE user_id = ? AND id = ?) " +
-                   "OR (SELECT COUNT(*) FROM library WHERE user_id = ?) < ? " +
-                   "ON CONFLICT (user_id, id) DO UPDATE SET json = excluded.json, mtime = excluded.mtime")
-          .bind(user.id, item._id, JSON.stringify(item), String(item._mtime || ""), user.id, item._id, user.id, MAX_ITEMS)));
+      // The cap is checked again inside each write, so two saves at the same moment can't push an
+      // account past it. A final check makes the batch all-or-nothing: if any new title was skipped,
+      // it raises an error (SQLite's integer overflow), which rolls the whole batch back and is
+      // answered as "full". Updates to titles already saved always go through.
+      const newIds = ids.filter((id) => !existing.has(id));
+      const guards = chunks(newIds, 90).map((part) =>
+        db.prepare(`SELECT CASE WHEN (SELECT COUNT(*) FROM library WHERE user_id = ? AND id IN (${part.map(() => "?").join(",")})) < ? ` +
+                   "THEN abs(-9223372036854775808) ELSE 0 END AS ok").bind(user.id, ...part, part.length));
+      try {
+        await db.batch([
+          ...changes.map((item) =>
+            db.prepare("INSERT INTO library (user_id, id, json, mtime) SELECT ?, ?, ?, ? " +
+                       "WHERE EXISTS (SELECT 1 FROM library WHERE user_id = ? AND id = ?) " +
+                       "OR (SELECT COUNT(*) FROM library WHERE user_id = ?) < ? " +
+                       "ON CONFLICT (user_id, id) DO UPDATE SET json = excluded.json, mtime = excluded.mtime")
+              .bind(user.id, item._id, JSON.stringify(item), String(item._mtime || ""), user.id, item._id, user.id, MAX_ITEMS)),
+          ...guards,
+        ]);
+      } catch (err) {
+        if (/overflow/i.test(String(err && (err.message || err)))) throw new ApiError(E.size);
+        throw err;
+      }
       return { success: true };
     }
     case "addonCollectionGet": {

@@ -30,12 +30,14 @@ enum BestStream {
         }?.1
     }
 
-    /// Good enough to start without waiting for slower providers.
+    /// Good enough to start without waiting for slower providers: target resolution, no camera copy
+    /// or upscale, a WEB-DL/Blu-ray/remux source, a labeled 5.1 or 7.1 layout, and a picture Apple
+    /// devices show. Unlabeled, mono or stereo audio waits for the 5-second window instead.
     static func isStrong(_ stream: StreamItem, target: Int) -> Bool {
         let score = Score(stream, target: target)
         let text = [stream.name ?? "", stream.details, stream.filename ?? ""].joined(separator: "\n").lowercased()
         return score.notJunk == 1 && score.decodable == 1 && score.showsPicture == 1
-            && height(text) == target && score.source >= 4 && score.channels != 1
+            && height(text) == target && score.source >= 4 && score.channels >= 2
     }
 
     /// The picture height a stream's text names, for ranking, badges and when to start. Explicit
