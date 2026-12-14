@@ -145,8 +145,11 @@ enum ProgressRules {
 
     private static func u(_ v: Any?) -> UInt64 { (v as? NSNumber)?.uint64Value ?? 0 }
 
+    /// `watchedAt` is when the progress was taken (Stremio's lastWatched); `now` is when this write is made
+    /// (the item's _mtime). A retried or delayed upload keeps its own watch time.
     static func apply(to raw: [String: Any], videoId: String, positionMs: UInt64, durationMs: UInt64,
-                      watchedMs: UInt64, closing: Bool, nextVideoId: String?, now: Date = Date()) -> [String: Any] {
+                      watchedMs: UInt64, closing: Bool, nextVideoId: String?, watchedAt: Date? = nil,
+                      now: Date = Date()) -> [String: Any] {
         var item = raw
         var state = item["state"] as? [String: Any] ?? [:]
 
@@ -157,7 +160,7 @@ enum ProgressRules {
         var timeOffset = u(state["timeOffset"])
         var duration = u(state["duration"])
 
-        state["lastWatched"] = ISODate.string(now)
+        state["lastWatched"] = ISODate.string(watchedAt ?? now)
 
         if (state["video_id"] as? String) != videoId {
             // overallTimeWatched already got this time as it was watched (below), so it isn't

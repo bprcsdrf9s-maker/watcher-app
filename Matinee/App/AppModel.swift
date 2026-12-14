@@ -664,8 +664,10 @@ final class AppModel {
     /// fails, this device's own resume point is used next time instead of Stremio's older one.
     /// `revision` is the number given to this save on the device: Stremio's answer clears the device's
     /// "not yet in Stremio" mark only for that save or an older one, never a newer close.
+    /// `sampledAt` is when this progress was taken: it's what Stremio's "last watched" gets, however
+    /// late the upload lands, so a delayed older save never looks newer than a later close.
     func saveProgress(account: SyncAccount, seed: LibrarySeed, videoId: String, positionMs: UInt64, durationMs: UInt64,
-                      watchedMs: UInt64, closing: Bool, nextVideoId: String?, revision: Int) {
+                      watchedMs: UInt64, closing: Bool, nextVideoId: String?, revision: Int, sampledAt: Date) {
         guard UserDefaults.standard.bool(forKey: Pref.syncProgress) else { return }
         enqueue(account: account, itemId: seed.id) { [weak self] key, profileId in
             guard let self else { return }
@@ -687,7 +689,8 @@ final class AppModel {
                     }
                     let updated = ProgressRules.apply(to: latest, videoId: videoId, positionMs: positionMs,
                                                       durationMs: durationMs, watchedMs: watchedMs,
-                                                      closing: closing, nextVideoId: nextVideoId)
+                                                      closing: closing, nextVideoId: nextVideoId,
+                                                      watchedAt: sampledAt)
                     sentStamp = updated["_mtime"] as? String
                     try await StremioAPI.putLibraryItems(authKey: key, [updated])
                     guard self.ownsSession(key, profileId: profileId) else { return }
@@ -741,8 +744,9 @@ final class AppModel {
         let server: LibraryEntry? = itemId.flatMap { id in
             entry(for: id).flatMap { videoIds.contains($0.videoId ?? id) ? $0 : nil }
         }
-        // Progress sync off: Watcher isn't updating Stremio, so this device's position is the record.
-        if !syncing, let local { return local }
+        // Progress sync off: Watcher isn't updating Stremio, so this device's newest save is the record,
+        // even a finish (start from the beginning). Stremio is only asked when this device has none.
+        if !syncing, newest != nil { return local }
         // A save Stremio hasn't confirmed yet (still uploading, or the upload failed) is the newest,
         // unless another device has saved to Stremio since.
         if let newest, newest.save.isPending {

@@ -226,18 +226,30 @@ enum LocalResume {
         save(for: id, profile: profile)?.position
     }
 
-    /// The newest save among a video's names (an episode the addon renamed has two). Ties go to the
-    /// first name, its current one.
+    /// Which of two saves is newer, one rule for looking up and for moving: dated saves by date; a dated
+    /// save beats an undated one (undated saves come from older versions); two undated saves (or two with
+    /// the same date) go to the only one still waiting for Stremio. Nil when it can't be told.
+    private static func isNewer(_ a: [String: Double], than b: [String: Double]) -> Bool? {
+        switch (a["t"], b["t"]) {
+        case let (x?, y?) where x != y: return x > y
+        case (.some, .none): return true
+        case (.none, .some): return false
+        default:
+            let aPending = a["r"] != nil, bPending = b["r"] != nil
+            return aPending == bPending ? nil : aPending
+        }
+    }
+
+    /// The newest save among a video's names (an episode the addon renamed has two). When it can't be
+    /// told, the first name (its current one) is used.
     static func newest(of ids: [String], profile: String?) -> (id: String, save: Save)? {
         let store = load()
-        var best: (id: String, save: Save)?
+        var best: (id: String, raw: [String: Double])?
         for id in ids {
             guard let raw = store[k(id, profile)] else { continue }
-            let found = decode(raw)
-            let time = found.savedAt ?? .distantPast
-            if best == nil || time > (best!.save.savedAt ?? .distantPast) { best = (id, found) }
+            if best == nil || isNewer(raw, than: best!.raw) == true { best = (id, raw) }
         }
-        return best
+        return best.map { ($0.id, decode($0.raw)) }
     }
 
     /// Saves a position (or, with nil, a finish) as this device's newest. With `pending`, it's marked as
@@ -276,14 +288,19 @@ enum LocalResume {
     }
 
     /// An episode renamed by its addon: the newer of its two saves (a finish counts) moves to the new
-    /// id together with its pending mark, and the old id's is removed.
+    /// id together with its pending mark, and the old id's is removed. Same rule as `newest`. When it
+    /// can't be told which is newer, both are kept: this playback's own save (dated) settles it.
     static func move(from old: String, to new: String, profile: String?) {
         guard old != new else { return }
         var store = load()
         let oldKey = k(old, profile), newKey = k(new, profile)
         guard let moving = store[oldKey] else { return }
-        if let existing = store[newKey], (existing["t"] ?? 0) >= (moving["t"] ?? 0) {
-            // The save under the new id is newer: keep it.
+        if let existing = store[newKey] {
+            switch isNewer(moving, than: existing) {
+            case true?: store[newKey] = moving
+            case false?: break
+            case nil: return
+            }
         } else {
             store[newKey] = moving
         }

@@ -541,29 +541,49 @@ enum ISODate {
 struct WatcherEvent: Decodable {
     let live: Bool
     let kickoff: Date?
+    /// The provider says plainly it isn't on: postponed, canceled, finished, or an explicit "not live".
+    let off: Bool
+    /// The provider's own word for an "off" game (Postponed, Canceled, Final), for the details page.
+    let offStatus: String?
     let homeLogo: URL?
     let awayLogo: URL?
 
-    init(live: Bool, kickoff: Date?, homeLogo: URL? = nil, awayLogo: URL? = nil) {
-        self.live = live
+    init(live: Bool, kickoff: Date?, off: Bool = false, offStatus: String? = nil,
+         homeLogo: URL? = nil, awayLogo: URL? = nil) {
+        self.live = live && !off
         self.kickoff = kickoff
+        self.off = off
+        self.offStatus = offStatus
         self.homeLogo = homeLogo
         self.awayLogo = awayLogo
     }
 
+    /// Whether the game can start by itself: confirmed live, or its start time has passed and nothing
+    /// says it's off. A game with neither a status nor a time is unclear, so it waits for Play.
+    var readyToPlay: Bool {
+        if off { return false }
+        if live { return true }
+        if let kickoff { return kickoff <= Date() }
+        return false
+    }
+
     /// A details answer with the listing's gaps filled in: a details response that leaves out the start
     /// time must not hide the one the card showed.
-    /// `primary` is the newer answer (the details): when it gives a start time, its live status stands,
-    /// so an old "live" card can't override details that moved the game to later.
+    /// `primary` is the newer answer (the details). An explicit "off" status there (postponed, canceled)
+    /// always stands, and when it gives a start time its live status stands too, so an old "live" card
+    /// can't override details that moved, postponed or ended the game.
     static func merged(_ primary: WatcherEvent?, _ fallback: WatcherEvent?) -> WatcherEvent? {
         guard let primary else { return fallback }
         guard let fallback else { return primary }
         let homeLogo = primary.homeLogo ?? fallback.homeLogo
         let awayLogo = primary.awayLogo ?? fallback.awayLogo
-        if let kickoff = primary.kickoff {
-            return WatcherEvent(live: primary.live, kickoff: kickoff, homeLogo: homeLogo, awayLogo: awayLogo)
+        let kickoff = primary.kickoff ?? fallback.kickoff
+        if primary.off || primary.live || primary.kickoff != nil {
+            return WatcherEvent(live: primary.live, kickoff: kickoff, off: primary.off, offStatus: primary.offStatus,
+                                homeLogo: homeLogo, awayLogo: awayLogo)
         }
-        return WatcherEvent(live: primary.live || fallback.live, kickoff: fallback.kickoff,
+        // The details say nothing about the status: the card's stands.
+        return WatcherEvent(live: fallback.live, kickoff: kickoff, off: fallback.off, offStatus: fallback.offStatus,
                             homeLogo: homeLogo, awayLogo: awayLogo)
     }
 
@@ -572,9 +592,15 @@ struct WatcherEvent: Decodable {
         case homeTeamLogo, awayTeamLogo, homeLogo, awayLogo
     }
 
+    private static let offStatuses: Set<String> = [
+        "postponed", "canceled", "cancelled", "suspended", "abandoned", "delayed",
+        "final", "finished", "ended", "completed", "ft", "full time", "full-time", "aet"
+    ]
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let status = c.flexibleString(.status)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let raw = c.flexibleString(.status)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let status = raw?.lowercased() ?? ""
         let flag = (try? c.decode(Bool.self, forKey: .isLive)) ?? (try? c.decode(Bool.self, forKey: .live))
         let timestamp = c.flexibleString(.startTime) ?? c.flexibleString(.scheduledAt)
             ?? c.flexibleString(.start) ?? c.flexibleString(.released)
@@ -582,7 +608,10 @@ struct WatcherEvent: Decodable {
         kickoff = start
         let playing = ["live", "in progress", "in_progress", "inprogress"].contains(status)
         let upcoming = start.map { $0 > Date() } ?? false
-        live = !upcoming && (flag ?? playing) && (status.isEmpty || playing)
+        let stopped = Self.offStatuses.contains(status)
+        off = stopped || (flag == false && !playing)
+        offStatus = stopped ? raw?.capitalized : nil
+        live = !off && !upcoming && (flag ?? playing) && (status.isEmpty || playing)
         homeLogo = c.url(.homeTeamLogo) ?? c.url(.homeLogo)
         awayLogo = c.url(.awayTeamLogo) ?? c.url(.awayLogo)
     }

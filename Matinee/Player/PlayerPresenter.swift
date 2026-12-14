@@ -372,7 +372,8 @@ final class PlaybackSession {
                             positionMs: UInt64(max(0, position) * 1000),
                             durationMs: UInt64(max(0, duration) * 1000),
                             watchedMs: UInt64(unsyncedWatched * 1000),
-                            closing: closing, nextVideoId: request.nextVideoId, revision: revision)
+                            closing: closing, nextVideoId: request.nextVideoId, revision: revision,
+                            sampledAt: Date())
         unsyncedWatched = 0
     }
 }

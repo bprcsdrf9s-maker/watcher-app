@@ -37,6 +37,9 @@ struct TVDetailView: View {
     @State private var episodeChoices: [Video] = []
     /// Bumped when a game's start time arrives, so the page switches from "Starts at" to Play.
     @State private var clock = Date()
+    /// Instant Play was asked for, but the game's status or time wasn't clear: Check Again can still start it.
+    @State private var waitingForSchedule = false
+    @State private var checkingSchedule = false
 
     private func askWhichEpisode(_ videos: [Video], then action: EpisodeAction) {
         episodeChoices = videos
@@ -149,6 +152,7 @@ struct TVDetailView: View {
                       systemImage: "clock")
                     .font(.callout.weight(.semibold))
             }
+            scheduleNote
             if !current.genres.isEmpty {
                 Text(current.genres.prefix(4).joined(separator: "  ·  "))
                     .font(.callout)
@@ -295,6 +299,44 @@ struct TVDetailView: View {
         return start
     }
 
+    /// A game whose status or time isn't clear (or that the provider says is off): say so, and offer
+    /// Check Again. Play still works by hand. Ordinary channels never show this.
+    @ViewBuilder private var scheduleNote: some View {
+        if preview.isSportsEvent, loaded, kickoff == nil, !(event?.readyToPlay ?? false) {
+            HStack(spacing: 14) {
+                if let status = event?.offStatus {
+                    Label(status, systemImage: "calendar.badge.exclamationmark")
+                } else {
+                    Label("Start time not listed", systemImage: "questionmark.circle")
+                }
+                Button(checkingSchedule ? "Checking…" : "Check Again") {
+                    Task { await refreshSchedule() }
+                }
+                .disabled(checkingSchedule)
+            }
+            .font(.callout.weight(.semibold))
+        }
+    }
+
+    /// Asks for the game's details again (Check Again). If Instant Play was waiting on them and the game
+    /// is now confirmed, it starts.
+    private func refreshSchedule() async {
+        guard !checkingSchedule else { return }
+        checkingSchedule = true
+        defer { checkingSchedule = false }
+        var found = await AddonClient.meta(addons: model.addons, type: preview.type, id: preview.id)
+        guard !Task.isCancelled, found != nil else { return }
+        let merged = WatcherEvent.merged(found?.event, preview.event)
+        found?.event = merged
+        meta = found
+        if let meta { TitleDetails.shared.remember(meta) }
+        if waitingForSchedule, kickoff == nil, event?.readyToPlay == true, let vid = autoplayVideoId,
+           let choice = current.playTarget(for: vid, entry: entry) {
+            waitingForSchedule = false
+            playTitle(choice, fromStart: startAtBeginning)
+        }
+    }
+
     private var playDisabled: Bool {
         if kickoff != nil { return true }
         // A game is checked against its details first: a card can be out of date or leave out the time.
@@ -342,10 +384,14 @@ struct TVDetailView: View {
         }
         if !Task.isCancelled, !didAutoplay, let vid = autoplayVideoId {
             didAutoplay = true
-            // Checked again with the full details: a game that hasn't started doesn't play. If the details
-            // didn't load and the card gave neither a time nor a live status, it waits for Play.
+            // Checked again with the full details: a game that hasn't started doesn't play, and a game plays
+            // by itself only when it's confirmed live or its start time has passed with nothing saying it's
+            // off (postponed, canceled). Otherwise Play and Check Again are offered.
             guard kickoff == nil else { return }
-            if preview.isSportsEvent, meta == nil, preview.event?.kickoff == nil, preview.event?.live != true { return }
+            if preview.isSportsEvent, event?.readyToPlay != true {
+                waitingForSchedule = true
+                return
+            }
             if let choice = current.playTarget(for: vid, entry: entry) {
                 playTitle(choice, fromStart: startAtBeginning)
             } else {
