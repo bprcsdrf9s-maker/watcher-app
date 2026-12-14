@@ -662,8 +662,10 @@ final class AppModel {
     /// Writes progress to the account the video started on. A failed write is retried
     /// (after 5, 20 and 45 seconds) so a network blip doesn't lose it; if the final save still
     /// fails, this device's own resume point is used next time instead of Stremio's older one.
+    /// `revision` is the number given to this save on the device: Stremio's answer clears the device's
+    /// "not yet in Stremio" mark only for that save or an older one, never a newer close.
     func saveProgress(account: SyncAccount, seed: LibrarySeed, videoId: String, positionMs: UInt64, durationMs: UInt64,
-                      watchedMs: UInt64, closing: Bool, nextVideoId: String?) {
+                      watchedMs: UInt64, closing: Bool, nextVideoId: String?, revision: Int) {
         guard UserDefaults.standard.bool(forKey: Pref.syncProgress) else { return }
         enqueue(account: account, itemId: seed.id) { [weak self] key, profileId in
             guard let self else { return }
@@ -680,7 +682,7 @@ final class AppModel {
                     if let sentStamp, let sent = ISODate.parse(sentStamp),
                        let current = (latest["_mtime"] as? String).flatMap(ISODate.parse), current >= sent {
                         self.replaceLocal(latest, profileId: profileId)
-                        LocalResume.setUnsynced(false, for: videoId, profile: profileId)
+                        LocalResume.confirm(videoId, profile: profileId, revision: revision)
                         return
                     }
                     let updated = ProgressRules.apply(to: latest, videoId: videoId, positionMs: positionMs,
@@ -691,13 +693,14 @@ final class AppModel {
                     guard self.ownsSession(key, profileId: profileId) else { return }
                     self.confirm(updated)
                     self.replaceLocal(updated, profileId: profileId)
-                    LocalResume.setUnsynced(false, for: videoId, profile: profileId)
+                    LocalResume.confirm(videoId, profile: profileId, revision: revision)
                     return
                 } catch {
                     guard self.ownsSession(key, profileId: profileId) else { return }
                     attempt += 1
                     if (error as? StremioError)?.isSessionExpired == true || attempt > 3 {
-                        if closing { LocalResume.setUnsynced(true, for: videoId, profile: profileId) }
+                        // A close was already saved on the device and marked pending before this upload
+                        // was queued, so it stays the newest until a later upload lands.
                         throw error
                     }
                     try? await Task.sleep(for: .seconds(5 * attempt * attempt))
@@ -719,13 +722,6 @@ final class AppModel {
         resumePosition(itemId: target.meta.id, videoIds: target.resumeLookupIds, includeLocal: includeLocal)
     }
 
-    /// Before an episode the addon renamed starts playing: this device's position and its "not yet in Stremio"
-    /// mark move to the new id together, so the next save (under the new id) can't leave an older one behind.
-    func adoptRenamedEpisode(_ target: StreamTarget) {
-        guard let old = target.savedVideoId, old != target.videoId else { return }
-        LocalResume.move(from: old, to: target.videoId, profile: activeProfileId)
-    }
-
     func resumePosition(itemId: String?, videoId: String, includeLocal: Bool = true) -> Double? {
         resumePosition(itemId: itemId, videoIds: [videoId], includeLocal: includeLocal)
     }
@@ -738,26 +734,29 @@ final class AppModel {
     func resumePosition(itemId: String?, videoIds: [String], includeLocal: Bool = true) -> Double? {
         let profile = activeProfileId
         let syncing = UserDefaults.standard.bool(forKey: Pref.syncProgress)
-        let localId = videoIds.first { LocalResume.position(for: $0, profile: profile) != nil }
-        let local = localId.flatMap { LocalResume.position(for: $0, profile: profile) }
+        // This device's newest save under any of the video's names. A finish counts as a save, so an
+        // older spot under another name never comes back.
+        let newest = includeLocal ? LocalResume.newest(of: videoIds, profile: profile) : nil
+        let local = newest?.save.position.flatMap { $0 > 5 ? $0 : nil }
+        let server: LibraryEntry? = itemId.flatMap { id in
+            entry(for: id).flatMap { videoIds.contains($0.videoId ?? id) ? $0 : nil }
+        }
         // Progress sync off: Watcher isn't updating Stremio, so this device's position is the record.
-        if includeLocal, !syncing, let local, local > 5 {
-            return local
+        if !syncing, let local { return local }
+        // A save Stremio hasn't confirmed yet (still uploading, or the upload failed) is the newest,
+        // unless another device has saved to Stremio since.
+        if let newest, newest.save.isPending {
+            let serverIsNewer = server?.lastWatched.map { $0 > (newest.save.savedAt ?? .distantFuture) } ?? false
+            if !serverIsNewer { return local }
         }
-        // The last close on this device never reached Stremio: this device's position is the newest.
-        if includeLocal, videoIds.contains(where: { LocalResume.isUnsynced($0, profile: profile) }) {
-            return local.flatMap { $0 > 5 ? $0 : nil }
-        }
-        if let itemId, let e = entry(for: itemId), videoIds.contains(e.videoId ?? itemId),
-           e.timeOffset > 1000, e.duration == 0 || e.progress < ProgressRules.creditsThreshold {
+        if let e = server, e.timeOffset > 1000, e.duration == 0 || e.progress < ProgressRules.creditsThreshold {
             return e.resumeSeconds
         }
         // With progress sync on, Stremio is the record for its titles: an old on-device position for
         // an episode Stremio has moved past (opened by hand later) isn't resumed. Local points are
         // for local files and for when sync is off.
         guard includeLocal, itemId == nil || !syncing else { return nil }
-        if let local, local > 5 { return local }
-        return nil
+        return local
     }
 }
 
@@ -785,8 +784,8 @@ extension AppModel {
             guard self.ownsSession(key, profileId: profile) else { return }
             self.confirm(item)
             self.replaceLocal(item, profileId: profile)
-            LocalResume.save(nil, for: entry.videoId ?? entry.id, profile: profile)
-            LocalResume.setUnsynced(false, for: entry.videoId ?? entry.id, profile: profile)
+            // Finished on this device too, and nothing left waiting for Stremio.
+            LocalResume.record(nil, for: entry.videoId ?? entry.id, profile: profile, pending: false)
         }
     }
 }

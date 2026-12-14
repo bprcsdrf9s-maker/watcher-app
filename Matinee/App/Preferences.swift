@@ -156,58 +156,139 @@ enum BadStreams {
 }
 
 /// Resume points kept on this device: for local files, when progress sync is off, and for a close
-/// that couldn't reach Stremio. Kept per profile, so one profile never resumes at another's spot.
+/// Stremio hasn't confirmed yet. Kept per profile, so one profile never resumes at another's spot.
+///
+/// Each save records when it happened (a finished video is a save with no position, so an older spot
+/// can't come back) and, until Stremio confirms it, the revision of the upload carrying it.
 enum LocalResume {
-    private static let key = "resume.positions.v2"
-    private static let unsyncedKey = "resume.unsynced.v2"
+    struct Save {
+        /// Seconds; nil when the video was finished or closed near the start.
+        let position: Double?
+        /// When it was saved; nil for saves from older versions.
+        let savedAt: Date?
+        /// The upload carrying this save, until Stremio confirms it (or a newer one).
+        let pendingRevision: Int?
+        var isPending: Bool { pendingRevision != nil }
+    }
+
+    private static let storeKey = "resume.v3"
+    private static let revisionKey = "resume.revision"
+    private static let legacyKey = "resume.positions.v2"
+    private static let legacyUnsyncedKey = "resume.unsynced.v2"
+    private static let limit = 400
 
     private static func k(_ id: String, _ profile: String?) -> String { (profile ?? "-") + "|" + id }
 
+    /// Every save, keyed by profile and video. Saves from older versions are carried over once.
+    private static func load() -> [String: [String: Double]] {
+        let defaults = UserDefaults.standard
+        if let store = defaults.dictionary(forKey: storeKey) as? [String: [String: Double]] { return store }
+        var store: [String: [String: Double]] = [:]
+        for (key, seconds) in defaults.dictionary(forKey: legacyKey) as? [String: Double] ?? [:] {
+            store[key] = ["p": seconds]
+        }
+        for key in defaults.stringArray(forKey: legacyUnsyncedKey) ?? [] {
+            store[key, default: [:]]["r"] = 0
+        }
+        defaults.set(store, forKey: storeKey)
+        defaults.removeObject(forKey: legacyKey)
+        defaults.removeObject(forKey: legacyUnsyncedKey)
+        return store
+    }
+
+    private static func write(_ store: [String: [String: Double]]) {
+        var store = store
+        if store.count > limit {
+            // Drop the oldest saves first; ones still waiting for Stremio are kept.
+            let removable = store.filter { $0.value["r"] == nil }.sorted { ($0.value["t"] ?? 0) < ($1.value["t"] ?? 0) }
+            for (key, _) in removable.prefix(store.count - limit) { store[key] = nil }
+        }
+        UserDefaults.standard.set(store, forKey: storeKey)
+    }
+
+    private static func decode(_ raw: [String: Double]) -> Save {
+        Save(position: raw["p"], savedAt: raw["t"].map { Date(timeIntervalSince1970: $0) },
+             pendingRevision: raw["r"].map { Int($0) })
+    }
+
+    /// A number for the next upload; newer uploads get higher numbers.
+    static func nextRevision() -> Int {
+        let next = UserDefaults.standard.integer(forKey: revisionKey) + 1
+        UserDefaults.standard.set(next, forKey: revisionKey)
+        return next
+    }
+
+    static func save(for id: String, profile: String?) -> Save? {
+        load()[k(id, profile)].map(decode)
+    }
+
     static func position(for id: String, profile: String?) -> Double? {
-        let all = UserDefaults.standard.dictionary(forKey: key) as? [String: Double] ?? [:]
-        return all[k(id, profile)]
+        save(for: id, profile: profile)?.position
     }
 
-    static func save(_ seconds: Double?, for id: String, profile: String?) {
-        var all = UserDefaults.standard.dictionary(forKey: key) as? [String: Double] ?? [:]
-        all[k(id, profile)] = seconds
-        if all.count > 300 { all = Dictionary(uniqueKeysWithValues: all.suffix(200).map { ($0.key, $0.value) }) }
-        UserDefaults.standard.set(all, forKey: key)
+    /// The newest save among a video's names (an episode the addon renamed has two). Ties go to the
+    /// first name, its current one.
+    static func newest(of ids: [String], profile: String?) -> (id: String, save: Save)? {
+        let store = load()
+        var best: (id: String, save: Save)?
+        for id in ids {
+            guard let raw = store[k(id, profile)] else { continue }
+            let found = decode(raw)
+            let time = found.savedAt ?? .distantPast
+            if best == nil || time > (best!.save.savedAt ?? .distantPast) { best = (id, found) }
+        }
+        return best
     }
 
-    /// Videos whose last close couldn't be saved to Stremio, so this device's position is the newest one.
+    /// Saves a position (or, with nil, a finish) as this device's newest. With `pending`, it's marked as
+    /// not yet in Stremio in the same step, before any upload is queued, and the returned revision is the
+    /// one that upload must carry.
+    @discardableResult
+    static func record(_ seconds: Double?, for id: String, profile: String?, pending: Bool) -> Int {
+        let revision = nextRevision()
+        var raw: [String: Double] = ["t": Date().timeIntervalSince1970]
+        if let seconds { raw["p"] = seconds }
+        if pending { raw["r"] = Double(revision) }
+        var store = load()
+        store[k(id, profile)] = raw
+        write(store)
+        return revision
+    }
+
+    /// Stremio confirmed an upload: the pending mark clears only if it was that revision or an older one.
+    static func confirm(_ id: String, profile: String?, revision: Int) {
+        var store = load()
+        let key = k(id, profile)
+        guard let pending = store[key]?["r"], Int(pending) <= revision else { return }
+        store[key]?["r"] = nil
+        write(store)
+    }
+
+    /// Videos whose newest save on this device isn't confirmed by Stremio yet.
     static func isUnsynced(_ id: String, profile: String?) -> Bool {
-        (UserDefaults.standard.stringArray(forKey: unsyncedKey) ?? []).contains(k(id, profile))
+        save(for: id, profile: profile)?.isPending ?? false
     }
 
-    /// Forgets every resume point and unsynced mark for one profile.
+    /// Forgets every resume point and pending mark for one profile.
     static func clear(profile: String?) {
         let prefix = (profile ?? "-") + "|"
-        var all = UserDefaults.standard.dictionary(forKey: key) as? [String: Double] ?? [:]
-        all = all.filter { !$0.key.hasPrefix(prefix) }
-        UserDefaults.standard.set(all, forKey: key)
-        let list = (UserDefaults.standard.stringArray(forKey: unsyncedKey) ?? []).filter { !$0.hasPrefix(prefix) }
-        UserDefaults.standard.set(list, forKey: unsyncedKey)
+        write(load().filter { !$0.key.hasPrefix(prefix) })
     }
 
-    /// An episode renamed by its addon: its position and unsynced mark move to the new id together. A save
-    /// already under the new id is newer (the new id only exists since the rename), so it's kept.
+    /// An episode renamed by its addon: the newer of its two saves (a finish counts) moves to the new
+    /// id together with its pending mark, and the old id's is removed.
     static func move(from old: String, to new: String, profile: String?) {
         guard old != new else { return }
-        if position(for: new, profile: profile) == nil, let seconds = position(for: old, profile: profile) {
-            save(seconds, for: new, profile: profile)
-            if isUnsynced(old, profile: profile) { setUnsynced(true, for: new, profile: profile) }
+        var store = load()
+        let oldKey = k(old, profile), newKey = k(new, profile)
+        guard let moving = store[oldKey] else { return }
+        if let existing = store[newKey], (existing["t"] ?? 0) >= (moving["t"] ?? 0) {
+            // The save under the new id is newer: keep it.
+        } else {
+            store[newKey] = moving
         }
-        save(nil, for: old, profile: profile)
-        setUnsynced(false, for: old, profile: profile)
-    }
-
-    static func setUnsynced(_ unsynced: Bool, for id: String, profile: String?) {
-        let entry = k(id, profile)
-        var list = UserDefaults.standard.stringArray(forKey: unsyncedKey) ?? []
-        guard list.contains(entry) != unsynced else { return }
-        if unsynced { list.append(entry) } else { list.removeAll { $0 == entry } }
-        UserDefaults.standard.set(Array(list.suffix(100)), forKey: unsyncedKey)
+        store[oldKey] = nil
+        write(store)
     }
 }
 

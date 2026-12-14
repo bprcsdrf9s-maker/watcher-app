@@ -553,12 +553,18 @@ struct WatcherEvent: Decodable {
 
     /// A details answer with the listing's gaps filled in: a details response that leaves out the start
     /// time must not hide the one the card showed.
+    /// `primary` is the newer answer (the details): when it gives a start time, its live status stands,
+    /// so an old "live" card can't override details that moved the game to later.
     static func merged(_ primary: WatcherEvent?, _ fallback: WatcherEvent?) -> WatcherEvent? {
         guard let primary else { return fallback }
         guard let fallback else { return primary }
-        return WatcherEvent(live: primary.live || fallback.live, kickoff: primary.kickoff ?? fallback.kickoff,
-                            homeLogo: primary.homeLogo ?? fallback.homeLogo,
-                            awayLogo: primary.awayLogo ?? fallback.awayLogo)
+        let homeLogo = primary.homeLogo ?? fallback.homeLogo
+        let awayLogo = primary.awayLogo ?? fallback.awayLogo
+        if let kickoff = primary.kickoff {
+            return WatcherEvent(live: primary.live, kickoff: kickoff, homeLogo: homeLogo, awayLogo: awayLogo)
+        }
+        return WatcherEvent(live: primary.live || fallback.live, kickoff: fallback.kickoff,
+                            homeLogo: homeLogo, awayLogo: awayLogo)
     }
 
     private enum CodingKeys: String, CodingKey {

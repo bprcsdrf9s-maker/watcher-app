@@ -111,8 +111,12 @@ enum BestStream {
                 lower.range(of: "(^|[^a-z0-9])(\(pattern))([^a-z0-9]|$)", options: .regularExpression) != nil
             }
 
-            // Theater recordings and fake 4K never win while anything else is available.
-            let junk = word("cam|camrip|hdcam|ts|hdts|telesync|tc|telecine|scr|screener|dvdscr")
+            // Theater recordings and fake 4K never win while anything else is available. A ".ts" at the end
+            // of a name is the MPEG transport-stream file type, not a telesync label, so it's taken off
+            // first; "HDTS", "telesync" or a "ts" label before the extension still count.
+            let labels = lower.replacingOccurrences(of: #"(?m)\.ts(?=\s|$)"#, with: "", options: .regularExpression)
+            let junk = labels.range(of: "(^|[^a-z0-9])(cam|camrip|hdcam|ts|hdts|telesync|tc|telecine|scr|screener|dvdscr)([^a-z0-9]|$)",
+                                    options: .regularExpression) != nil
                 || has("upscale", "upscaling", "ai-enhanced", "ai enhanced")
             notJunk = junk ? 0 : 1
 
@@ -173,7 +177,9 @@ enum BestStream {
                 let match = String(text[m])
                 let number = Double(match.filter { $0.isNumber || $0 == "." }) ?? 0
                 let gb = match.uppercased().contains("G")
-                bytes = Int64(number * (gb ? 1_073_741_824 : 1_048_576))
+                // A size too big for the score (or not a number) is ignored rather than crashing.
+                let value = (number * (gb ? 1_073_741_824 : 1_048_576)).rounded(.down)
+                bytes = value.isFinite && value >= 0 ? (Int64(exactly: value) ?? 0) : 0
             } else {
                 bytes = 0
             }

@@ -1,4 +1,5 @@
 import AVKit
+import CryptoKit
 import SwiftUI
 import UIKit
 
@@ -27,8 +28,14 @@ struct PlaybackRequest {
     // Only automatic playback builds a bounded list of independent fallback requests.
     var alternatives: [PlaybackRequest] = []
 
+    /// The id the library saved this episode under before its addon renamed it. When playback starts,
+    /// this device's save moves from it to `videoId`.
+    var renamedFrom: String? = nil
+    /// A local file's own key (see `LocalFileKey`), so two files with the same name never share a spot.
+    var localKey: String? = nil
+
     /// Key for the on-device resume point.
-    var resumeKey: String { videoId ?? "file:" + url.lastPathComponent }
+    var resumeKey: String { videoId ?? localKey ?? "file:" + url.lastPathComponent }
 
     /// Apple's player for formats it handles natively (AirPlay, PiP, Dolby audio passthrough);
     /// mpv for MKV and anything else it can't open.
@@ -75,6 +82,11 @@ final class PlaybackSession {
         self.model = model
         account = request.account ?? model?.currentAccount
         self.position = request.startAt
+        // An episode its addon renamed: this device's save moves to the new id now, for the profile this
+        // playback belongs to (never whichever profile happens to be active later).
+        if let old = request.renamedFrom, let videoId = request.videoId {
+            LocalResume.move(from: old, to: videoId, profile: account?.profileId ?? model?.activeProfileId)
+        }
         isMovie = PostPlay.eligible(request)
         if isMovie, let seed = request.seed {
             let known = Set(model?.library.filter { $0.isWatched || $0.isInLibrary }.map(\.id) ?? [])
@@ -147,25 +159,22 @@ final class PlaybackSession {
         lateBackups = merged
         if waitingForBackup, !lateBackups.isEmpty {
             waitingForBackup = false
-            if isPlayingFine?() == true {
-                markWhenReplaced = nil   // it recovered on its own: keep it
-                return
-            }
-            if let url = markWhenReplaced { BadStreams.mark(url) }
+            let stalled = markWhenReplaced
             markWhenReplaced = nil
-            recoverStream()
+            if isPlayingFine?() == true { return }   // it recovered on its own: keep it
+            recoverStream(stalled: stalled)
         }
     }
 
     /// Switches to the best backup now, or as soon as one arrives from a slower provider.
-    /// `markWhenReplaced` is a stalled stream's URL, hidden only if it's actually replaced.
+    /// `markWhenReplaced` is a stalled stream's URL, hidden only if a backup actually replaces it.
+    /// (A stream that failed with a real playback error is hidden by the player itself.)
     func recoverOrWait(markWhenReplaced url: URL? = nil) {
         if backups.isEmpty {
             waitingForBackup = !finished && !recovering && UserDefaults.standard.bool(forKey: Pref.recover)
             markWhenReplaced = waitingForBackup ? url : nil
         } else {
-            if let url { BadStreams.mark(url) }
-            recoverStream()
+            recoverStream(stalled: url)
         }
     }
 
@@ -175,13 +184,17 @@ final class PlaybackSession {
         markWhenReplaced = nil
     }
 
-    func recoverStream() {
+    /// `stalled` is a stream that only stopped loading for a while: it's hidden for a week only here,
+    /// once the retry setting, this playback's session and account, and a backup all allow the switch.
+    /// With retries off (or nothing to switch to) it stays listed, since a stall can clear by itself.
+    func recoverStream(stalled: URL? = nil) {
         let pool = backups
         guard !finished, !recovering, let launch = onPlayNext,
               UserDefaults.standard.bool(forKey: Pref.recover),
               let account, account.key == model?.currentAccount?.key,
               account.profileId == model?.activeProfileId,
               var replacement = pool.first else { return }
+        if let stalled { BadStreams.mark(stalled) }
         recovering = true
         nextLookup?.cancel()
         upNext.hide()
@@ -335,20 +348,31 @@ final class PlaybackSession {
             return
         }
         let nearEnd = duration > 0 && position > duration * ProgressRules.creditsThreshold
-        LocalResume.save(nearEnd || position < 5 ? nil : position, for: request.resumeKey,
-                         profile: account?.profileId ?? model?.activeProfileId)
-        sync(closing: true)
+        // Saved on the device and, when it's going to Stremio, marked pending in the same step before the
+        // upload is queued: reopening (or relaunching) before it lands resumes here, not at an older time.
+        let revision = LocalResume.record(nearEnd || position < 5 ? nil : position, for: request.resumeKey,
+                                          profile: account?.profileId ?? model?.activeProfileId,
+                                          pending: willSync)
+        sync(closing: true, revision: revision)
     }
 
-    private func sync(closing: Bool) {
+    /// Whether `sync` would upload anything right now.
+    private var willSync: Bool {
+        UserDefaults.standard.bool(forKey: Pref.syncProgress) && request.seed != nil && request.videoId != nil
+            && account != nil && (position > 0 || unsyncedWatched > 0)
+    }
+
+    private func sync(closing: Bool, revision: Int? = nil) {
         lastSync = Date()
         guard let seed = request.seed, let videoId = request.videoId, let account,
               position > 0 || unsyncedWatched > 0 else { return }
+        // Numbered when its data is taken, so an earlier upload finishing late can't clear a newer close.
+        let revision = revision ?? LocalResume.nextRevision()
         model?.saveProgress(account: account, seed: seed, videoId: videoId,
                             positionMs: UInt64(max(0, position) * 1000),
                             durationMs: UInt64(max(0, duration) * 1000),
                             watchedMs: UInt64(unsyncedWatched * 1000),
-                            closing: closing, nextVideoId: request.nextVideoId)
+                            closing: closing, nextVideoId: request.nextVideoId, revision: revision)
         unsyncedWatched = 0
     }
 }
@@ -405,6 +429,9 @@ final class PlayerPresenter {
         stopScopedAccess()
         if url.startAccessingSecurityScopedResource() { scopedURL = url }
         var request = PlaybackRequest(url: url, title: url.deletingPathExtension().lastPathComponent)
+        // Two files called intro.mov in different folders keep separate spots. Saves from older versions,
+        // keyed by name only, aren't carried over: which file they belonged to isn't known.
+        request.localKey = LocalFileKey.make(url)
         if UserDefaults.standard.bool(forKey: Pref.resumeAutomatically) {
             request.startAt = LocalResume.position(for: request.resumeKey, profile: model?.activeProfileId) ?? 0
         }
@@ -977,7 +1004,7 @@ enum UpNext {
         // Live sports and channels start at the live edge and never go into Continue Watching.
         let live = target.meta.isLive
         let position = model.startPosition(for: target, restart: restart, includeLocal: includeLocal)
-        model.adoptRenamedEpisode(target)
+        let renamedFrom = target.savedVideoId == videoId ? nil : target.savedVideoId
         var candidates = streams.groups.flatMap(\.streams).filter(\.isWorking)
         var choices: [PlaybackRequest] = []
         while choices.count < 4, let stream = BestStream.pick(candidates), let url = stream.playURL {
@@ -991,10 +1018,23 @@ enum UpNext {
                 subtitleLoader: {
                     await AddonClient.subtitles(addons: addons, type: type, videoId: videoId,
                                                 filename: stream.filename, videoSize: stream.videoSize)
-                }, account: model.currentAccount))
+                }, account: model.currentAccount, renamedFrom: renamedFrom))
         }
         guard var first = choices.first else { return nil }
         first.alternatives = Array(choices.dropFirst())
         return first
+    }
+}
+
+/// The on-device resume key for a local file: the system's persistent document id when it has one
+/// (it survives renames and moves on the same volume), otherwise a digest of the file's full path.
+enum LocalFileKey {
+    static func make(_ url: URL) -> String {
+        if let id = (try? url.resourceValues(forKeys: [.documentIdentifierKey]))?.documentIdentifier {
+            return "file-id:\(id)"
+        }
+        let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+        let digest = SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
+        return "file-path:" + digest
     }
 }

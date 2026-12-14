@@ -235,12 +235,12 @@ struct HeroBanner: View {
         let saved = entry?.isInLibrary == true
         let next = meta.type == "series" ? "first" : meta.playableVideoId
         let resume = entry?.isInContinueWatching == true ? (entry?.videoId ?? next) : next
-        // "Resume" only when Play will really start partway: the same movie or episode the details page
-        // starts, and the same start point the player uses (this device's own save counts too).
-        let started = resumeOn && startsPartway(TitleDetails.shared.enriched(meta), requested: resume, entry: entry)
+        // The same movie or episode the details page starts, and the same start point the player uses
+        // (this device's own save counts too).
+        let action = playAction(TitleDetails.shared.enriched(meta), requested: resume, entry: entry)
         return HStack(spacing: 12) {
             NavigationLink(value: Route.meta(meta, autoplayVideoId: resume)) {
-                Label(started ? "Resume" : "Play", systemImage: "play.fill")
+                Label(action.title, systemImage: action.symbol)
                     .font(.headline.bold()).lineLimit(1).minimumScaleFactor(0.8)
                     .frame(maxWidth: .infinity, minHeight: 48)
                     .foregroundStyle(.black).background(.white, in: Capsule())
@@ -258,16 +258,24 @@ struct HeroBanner: View {
         }.buttonStyle(.plain)
     }
 
-    /// Whether Play starts this title partway through, judged exactly as the player will.
-    private func startsPartway(_ item: MetaItem, requested: String, entry: LibraryEntry?) -> Bool {
+    /// What the main button does, judged exactly as the details page and the player will: Resume when
+    /// playback starts partway, Play from the start, Choose Episode when several episodes match the saved
+    /// one (the details page asks which), or Episodes when none does (the details page shows the list).
+    private func playAction(_ item: MetaItem, requested: String, entry: LibraryEntry?) -> (title: String, symbol: String) {
+        let resume = ("Resume", "play.fill"), play = ("Play", "play.fill")
         if let target = item.playTarget(for: requested, entry: entry) {
-            return model.startPosition(for: target) > 0
+            return resumeOn && model.startPosition(for: target) > 0 ? resume : play
+        }
+        if item.hasEpisodes {
+            let saved = requested == "first" ? entry?.videoId : requested
+            return item.episodeMatches(savedAs: saved).count > 1
+                ? ("Choose Episode", "list.bullet") : ("Episodes", "list.bullet")
         }
         // The episode list hasn't arrived yet: look the saved episode up by the id Play will ask for.
-        guard requested != "first" else { return false }
+        guard requested != "first" else { return play }
         var probe = StreamTarget(meta: item, video: nil)
         probe.savedVideoId = requested
-        return model.startPosition(for: probe) > 0
+        return resumeOn && model.startPosition(for: probe) > 0 ? resume : play
     }
 }
 

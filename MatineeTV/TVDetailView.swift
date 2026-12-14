@@ -297,6 +297,8 @@ struct TVDetailView: View {
 
     private var playDisabled: Bool {
         if kickoff != nil { return true }
+        // A game is checked against its details first: a card can be out of date or leave out the time.
+        if preview.isSportsEvent && !loaded { return true }
         return preview.type == "series" && (!loaded || (resumeVideo == nil && unclearEpisodes.isEmpty))
     }
 
@@ -318,11 +320,10 @@ struct TVDetailView: View {
     // MARK: Loading
 
     private func load() async {
-        // A game that hasn't started opens with its start time instead of playing. A saved game whose
-        // listing has no start time waits for its details before anything plays.
+        // A game that hasn't started opens with its start time instead of playing. Any game waits for its
+        // details before playing: the card may be out of date (a "live" game moved to later) or have no time.
         if preview.startsLater { didAutoplay = true }
-        let waitForSchedule = preview.isSportsEvent && preview.event?.kickoff == nil
-        if !didAutoplay, !waitForSchedule, let requested = autoplayVideoId, preview.type == "movie" || preview.isLive,
+        if !didAutoplay, !preview.isSportsEvent, let requested = autoplayVideoId, preview.type == "movie" || preview.isLive,
            let movie = current.playTarget(for: requested, entry: entry) {
             didAutoplay = true
             playTitle(movie, fromStart: startAtBeginning)
@@ -341,8 +342,10 @@ struct TVDetailView: View {
         }
         if !Task.isCancelled, !didAutoplay, let vid = autoplayVideoId {
             didAutoplay = true
-            // Checked again with the full details: a game that hasn't started doesn't play.
+            // Checked again with the full details: a game that hasn't started doesn't play. If the details
+            // didn't load and the card gave neither a time nor a live status, it waits for Play.
             guard kickoff == nil else { return }
+            if preview.isSportsEvent, meta == nil, preview.event?.kickoff == nil, preview.event?.live != true { return }
             if let choice = current.playTarget(for: vid, entry: entry) {
                 playTitle(choice, fromStart: startAtBeginning)
             } else {

@@ -170,7 +170,7 @@ struct StreamPickerView: View {
         let videoId = target.videoId
         let filename = stream.filename
         let size = stream.videoSize
-        let request = PlaybackRequest(
+        var request = PlaybackRequest(
             url: url,
             headers: stream.requestHeaders,
             title: target.meta.name,
@@ -186,7 +186,8 @@ struct StreamPickerView: View {
                                             filename: filename, videoSize: size)
             }
         )
-        model.adoptRenamedEpisode(target)
+        // An episode its addon renamed: this device's save moves to the new id once playback starts.
+        if let old = target.savedVideoId, old != videoId { request.renamedFrom = old }
         PlayerPresenter.shared.play(request, engine: engine)
     }
 }
