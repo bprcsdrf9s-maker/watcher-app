@@ -755,7 +755,7 @@ final class AppModel {
         // This device's newest save under any of the video's names. A finish counts as a save, so an
         // older spot under another name never comes back.
         let newest = includeLocal ? LocalResume.newest(of: videoIds, profile: profile) : nil
-        let local = newest?.save.position.flatMap { $0 > 5 ? $0 : nil }
+        let local = newest?.save.position.flatMap { ProgressRules.resumable(seconds: $0) ? $0 : nil }
         let server: LibraryEntry? = itemId.flatMap { id in
             entry(for: id).flatMap { videoIds.contains($0.videoId ?? id) ? $0 : nil }
         }
@@ -768,7 +768,7 @@ final class AppModel {
             let serverIsNewer = server?.lastWatched.map { $0 > (newest.save.savedAt ?? .distantFuture) } ?? false
             if !serverIsNewer { return local }
         }
-        if let e = server, e.timeOffset > 1000, e.duration == 0 || e.progress < ProgressRules.creditsThreshold {
+        if let e = server, ProgressRules.resumable(milliseconds: e.timeOffset), e.duration == 0 || e.progress < ProgressRules.creditsThreshold {
             return e.resumeSeconds
         }
         // With progress sync on, Stremio is the record for its titles: an old on-device position for

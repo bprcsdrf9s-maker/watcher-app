@@ -266,14 +266,38 @@ struct MetaItem: Decodable, Identifiable, Hashable {
         }
     }
 
-    /// Series and other multi-video items list their episodes in `videos`.
-    var hasEpisodes: Bool { videos.count > 1 || (videos.count == 1 && videos[0].season != nil) }
+    /// Series and other multi-video items list their episodes in `videos`. A series with a single
+    /// episode counts too, even when the provider left out its season.
+    var hasEpisodes: Bool {
+        videos.count > 1 || (videos.count == 1 && (videos[0].season != nil || type == "series"))
+    }
 
-    /// Videos in watch order: by season then episode, specials (season 0) last.
+    // MARK: Episode groups
+    // One rule decides the season menu, the group a page opens on and the episodes listed under it,
+    // on every device: numbered seasons in order, then episodes the provider gave no season
+    // ("Episodes", or "More Episodes" next to numbered seasons), then Specials (an explicit season 0).
+
+    /// The group for episodes that came with no season number.
+    static let unnumberedSeason = -1
+
+    /// The group an episode is listed under.
+    func seasonGroup(_ video: Video) -> Int { video.season ?? Self.unnumberedSeason }
+
+    /// Watch order of the groups: numbered seasons, then unnumbered episodes, then Specials.
+    private static func groupRank(_ video: Video) -> Int {
+        switch video.season {
+        case nil: return 1
+        case 0?: return 2
+        default: return 0
+        }
+    }
+
+    /// Videos in watch order: by season then episode, unnumbered episodes after the seasons, specials last.
     var sortedVideos: [Video] {
         videos.sorted { a, b in
+            let ra = Self.groupRank(a), rb = Self.groupRank(b)
+            if ra != rb { return ra < rb }
             let sa = a.season ?? 0, sb = b.season ?? 0
-            if (sa == 0) != (sb == 0) { return sb == 0 }
             if sa != sb { return sa < sb }
             let ea = a.episode ?? 0, eb = b.episode ?? 0
             if ea != eb { return ea < eb }
@@ -281,19 +305,49 @@ struct MetaItem: Decodable, Identifiable, Hashable {
         }
     }
 
+    /// Every group that has episodes, in menu order. Each video is in exactly one.
     var seasons: [Int] {
-        let all = Set(videos.compactMap(\.season))
+        let all = Set(videos.map(seasonGroup))
         let regular = all.filter { $0 > 0 }.sorted()
-        return all.contains(0) ? regular + [0] : regular
+        return regular
+            + (all.contains(Self.unnumberedSeason) ? [Self.unnumberedSeason] : [])
+            + (all.contains(0) ? [0] : [])
+    }
+
+    /// The episodes listed under one group, in order.
+    func videos(inSeason group: Int) -> [Video] {
+        sortedVideos.filter { seasonGroup($0) == group }
+    }
+
+    /// The group's name in the menu and header.
+    func seasonName(_ group: Int) -> String {
+        switch group {
+        case 0: return "Specials"
+        case Self.unnumberedSeason: return seasons.contains(where: { $0 > 0 }) ? "More Episodes" : "Episodes"
+        default: return "Season \(group)"
+        }
+    }
+
+    /// The group to show: `wanted` when it has episodes, else the first group. A page never shows a
+    /// group that isn't in the menu, even before its choice has been made.
+    func shownSeason(_ wanted: Int?) -> Int {
+        if let wanted, seasons.contains(wanted) { return wanted }
+        return seasons.first ?? 1
+    }
+
+    /// The group a page opens on: the episode to continue, else the first of several matches, else the first group.
+    func openingSeason(resume: Video?, unclear: [Video]) -> Int {
+        shownSeason((resume ?? unclear.first).map(seasonGroup))
     }
 
     func video(after videoId: String) -> Video? {
         let list = sortedVideos
         guard let idx = list.firstIndex(where: { $0.id == videoId }), idx + 1 < list.count else { return nil }
         let next = list[idx + 1]
-        // Don't roll from the last regular episode into specials.
-        if (list[idx].season ?? 0) > 0 && (next.season ?? 0) == 0 { return nil }
-        return next
+        // Next Episode stays in its group (season to season is fine). It never rolls from the regular
+        // episodes into unnumbered extras or specials.
+        let from = seasonGroup(list[idx]), to = seasonGroup(next)
+        return from == to || (from > 0 && to > 0) ? next : nil
     }
 
     /// The episode a saved video id points to. The exact id first; if the addon has since renamed its
@@ -372,7 +426,7 @@ struct Video: Decodable, Identifiable, Hashable {
         switch (season, episode) {
         case let (s?, e?): return s == 0 ? "Special \(e)" : "S\(s) · E\(e)"
         case let (nil, e?): return "Episode \(e)"
-        default: return title
+        default: return title.isEmpty ? "Episode" : title
         }
     }
 
@@ -586,7 +640,7 @@ struct WatcherEvent: Decodable {
     /// `fallback` is the last thing known (the card, or the previous details on Check Again): a postponed or
     /// canceled game stays that way until fresh details say it's on (a status) or give it a new start time.
     /// Missing fields alone never bring back an older "live".
-    static func merged(_ primary: WatcherEvent?, _ fallback: WatcherEvent?) -> WatcherEvent? {
+    static func merged(_ primary: WatcherEvent?, _ fallback: WatcherEvent?, now: Date = Date()) -> WatcherEvent? {
         guard let primary else { return fallback }
         guard let fallback else { return primary }
         let homeLogo = primary.homeLogo ?? fallback.homeLogo
@@ -599,11 +653,12 @@ struct WatcherEvent: Decodable {
                                  offStatus: fallback.offStatus, saysStatus: fallback.saysStatus,
                                  homeLogo: homeLogo, awayLogo: awayLogo)
         if fallback.off {
-            // A stopped game stays stopped until the provider says it's on, names another stop (canceled
-            // after postponed), or gives a different start time. An unknown status like "TBD", or the old
-            // time again (even one that has passed), isn't evidence it resumed.
+            // A stopped game stays stopped until the provider says it's live, names another stop (canceled
+            // after postponed), or reschedules it to a new start time that is still ahead. An unknown status
+            // like "TBD", a missing time, the old time again, or any time that has already passed (even one
+            // edited by a second) isn't evidence the game is back on, so nothing can start from it.
             if primary.live || primary.off { return fresh }
-            if let new = primary.kickoff, new != fallback.kickoff { return fresh }
+            if let new = primary.kickoff, new != fallback.kickoff, new > now { return fresh }
             return known
         }
         if primary.saysStatus { return fresh }

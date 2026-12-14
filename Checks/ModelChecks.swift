@@ -1,0 +1,223 @@
+import Foundation
+
+var failures = 0
+var passes = 0
+func check(_ ok: Bool, _ name: String, file: StaticString = #file, line: UInt = #line) {
+    if ok { passes += 1 } else { failures += 1; print("FAIL [\(line)] \(name)") }
+}
+
+func meta(_ json: [String: Any]) -> MetaItem {
+    let data = try! JSONSerialization.data(withJSONObject: json)
+    return try! JSONDecoder().decode(MetaItem.self, from: data)
+}
+func event(_ json: [String: Any]) -> WatcherEvent {
+    let data = try! JSONSerialization.data(withJSONObject: json)
+    return try! JSONDecoder().decode(WatcherEvent.self, from: data)
+}
+func iso(_ d: Date) -> String { ISODate.string(d) }
+
+// MARK: 01 Episodes without seasons
+
+do {
+    // Two episodes, no season numbers.
+    let m = meta(["id": "tt9", "type": "series", "name": "Show",
+                  "videos": [["id": "tt9:a", "title": "Pilot", "episode": 1],
+                             ["id": "tt9:b", "title": "Second", "episode": 2]]])
+    check(m.hasEpisodes, "two unnumbered videos count as episodes")
+    check(m.seasons == [MetaItem.unnumberedSeason], "one group for unnumbered episodes, got \(m.seasons)")
+    check(m.seasonName(m.seasons[0]) == "Episodes", "named Episodes")
+    let resume = m.continueEpisode(entry: nil)
+    let opening = m.openingSeason(resume: resume, unclear: [])
+    check(opening == MetaItem.unnumberedSeason, "page opens on the Episodes group, got \(opening)")
+    check(m.videos(inSeason: opening).map(\.id) == ["tt9:a", "tt9:b"], "both listed in order")
+    check(m.shownSeason(1) == MetaItem.unnumberedSeason, "the default Season 1 falls back to a real group")
+    check(m.videos(inSeason: m.shownSeason(1)).count == 2, "both visible even before the choice is made")
+    check(m.playTarget(for: "first", entry: nil)?.video?.id == "tt9:a", "Play starts the first one")
+    check(m.video(after: "tt9:a")?.id == "tt9:b", "Next Episode works inside the group")
+}
+
+do {
+    // Mixed: numbered season, an unnumbered entry, and a special.
+    let m = meta(["id": "tt8", "type": "series", "name": "Mixed",
+                  "videos": [["id": "s1e2", "title": "Two", "season": 1, "episode": 2],
+                             ["id": "loose", "title": "Behind the scenes"],
+                             ["id": "s1e1", "title": "One", "season": 1, "episode": 1],
+                             ["id": "sp1", "title": "Holiday", "season": 0, "episode": 1],
+                             ["id": "s2e1", "title": "Three", "season": 2, "episode": 1]]])
+    check(m.seasons == [1, 2, MetaItem.unnumberedSeason, 0], "menu order, got \(m.seasons)")
+    check(m.seasons.map(m.seasonName) == ["Season 1", "Season 2", "More Episodes", "Specials"], "menu names \(m.seasons.map(m.seasonName))")
+    var seen: [String] = []
+    for s in m.seasons { seen += m.videos(inSeason: s).map(\.id) }
+    check(seen.sorted() == m.videos.map(\.id).sorted() && Set(seen).count == seen.count, "every episode exactly once: \(seen)")
+    check(m.videos(inSeason: 1).map(\.id) == ["s1e1", "s1e2"], "season 1 in order")
+    check(m.videos(inSeason: 0).map(\.id) == ["sp1"], "explicit season 0 stays Specials")
+    check(m.videos(inSeason: MetaItem.unnumberedSeason).map(\.id) == ["loose"], "unnumbered entry selectable")
+    check(m.openingSeason(resume: m.continueEpisode(entry: nil), unclear: []) == 1, "opens on Season 1")
+    check(m.video(after: "s1e2")?.id == "s2e1", "season to season")
+    check(m.video(after: "s2e1") == nil, "never rolls from the seasons into extras")
+    check(m.continueEpisode(entry: nil)?.id == "s1e1", "first regular episode")
+    check(m.shownSeason(7) == 1, "an unknown choice shows the first group")
+}
+
+do {
+    let one = meta(["id": "tt7", "type": "series", "name": "One",
+                    "videos": [["id": "tt7:x", "title": "Only"]]])
+    check(one.hasEpisodes, "a series with one unnumbered episode lists it")
+    check(one.playTarget(for: "first", entry: nil)?.video?.id == "tt7:x", "and can play it")
+    let movie = meta(["id": "tt6", "type": "movie", "name": "Film", "videos": [["id": "tt6", "title": "Film"]]])
+    check(!movie.hasEpisodes, "a movie with one video is still a movie")
+    let specialsOnly = meta(["id": "tt5", "type": "series", "name": "S",
+                             "videos": [["id": "a", "season": 0, "episode": 1], ["id": "b", "season": 0, "episode": 2]]])
+    check(specialsOnly.seasons == [0] && specialsOnly.seasonName(0) == "Specials", "specials only")
+    check(specialsOnly.videos(inSeason: specialsOnly.shownSeason(1)).count == 2, "specials-only show both")
+}
+
+// MARK: 02 Postponed games
+
+do {
+    let now = Date()
+    let tenAgo = now.addingTimeInterval(-600)
+    let almostTenAgo = now.addingTimeInterval(-599)
+    let later = now.addingTimeInterval(7200)
+    let card = event(["status": "live", "startTime": iso(tenAgo)])
+    check(card.live && card.readyToPlay, "card says live")
+
+    // First details: Postponed.
+    let first = WatcherEvent.merged(event(["status": "Postponed", "startTime": iso(tenAgo)]), card)!
+    check(first.off && !first.readyToPlay && first.offStatus == "Postponed", "postponed stands over the card")
+    // What the page reads (details merged over the card again).
+    check(WatcherEvent.merged(first, card)?.readyToPlay == false, "page view stays blocked")
+
+    // Check Again: TBD with a slightly different, already passed time.
+    let tbd = WatcherEvent.merged(event(["status": "TBD", "startTime": iso(almostTenAgo)]), first)!
+    check(tbd.off && !tbd.readyToPlay, "TBD + edited past time keeps Postponed")
+    check(WatcherEvent.merged(tbd, card)?.readyToPlay == false, "and the page stays blocked")
+    // No status, slightly different past time.
+    let bare = WatcherEvent.merged(event(["startTime": iso(now.addingTimeInterval(-1))]), first)!
+    check(bare.off && !bare.readyToPlay, "a bare past time keeps Postponed")
+    // TBD and no time.
+    let none = WatcherEvent.merged(event(["status": "TBD"]), first)!
+    check(none.off && !none.readyToPlay, "TBD with no time keeps Postponed")
+    // "Not live" flag with a past time.
+    let flagged = WatcherEvent.merged(event(["isLive": false, "startTime": iso(almostTenAgo)]), first)!
+    check(flagged.off, "a not-live flag isn't a restart")
+    // The same old future time again isn't a reschedule.
+    let offFuture = WatcherEvent.merged(event(["status": "postponed", "startTime": iso(later)]), card)!
+    let sameFuture = WatcherEvent.merged(event(["status": "TBD", "startTime": iso(later)]), offFuture)!
+    check(sameFuture.off, "same time again keeps Postponed")
+
+    // A confirmed future reschedule: countdown.
+    let moved = WatcherEvent.merged(event(["status": "scheduled", "startTime": iso(later)]), first)!
+    check(!moved.off && moved.startsLater && !moved.readyToPlay, "future reschedule shows a countdown")
+    check(WatcherEvent.merged(moved, card)?.startsLater == true, "page view counts down too")
+    // Explicit live.
+    let live = WatcherEvent.merged(event(["status": "live"]), first)!
+    check(live.live && live.readyToPlay, "explicit live can launch")
+    // Another stop status.
+    let canceled = WatcherEvent.merged(event(["status": "Canceled", "startTime": iso(almostTenAgo)]), first)!
+    check(canceled.off && canceled.offStatus == "Canceled", "a new stop status replaces the old one")
+    // Not stopped before: the normal fill-in rule still works.
+    let filled = WatcherEvent.merged(event(["title": "x"]), WatcherEvent.merged(nil, card))!
+    check(filled.live, "a details answer with nothing in it keeps the card's live")
+}
+
+// MARK: 03 Restart rule
+
+do {
+    for (position, clears) in [(0.0, true), (2.0, true), (4.9, true), (5.0, false), (61.0, false)] {
+        let local = ProgressRules.localResume(position: position, duration: 3000)
+        let reset = ProgressRules.clearsOnClose(established: true, position: position)
+        check(reset == clears, "close at \(position): clears \(clears)")
+        check((local == nil) == clears, "close at \(position): device copy cleared \(clears)")
+        // The upload: a periodic save happened at 3 s first, then the close.
+        let server: [String: Any] = ["_id": "tt1", "type": "movie", "name": "M",
+                                     "state": ["video_id": "tt1", "timeOffset": 1_800_000, "duration": 3_000_000]]
+        let periodic = ProgressRules.apply(to: server, videoId: "tt1", positionMs: 3000, durationMs: 3_000_000,
+                                           watchedMs: 3000, closing: false, nextVideoId: nil)
+        let closed = ProgressRules.apply(to: periodic, videoId: "tt1", positionMs: UInt64(position * 1000),
+                                         durationMs: 3_000_000, watchedMs: 0, closing: true, nextVideoId: nil,
+                                         resetToStart: reset)
+        let entry = LibraryEntry(closed)!
+        check((entry.timeOffset == 0) == clears, "close at \(position): Stremio cleared \(clears) (got \(entry.timeOffset))")
+        check(entry.isInContinueWatching == !clears, "close at \(position): Continue Watching \(!clears)")
+        let resumes = ProgressRules.resumable(milliseconds: entry.timeOffset)
+        check(resumes == !clears, "close at \(position): other device offers Resume \(!clears)")
+        // The device's own copy and Stremio agree.
+        check((local.map(ProgressRules.resumable(seconds:)) ?? false) == resumes, "close at \(position): both devices agree")
+    }
+    // A failed startup (never played, no confirmed seek) clears nothing.
+    check(!ProgressRules.clearsOnClose(established: false, position: 0), "failed startup keeps the old point")
+    check(!ProgressRules.clearsOnClose(established: false, position: 2), "failed startup keeps the old point (2 s)")
+    // Past the credits still clears.
+    check(ProgressRules.localResume(position: 2900, duration: 3000) == nil, "credits clear the device copy")
+    // Old 2-second saves from before this build aren't offered as Resume.
+    check(!ProgressRules.resumable(milliseconds: 2000), "2,000 ms isn't Resume")
+    check(ProgressRules.resumable(milliseconds: 5000), "5,000 ms is Resume")
+}
+
+// MARK: 05 Main button
+
+do {
+    let now = Date()
+    let partway: (StreamTarget) -> Bool = { _ in true }
+    let fromStart: (StreamTarget) -> Bool = { _ in false }
+
+    // A future game.
+    let game = meta(["id": "ev1", "type": "sports", "name": "A vs B", "startTime": iso(now.addingTimeInterval(3600))])
+    let g = game.mainAction(requested: game.mainRequest(entry: nil), entry: nil, event: game.event,
+                            episodesPending: false, detailsFailed: false, startsPartway: fromStart)
+    check(g == .viewDetails && !g.autoplays, "future game shows View Details and doesn't autoplay")
+    let postponed = meta(["id": "ev2", "type": "sports", "name": "C vs D", "status": "Postponed"])
+    check(postponed.mainAction(requested: "ev2", entry: nil, event: postponed.event, episodesPending: false,
+                               detailsFailed: false, startsPartway: fromStart) == .viewDetails, "postponed: View Details")
+    let unknown = meta(["id": "ev3", "type": "sports", "name": "E vs F"])
+    check(unknown.mainAction(requested: "ev3", entry: nil, event: unknown.event, episodesPending: false,
+                             detailsFailed: false, startsPartway: fromStart) == .viewDetails, "no status: View Details")
+    let live = meta(["id": "ev4", "type": "sports", "name": "G vs H", "status": "live"])
+    check(live.mainAction(requested: "ev4", entry: nil, event: live.event, episodesPending: false,
+                          detailsFailed: false, startsPartway: fromStart) == .watchLive, "live: Watch Live")
+    // Details newer than the card: the card said live, the details say postponed.
+    let merged = WatcherEvent.merged(event(["status": "postponed"]), live.event)
+    check(live.mainAction(requested: "ev4", entry: nil, event: merged, episodesPending: false,
+                          detailsFailed: false, startsPartway: fromStart) == .viewDetails, "details postpone a live card")
+
+    // A partially watched series whose episodes haven't loaded.
+    let raw: [String: Any] = ["_id": "tt3", "type": "series", "name": "Series", "removed": false, "temp": false,
+                              "state": ["video_id": "tt3:1:4", "timeOffset": 1_200_000, "duration": 2_600_000,
+                                        "lastWatched": iso(now)]]
+    let entry = LibraryEntry(raw)!
+    let bare = meta(["id": "tt3", "type": "series", "name": "Series", "description": "Has a summary"])
+    let requested = bare.mainRequest(entry: entry)
+    check(requested == "tt3:1:4", "asks for the saved episode")
+    let pending = bare.mainAction(requested: requested, entry: entry, event: nil, episodesPending: true,
+                                  detailsFailed: false, startsPartway: { $0.resumeLookupIds.contains("tt3:1:4") })
+    check(pending == .resume, "loading: Resume by the saved episode, got \(pending)")
+    let failed = bare.mainAction(requested: requested, entry: entry, event: nil, episodesPending: false,
+                                 detailsFailed: true, startsPartway: partway)
+    check(failed == .viewDetails, "lookup failed: View Details")
+    // Loaded: the saved episode is there.
+    let loaded = meta(["id": "tt3", "type": "series", "name": "Series",
+                       "videos": [["id": "tt3:1:3", "season": 1, "episode": 3], ["id": "tt3:1:4", "season": 1, "episode": 4]]])
+    let l = loaded.mainAction(requested: requested, entry: entry, event: nil, episodesPending: false,
+                              detailsFailed: false, startsPartway: { $0.video?.id == "tt3:1:4" })
+    check(l == .resume, "loaded: Resume S1 E4")
+    // Two possible matches (the addon renamed the episodes and two share S1 E4).
+    let renamed = meta(["id": "tt3", "type": "series", "name": "Series",
+                        "videos": [["id": "new-a", "season": 1, "episode": 4], ["id": "new-b", "season": 1, "episode": 4]]])
+    let r = renamed.mainAction(requested: requested, entry: entry, event: nil, episodesPending: false,
+                               detailsFailed: false, startsPartway: partway)
+    check(r == .chooseEpisode && r.autoplays, "two matches: Choose Episode (the page asks which)")
+    check(renamed.playTarget(for: requested, entry: entry) == nil && renamed.episodeMatches(savedAs: requested).count == 2,
+          "and Select finds no single episode, so it asks")
+    // A new series, nothing saved.
+    let fresh = loaded.mainAction(requested: loaded.mainRequest(entry: nil), entry: nil, event: nil,
+                                  episodesPending: false, detailsFailed: false, startsPartway: fromStart)
+    check(fresh == .play, "new series: Play")
+    // A movie.
+    let movie = meta(["id": "tt4", "type": "movie", "name": "Film"])
+    check(movie.mainAction(requested: "tt4", entry: nil, event: nil, episodesPending: false, detailsFailed: false,
+                           startsPartway: partway) == .resume, "movie with a saved point: Resume")
+}
+
+print("\(passes) passed, \(failures) failed")
+exit(failures == 0 ? 0 : 1)

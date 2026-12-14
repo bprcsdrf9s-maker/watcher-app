@@ -365,18 +365,18 @@ final class PlaybackSession {
         // Playback never started (a stream error before the first frame) and nothing was sought: keep the
         // last save. Live channels and games never save a resume point; local files still do.
         guard established, !request.isLive else { return }
-        let nearEnd = duration > 0 && position > duration * ProgressRules.creditsThreshold
         // Saved on the device and, when it's going to Stremio, marked pending in the same step before the
         // upload is queued: reopening (or relaunching) before it lands resumes here, not at an older time.
-        let revision = LocalResume.record(nearEnd || position < 5 ? nil : position, for: request.resumeKey,
+        let revision = LocalResume.record(ProgressRules.localResume(position: position, duration: duration), for: request.resumeKey,
                                           profile: account?.profileId ?? model?.activeProfileId,
                                           pending: willSync)
         sync(closing: true, revision: revision)
     }
 
-    /// The viewer went back to the very start (a confirmed seek, not the zero a player shows while opening)
-    /// and is closing there: the old position is cleared everywhere, not left in place.
-    private var resetToStart: Bool { established && position < 5 }
+    /// The viewer is closing at the start (under `ProgressRules.restartSeconds`) of a playback that really
+    /// started (it played, or a seek was confirmed; never the zero a player shows while opening or after a
+    /// failed start): the old position is cleared on this device and in Stremio, not left in place.
+    private var resetToStart: Bool { ProgressRules.clearsOnClose(established: established, position: position) }
 
     /// Whether `sync` would upload anything right now.
     private var willSync: Bool {

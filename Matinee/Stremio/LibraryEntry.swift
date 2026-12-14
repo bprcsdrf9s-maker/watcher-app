@@ -142,6 +142,26 @@ struct LibrarySeed: Hashable {
 enum ProgressRules {
     static let watchedThreshold = 0.7
     static let creditsThreshold = 0.9
+    /// The start of a video: a position under this many seconds. Closing there clears the resume point on
+    /// this device and in Stremio, and a saved position under it is never offered as Resume. The player,
+    /// the upload and both resume lookups use this one number, so every device agrees.
+    static let restartSeconds = 5.0
+    static func resumable(seconds: Double) -> Bool { seconds >= restartSeconds }
+    static func resumable(milliseconds ms: Double) -> Bool { resumable(seconds: ms / 1000) }
+
+    /// The resume point this device keeps when a player closes at `position` (nil clears it): nothing in
+    /// the first `restartSeconds`, and nothing past the credits.
+    static func localResume(position: Double, duration: Double) -> Double? {
+        let nearEnd = duration > 0 && position > duration * creditsThreshold
+        return nearEnd || !resumable(seconds: position) ? nil : position
+    }
+
+    /// Whether closing at `position` clears the saved position in Stremio too (the same rule as
+    /// `localResume`). Only for a playback that really started: a failed or unconfirmed startup never
+    /// clears anything.
+    static func clearsOnClose(established: Bool, position: Double) -> Bool {
+        established && !resumable(seconds: position)
+    }
 
     private static func u(_ v: Any?) -> UInt64 { (v as? NSNumber)?.uint64Value ?? 0 }
 
@@ -196,11 +216,13 @@ enum ProgressRules {
         timeWatched &+= watchedMs
         overall &+= watchedMs
 
-        if positionMs > 0 {
-            timeOffset = positionMs
-            if durationMs > 0 { duration = durationMs }
-        } else if resetToStart {
+        if resetToStart {
+            // Decided before any position: a close inside the first few seconds (2 s, 4.9 s) clears the
+            // resume point here just as it does on the device, instead of saving those seconds.
             timeOffset = 0
+            if durationMs > 0 { duration = durationMs }
+        } else if positionMs > 0 {
+            timeOffset = positionMs
             if durationMs > 0 { duration = durationMs }
         }
 

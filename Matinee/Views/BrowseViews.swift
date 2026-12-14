@@ -8,16 +8,21 @@ struct SearchView: View {
     @Environment(\.sizing) private var sizing
     @State private var query = ""
     @State private var sections: [AddonClient.SearchSection] = []
-    @State private var searching = false
-    @State private var searchedFor = ""
+    /// The trimmed query `sections` answer. Results show only while it matches what's typed now.
+    @State private var resultsFor = ""
     /// Popular titles to browse before typing.
     @State private var popular = RecommendationsModel()
     @FocusState private var focused: Bool
 
-    private var typing: Bool { query.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 }
+    private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var typing: Bool { trimmed.count >= 2 }
+    /// The results on hand belong to the query in the box. Typing something else hides them at once
+    /// (nothing from the old search can be tapped) and shows loading until the new answer arrives.
+    private var upToDate: Bool { resultsFor == trimmed }
 
-    /// Every addon's answers in one grid, each title once.
+    /// Every addon's answers in one grid, each title once, for the current query only.
     private var results: [MetaItem] {
+        guard upToDate else { return [] }
         var seen = Set<String>()
         return sections.flatMap(\.items).filter { seen.insert($0.id).inserted }
     }
@@ -49,28 +54,27 @@ struct SearchView: View {
         .scrollDismissesKeyboard(.interactively)
         .scrollsToTopOnReselect()
         .overlay {
-            if typing && searching && sections.isEmpty {
+            if typing && !upToDate {
                 ProgressView()
-            } else if typing && !searching && sections.isEmpty && searchedFor == query {
-                ContentUnavailableView.search(text: query)
+            } else if typing && results.isEmpty {
+                ContentUnavailableView.search(text: trimmed)
             }
         }
         .background(Theme.background)
         .navigationTitle("Search")
         .navigationBarTitleDisplayMode(.large)
         .task(id: model.activeProfileId) { await popular.loadCharts(profile: model.activeProfileId) }
-        .task(id: query) {
-            let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            // Clearing the box mid-search must also clear the spinner the cancelled search left on.
-            guard q.count >= 2 else { sections = []; searching = false; return }
+        .task(id: trimmed) {
+            let q = trimmed
+            // Clearing the box drops the old results, so the suggestions come back.
+            guard q.count >= 2 else { sections = []; resultsFor = ""; return }
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled else { return }
-            searching = true
-            let results = await AddonClient.search(q, addons: model.addons)
-            guard !Task.isCancelled else { return }
-            sections = results
-            searchedFor = query
-            searching = false
+            let found = await AddonClient.search(q, addons: model.addons)
+            // An answer for a query that has since changed is dropped, never shown.
+            guard !Task.isCancelled, q == trimmed else { return }
+            sections = found
+            resultsFor = q
         }
     }
 
@@ -115,8 +119,12 @@ struct LibraryView: View {
         return seen
     }
 
+    /// The filter in effect: a type that no longer has any saved titles (its last one was just removed)
+    /// falls back to All Types, so the picker always has a valid choice and the remaining titles show.
+    private var activeFilter: String { filter == "all" || types.contains(filter) ? filter : "all" }
+
     private var items: [LibraryEntry] {
-        let list = model.savedLibrary.filter { filter == "all" || $0.type == filter }
+        let list = model.savedLibrary.filter { activeFilter == "all" || $0.type == activeFilter }
         switch sort {
         case "A–Z": return list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         case "Recently added": return list.sorted { ($0.mtime ?? .distantPast) > ($1.mtime ?? .distantPast) }
@@ -149,10 +157,23 @@ struct LibraryView: View {
         .refreshable { await model.refreshLibrary() }
         .scrollsToTopOnReselect()
         .overlay {
-            if items.isEmpty && !model.isRefreshing {
+            if model.savedLibrary.isEmpty && !model.isRefreshing {
+                // Only a truly empty list says this.
                 EmptyStateView(symbol: "plus", title: "Nothing saved yet",
                                message: "Tap + on any movie or series to save it here.")
+            } else if items.isEmpty && !model.savedLibrary.isEmpty {
+                ContentUnavailableView {
+                    Label("Nothing in \(Format.typeName(activeFilter))", systemImage: "line.3.horizontal.decrease.circle")
+                } description: {
+                    Text("Your other saved titles are under All Types.")
+                } actions: {
+                    Button("Clear Filter") { filter = "all" }
+                }
             }
+        }
+        .onChange(of: types) {
+            // The last title of the chosen type was removed: go back to All Types.
+            if filter != "all" && !types.contains(filter) { filter = "all" }
         }
         .background(Theme.background)
         .navigationTitle("My List")
@@ -160,7 +181,7 @@ struct LibraryView: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Menu {
-                    Picker("Type", selection: $filter) {
+                    Picker("Type", selection: Binding(get: { activeFilter }, set: { filter = $0 })) {
                         Text("All types").tag("all")
                         ForEach(types, id: \.self) { Text(Format.typeName($0)).tag($0) }
                     }
@@ -168,7 +189,7 @@ struct LibraryView: View {
                         ForEach(sorts, id: \.self) { Text($0).tag($0) }
                     }
                 } label: {
-                    Image(systemName: filter == "all" ? "line.3.horizontal.decrease.circle"
+                    Image(systemName: activeFilter == "all" ? "line.3.horizontal.decrease.circle"
                                                       : "line.3.horizontal.decrease.circle.fill")
                 }
                 .accessibilityLabel("Filter and sort")

@@ -239,15 +239,16 @@ struct TVDetailView: View {
     private var episodes: some View {
         VStack(alignment: .leading, spacing: 10) {
             ScrollView(.horizontal, showsIndicators: false) {
+                // Same groups as iPhone and iPad: the buttons, the highlighted one and the list always agree.
                 HStack(spacing: 24) {
                     ForEach(current.seasons, id: \.self) { s in
                         Button {
                             season = s
                         } label: {
-                            Text(s == 0 ? "Specials" : "Season \(s)")
-                                .fontWeight(season == s ? .bold : .regular)
+                            Text(current.seasonName(s))
+                                .fontWeight(current.shownSeason(season) == s ? .bold : .regular)
                         }
-                        .tint(season == s ? Theme.accent : nil)
+                        .tint(current.shownSeason(season) == s ? Theme.accent : nil)
                     }
                 }
                 .padding(.vertical, 20)
@@ -258,7 +259,7 @@ struct TVDetailView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: TVSize.itemSpacing) {
                     let savedEpisode = current.episode(savedAs: entry?.videoId).video?.id
-                    ForEach(current.sortedVideos.filter { ($0.season ?? 0) == season }) { video in
+                    ForEach(current.videos(inSeason: current.shownSeason(season))) { video in
                         TVEpisodeCard(video: video,
                                       progress: savedEpisode == video.id ? entry?.progress : nil,
                                       isNext: savedEpisode == video.id) {
@@ -395,9 +396,7 @@ struct TVDetailView: View {
             meta = found
             if let meta { TitleDetails.shared.remember(meta) }
             loaded = true
-            if let v = resumeVideo { season = v.season ?? 1 }
-            else if let s = unclearEpisodes.first?.season { season = s }
-            else if let first = current.seasons.first { season = first }
+            season = current.openingSeason(resume: resumeVideo, unclear: unclearEpisodes)
         }
         if !Task.isCancelled, !didAutoplay, let vid = autoplayVideoId {
             didAutoplay = true
@@ -415,7 +414,7 @@ struct TVDetailView: View {
                 // Several episodes match the saved one: nothing starts until the person picks.
                 let matches = vid == "first" ? unclearEpisodes : current.episodeMatches(savedAs: vid)
                 if matches.count > 1 {
-                    if let s = matches.first?.season { season = s }
+                    if let first = matches.first { season = current.seasonGroup(first) }
                     askWhichEpisode(matches, then: startAtBeginning ? .startOver : .play)
                 }
             }

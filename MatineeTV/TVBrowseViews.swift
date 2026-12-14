@@ -6,13 +6,20 @@ struct TVSearchView: View {
     @Environment(AppModel.self) private var model
     @State private var query = ""
     @State private var sections: [AddonClient.SearchSection] = []
-    @State private var searching = false
-    @State private var searchedFor = ""
+    /// The trimmed query `sections` answer. Rows show only while it matches what's typed now.
+    @State private var resultsFor = ""
+
+    private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var typing: Bool { trimmed.count >= 2 }
+    /// Typing something new hides the old rows at once (nothing from the old search can be picked)
+    /// and shows loading until the new answer arrives.
+    private var upToDate: Bool { resultsFor == trimmed }
+    private var shown: [AddonClient.SearchSection] { typing && upToDate ? sections : [] }
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: TVSize.rowSpacing) {
-                ForEach(sections) { section in
+                ForEach(shown) { section in
                     TVPosterRow(title: section.catalog.title(addonName: section.addon.manifest.name),
                                 items: section.items)
                 }
@@ -21,26 +28,25 @@ struct TVSearchView: View {
         }
         .searchable(text: $query, prompt: "Movies, series, channels")
         .overlay {
-            if searching && sections.isEmpty {
+            if typing && !upToDate {
                 ProgressView()
-            } else if !query.isEmpty && !searching && sections.isEmpty && searchedFor == query {
-                ContentUnavailableView.search(text: query)
+            } else if typing && shown.isEmpty {
+                ContentUnavailableView.search(text: trimmed)
             }
         }
         .background(Theme.background.ignoresSafeArea())
         .tvFocusSummary()
-        .task(id: query) {
-            let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            // Clearing the box mid-search must also clear the spinner the cancelled search left on.
-            guard q.count >= 2 else { sections = []; searching = false; return }
+        .task(id: trimmed) {
+            let q = trimmed
+            // Clearing the box drops the old results.
+            guard q.count >= 2 else { sections = []; resultsFor = ""; return }
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
-            searching = true
-            let results = await AddonClient.search(q, addons: model.addons)
-            guard !Task.isCancelled else { return }
-            sections = results
-            searchedFor = query
-            searching = false
+            let found = await AddonClient.search(q, addons: model.addons)
+            // An answer for a query that has since changed is dropped, never shown.
+            guard !Task.isCancelled, q == trimmed else { return }
+            sections = found
+            resultsFor = q
         }
     }
 }
@@ -246,8 +252,11 @@ struct TVLibraryView: View {
         return seen
     }
 
+    /// The filter in effect: a type with no saved titles left falls back to All Types.
+    private var activeFilter: String { filter == "all" || types.contains(filter) ? filter : "all" }
+
     private var items: [LibraryEntry] {
-        let list = model.savedLibrary.filter { filter == "all" || $0.type == filter }
+        let list = model.savedLibrary.filter { activeFilter == "all" || $0.type == activeFilter }
         switch sort {
         case "A–Z": return list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         case "Recently Added": return list.sorted { ($0.mtime ?? .distantPast) > ($1.mtime ?? .distantPast) }
@@ -265,7 +274,7 @@ struct TVLibraryView: View {
                             Button(Format.typeName(t)) { filter = t }
                         }
                     } label: {
-                        TVMenuLabel(title: filter == "all" ? "All Types" : Format.typeName(filter))
+                        TVMenuLabel(title: activeFilter == "all" ? "All Types" : Format.typeName(activeFilter))
                     }
                     Menu {
                         ForEach(sorts, id: \.self) { s in
@@ -294,12 +303,26 @@ struct TVLibraryView: View {
                 .padding(.vertical, 20)
                 .focusSection()
 
-                if items.isEmpty && !model.isRefreshing {
+                if model.savedLibrary.isEmpty && !model.isRefreshing {
+                    // Only a truly empty list says this.
                     EmptyStateView(symbol: "square.stack", title: "Nothing saved yet",
                                    message: "Choose My List on any movie or series to save it here.")
+                } else if items.isEmpty && !model.savedLibrary.isEmpty {
+                    VStack(spacing: 24) {
+                        EmptyStateView(symbol: "line.3.horizontal.decrease.circle",
+                                       title: "Nothing in \(Format.typeName(activeFilter))",
+                                       message: "Your other saved titles are under All Types.")
+                        Button("Clear Filter") { filter = "all" }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .focusSection()
                 }
             }
             .padding(.bottom, 60)
+        }
+        .onChange(of: types) {
+            // The last title of the chosen type was removed: go back to All Types.
+            if filter != "all" && !types.contains(filter) { filter = "all" }
         }
         .background(Theme.background.ignoresSafeArea())
         .tvFocusSummary()

@@ -75,3 +75,78 @@ extension MetaItem {
         return nil
     }
 }
+
+// MARK: - The main button on Home
+
+/// What a title's main button on Home does (the iPhone and iPad banner and the Apple TV featured title).
+/// Decided with the same rules the details page uses after Select, so the label always matches the action.
+enum MainAction: Equatable {
+    case resume, play, watchLive, chooseEpisode, episodes, viewDetails
+
+    var title: String {
+        switch self {
+        case .resume: return "Resume"
+        case .play: return "Play"
+        case .watchLive: return "Watch Live"
+        case .chooseEpisode: return "Choose Episode"
+        case .episodes: return "Episodes"
+        case .viewDetails: return "View Details"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .resume, .play, .watchLive: return "play.fill"
+        case .chooseEpisode, .episodes: return "list.bullet"
+        case .viewDetails: return "info.circle"
+        }
+    }
+
+    /// Whether the button asks the details page to start playback. View Details only opens the page,
+    /// so a game that isn't ready can never start from it later.
+    var autoplays: Bool { self != .viewDetails }
+}
+
+extension MetaItem {
+    /// The video id the main button asks the details page to play: the saved episode or movie when the
+    /// title is in Continue Watching, else "first" for a series (its first regular episode) or the movie.
+    func mainRequest(entry: LibraryEntry?) -> String {
+        let next = type == "series" ? "first" : playableVideoId
+        return entry?.isInContinueWatching == true ? (entry?.videoId ?? next) : next
+    }
+
+    /// What the main button does for this title (already filled in with any looked-up details).
+    /// - event: the game's status, the looked-up details over the card, as the details page merges them.
+    /// - episodesPending: a series whose episode list is still being looked up.
+    /// - detailsFailed: the lookup found nothing, so the details page can't pick an episode either.
+    /// - startsPartway: whether Play would start this target from a saved position (setting on, past the
+    ///   start, before the credits): the same question the details page and player ask.
+    func mainAction(requested: String, entry: LibraryEntry?, event: WatcherEvent?, episodesPending: Bool,
+                    detailsFailed: Bool, startsPartway: (StreamTarget) -> Bool) -> MainAction {
+        if isSportsEvent {
+            // The details page never starts a game early, nor one that's off or has no clear status:
+            // it shows the start time or Check Again instead.
+            guard let event, !event.startsLater, event.readyToPlay else { return .viewDetails }
+            return event.live ? .watchLive : .play
+        }
+        if let target = playTarget(for: requested, entry: entry) {
+            return startsPartway(target) ? .resume : .play
+        }
+        if hasEpisodes {
+            // No single episode to start: the details page asks which one (several matches) or shows the list.
+            let saved = requested == "first" ? entry?.videoId : requested
+            return episodeMatches(savedAs: saved).count > 1 ? .chooseEpisode : .episodes
+        }
+        if type == "series" {
+            // Without an episode list the details page can't play anything.
+            if detailsFailed || !episodesPending { return .viewDetails }
+            // Still loading: judged by the saved episode's id, the one Select will ask for. The label is
+            // checked again the moment the list arrives.
+            guard requested != "first" else { return .play }
+            var probe = StreamTarget(meta: self, video: nil)
+            probe.savedVideoId = requested
+            return startsPartway(probe) ? .resume : .play
+        }
+        return .play
+    }
+}

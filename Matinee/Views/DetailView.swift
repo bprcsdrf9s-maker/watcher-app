@@ -79,6 +79,30 @@ struct DetailView: View {
     @State private var showFullDescription = false
     @State private var similar: [MetaItem] = []
     @State private var people: [Person] = []
+    /// The page's width, so the episode layout can fit narrower iPads, Split View and larger text.
+    @State private var pageWidth: CGFloat = 0
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// The story beside the episodes only when both have room (a wide iPad window at normal text sizes).
+    /// Narrower iPads (768 and 820 pt), Split View and larger text put the episodes under the header at
+    /// full width, so episode titles never get squeezed.
+    private var sideBySide: Bool {
+        sizing.regular && current.hasEpisodes && pageWidth >= 1000 && typeSize <= .xLarge
+    }
+
+    /// The width the episode list gets in the current layout.
+    private var episodesWidth: CGFloat {
+        let content = max(0, pageWidth - sizing.hPad * 2)
+        return sideBySide ? content - 380 - 32 : min(820, content)
+    }
+
+    /// Episode artwork: 210 pt on iPad and 132 on iPhone, but never more than about a third of the row,
+    /// so the title, date and play button keep their room.
+    private var thumbWidth: CGFloat {
+        let base: CGFloat = sizing.regular ? 210 : 132
+        guard pageWidth > 0 else { return base }
+        return max(96, min(base, (episodesWidth * 0.36).rounded()))
+    }
 
     private var current: MetaItem { meta ?? TitleDetails.shared.enriched(preview) }
     private var entry: LibraryEntry? { model.entry(for: preview.id) }
@@ -87,7 +111,7 @@ struct DetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 header
-                if sizing.regular && current.hasEpisodes {
+                if sideBySide {
                     HStack(alignment: .top, spacing: 32) {
                         info.frame(width: 380, alignment: .leading)
                         episodes.frame(maxWidth: .infinity, alignment: .leading)
@@ -116,6 +140,7 @@ struct DetailView: View {
             .padding(.bottom, 40)
         }
         .background(Theme.background)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { pageWidth = $0 }
         .ignoresSafeArea(edges: .top)
         .toolbarBackground(.hidden, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
@@ -300,34 +325,35 @@ struct DetailView: View {
 
     private var episodes: some View {
         VStack(alignment: .leading, spacing: 14) {
-            // "Season 1 ⌄": a menu when there's more than one.
-            let name = { (s: Int) in s == 0 ? "Specials" : "Season \(s)" }
+            // "Season 1 ⌄": a menu when there's more than one group. The menu, the header and the list all
+            // use the same groups, so every episode shows up exactly once.
+            let shown = current.shownSeason(season)
             if current.seasons.count > 1 {
                 Menu {
-                    Picker("Season", selection: Binding(get: { season }, set: { s in withAnimation(.snappy) { season = s } })) {
-                        ForEach(current.seasons, id: \.self) { Text(name($0)).tag($0) }
+                    Picker("Season", selection: Binding(get: { shown }, set: { s in withAnimation(.snappy) { season = s } })) {
+                        ForEach(current.seasons, id: \.self) { Text(current.seasonName($0)).tag($0) }
                     }
                 } label: {
                     HStack(spacing: 8) {
-                        Text(name(season)).font(.title3.bold())
+                        Text(current.seasonName(shown)).font(.title3.bold())
                         Image(systemName: "chevron.down").font(.subheadline.weight(.semibold))
                     }
                     .foregroundStyle(.white)
                 }
-                .accessibilityLabel("Season, \(name(season))")
+                .accessibilityLabel("Season, \(current.seasonName(shown))")
             } else {
-                Text(name(season)).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                Text(current.seasonName(shown)).font(.title3.bold()).accessibilityAddTraits(.isHeader)
             }
 
             LazyVStack(alignment: .leading, spacing: 16) {
                 let savedEpisode = current.episode(savedAs: entry?.videoId).video?.id
-                ForEach(current.sortedVideos.filter { ($0.season ?? 0) == season }) { video in
+                ForEach(current.videos(inSeason: shown)) { video in
                     Button {
                         playTitle(episodeTarget(video))
                     } label: {
                         EpisodeRow(video: video,
                                    progress: savedEpisode == video.id ? entry?.progress : nil,
-                                   regular: sizing.regular)
+                                   regular: sizing.regular, thumbWidth: thumbWidth)
                     }
                     .buttonStyle(.plain)
                     .contextMenu {
@@ -467,9 +493,7 @@ struct DetailView: View {
             meta = found
             if let meta { TitleDetails.shared.remember(meta) }
             loaded = true
-            if let v = resumeVideo { season = v.season ?? 1 }
-            else if let s = unclearEpisodes.first?.season { season = s }
-            else if let first = current.seasons.first { season = first }
+            season = current.openingSeason(resume: resumeVideo, unclear: unclearEpisodes)
         }
         if !Task.isCancelled, !didAutoplay, let vid = autoplayVideoId {
             didAutoplay = true
@@ -487,7 +511,7 @@ struct DetailView: View {
                 // Several episodes match the saved one: nothing starts until the person picks.
                 let matches = vid == "first" ? unclearEpisodes : current.episodeMatches(savedAs: vid)
                 if matches.count > 1 {
-                    if let s = matches.first?.season { season = s }
+                    if let first = matches.first { season = current.seasonGroup(first) }
                     askWhichEpisode(matches, then: startAtBeginning ? .startOver : .play)
                 }
             }
@@ -499,6 +523,9 @@ struct EpisodeRow: View {
     let video: Video
     let progress: Double?
     let regular: Bool
+    /// The artwork's width, chosen by the page so the text always has room.
+    var thumbWidth: CGFloat = 132
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private static let dateFormat: DateFormatter = {
         let f = DateFormatter()
@@ -507,51 +534,79 @@ struct EpisodeRow: View {
     }()
 
     var body: some View {
-        HStack(alignment: .center, spacing: 14) {
-            ZStack(alignment: .bottom) {
-                RemoteImage(url: video.thumbnail, placeholderText: video.episodeLabel)
-                    .frame(width: regular ? 210 : 132, height: (regular ? 210 : 132) * 9 / 16)
-                    .clipped()
-                if let progress, progress > 0 {
-                    ProgressLine(value: progress).padding(.horizontal, 8).padding(.bottom, 7)
+        Group {
+            if typeSize.isAccessibilitySize {
+                // Very large text: artwork and play button on one line, the words underneath at full width.
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .center, spacing: 14) {
+                        thumbnail
+                        Spacer(minLength: 0)
+                        playButton
+                    }
+                    text
                 }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(titleLine)
-                    .font(.headline)
-                    .lineLimit(2)
-                if let date = video.releasedDate {
-                    Text(video.isUpcoming ? "Coming \(Self.dateFormat.string(from: date))" : Self.dateFormat.string(from: date))
-                        .font(.subheadline)
-                        .foregroundStyle(video.isUpcoming ? Theme.accent : .secondary)
+            } else {
+                HStack(alignment: .center, spacing: 14) {
+                    thumbnail
+                    text.frame(maxWidth: .infinity, alignment: .leading)
+                    playButton
                 }
-                // The episode's story fits on iPad; on iPhone press and hold for it.
-                if regular, let overview = video.overview, !overview.isEmpty {
-                    Text(overview)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(3)
-                }
-            }
-            Spacer(minLength: 0)
-            if !video.isUpcoming {
-                Image(systemName: "play.fill")
-                    .font(.footnote.weight(.bold))
-                    .frame(width: 38, height: 38)
-                    .background(Color.white.opacity(0.12), in: Circle())
-                    .overlay { Circle().strokeBorder(.white.opacity(0.15)) }
-                    .accessibilityHidden(true)
             }
         }
         .contentShape(Rectangle())
         .opacity(video.isUpcoming ? 0.6 : 1)
     }
 
+    private var thumbnail: some View {
+        ZStack(alignment: .bottom) {
+            RemoteImage(url: video.thumbnail, placeholderText: video.episodeLabel)
+                .frame(width: thumbWidth, height: thumbWidth * 9 / 16)
+                .clipped()
+            if let progress, progress > 0 {
+                ProgressLine(value: progress).padding(.horizontal, 8).padding(.bottom, 7)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private var text: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(titleLine)
+                .font(.headline)
+                .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
+                .fixedSize(horizontal: false, vertical: true)
+            if let date = video.releasedDate {
+                Text(video.isUpcoming ? "Coming \(Self.dateFormat.string(from: date))" : Self.dateFormat.string(from: date))
+                    .font(.subheadline)
+                    .foregroundStyle(video.isUpcoming ? Theme.accent : .secondary)
+            }
+            // The episode's story fits on iPad; on iPhone press and hold for it.
+            if regular, let overview = video.overview, !overview.isEmpty {
+                Text(overview)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+            }
+        }
+        .layoutPriority(1)
+    }
+
+    /// Kept at its size so it stays visible and easy to reach whatever the title's length.
+    @ViewBuilder private var playButton: some View {
+        if !video.isUpcoming {
+            Image(systemName: "play.fill")
+                .font(.footnote.weight(.bold))
+                .frame(width: 38, height: 38)
+                .background(Color.white.opacity(0.12), in: Circle())
+                .overlay { Circle().strokeBorder(.white.opacity(0.15)) }
+                .fixedSize()
+                .accessibilityHidden(true)
+        }
+    }
+
     private var titleLine: String {
         if let e = video.episode { return video.title.isEmpty ? "Episode \(e)" : "\(e). \(video.title)" }
-        return video.title
+        return video.title.isEmpty ? video.episodeLabel : video.title
     }
 }
 

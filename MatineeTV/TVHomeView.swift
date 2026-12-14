@@ -151,7 +151,8 @@ struct TVHomeView: View {
         .frame(maxWidth: .infinity, minHeight: 330, alignment: .bottomLeading)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.27), value: hero?.id)
         .task(id: hero?.id) {
-            if let hero { await TitleDetails.shared.ensure(hero, addons: model.addons) }
+            // A series also needs its episode list, so the button knows what Select will start.
+            if let hero { await TitleDetails.shared.ensure(hero, addons: model.addons, episodes: true) }
         }
     }
 
@@ -178,18 +179,21 @@ struct TVHomeView: View {
 private struct TVHeroButtons: View {
     let meta: MetaItem
     @Environment(AppModel.self) private var model
+    /// Read here so the Play/Resume label follows the setting.
+    @AppStorage(Pref.resumeAutomatically) private var resumeOn = true
 
     var body: some View {
         let entry = model.entry(for: meta.id)
         let saved = entry?.isInLibrary == true
-        let next = meta.type == "series" ? "first" : meta.playableVideoId
-        let resume = entry?.isInContinueWatching == true ? (entry?.videoId ?? next) : next
-        // The same check as the details page: Resume only when playback starts partway.
-        let started = TitleDetails.shared.enriched(meta).playTarget(for: resume, entry: entry)
-            .map { UserDefaults.standard.bool(forKey: Pref.resumeAutomatically) && model.startPosition(for: $0) > 0 } ?? false
+        // The iPhone's rules, judged as the details page will after Select: Resume only when playback
+        // starts partway, Choose Episode when several episodes match, View Details for a game that
+        // hasn't started or isn't confirmed (that opens the page without starting anything).
+        let main = TitleDetails.shared.mainAction(for: meta, entry: entry) {
+            resumeOn && model.startPosition(for: $0) > 0
+        }
         HStack(spacing: 30) {
-            NavigationLink(value: TVRoute.meta(meta, autoplayVideoId: resume)) {
-                Label(started ? "Resume" : "Play", systemImage: "play.fill").padding(.horizontal, 20)
+            NavigationLink(value: TVRoute.meta(meta, autoplayVideoId: main.action.autoplays ? main.requested : nil)) {
+                Label(main.action.title, systemImage: main.action.symbol).padding(.horizontal, 20)
             }
             .buttonStyle(.borderedProminent)
             .tint(.white)

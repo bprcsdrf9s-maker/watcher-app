@@ -96,6 +96,28 @@ final class TitleDetails {
 
     func isLookingUp(_ meta: MetaItem) -> Bool { inFlight.contains(key(meta)) }
 
+    /// The lookup ran and found nothing for this title.
+    func lookupFailed(_ meta: MetaItem) -> Bool { missing.contains(key(meta)) && !inFlight.contains(key(meta)) }
+
+    /// A game's status for the buttons on Home: the looked-up details (newer) over the card, the same way
+    /// the details page merges its fresh answer over the card.
+    func event(for meta: MetaItem) -> WatcherEvent? {
+        WatcherEvent.merged(details[key(meta)]?.event, meta.event)
+    }
+
+    /// What the main button on Home does for `meta`, judged as the details page will after Select.
+    /// Call `ensure(meta, addons:, episodes: true)` alongside it so a series' episode list gets looked up.
+    func mainAction(for meta: MetaItem, entry: LibraryEntry?,
+                    startsPartway: (StreamTarget) -> Bool) -> (action: MainAction, requested: String) {
+        let item = enriched(meta)
+        let requested = item.mainRequest(entry: entry)
+        let pending = item.type == "series" && item.videos.isEmpty && !lookupFailed(meta)
+        let action = item.mainAction(requested: requested, entry: entry, event: event(for: meta),
+                                     episodesPending: pending, detailsFailed: lookupFailed(meta),
+                                     startsPartway: startsPartway)
+        return (action, requested)
+    }
+
     /// Looks the title up if it has no summary yet (or, with `episodes`, a series with no episode list yet).
     func ensure(_ meta: MetaItem, addons: [AddonDescriptor], episodes: Bool = false) async {
         let k = key(meta)
