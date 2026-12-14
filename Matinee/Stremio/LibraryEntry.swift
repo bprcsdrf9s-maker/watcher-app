@@ -150,11 +150,30 @@ enum ProgressRules {
         ((raw["state"] as? [String: Any])?["lastWatched"] as? String).flatMap(ISODate.parse)
     }
 
+    /// A time in whole milliseconds, the precision the server keeps.
+    static func milliseconds(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1000).rounded()) }
+
+    /// Whether the server copy holds exactly the playback state a write was going to save (episode, position,
+    /// watch totals and watch time): how a retry tells that an earlier try landed. A My List change made
+    /// elsewhere doesn't touch these.
+    static func sameProgress(_ server: [String: Any], as expected: [String: Any]) -> Bool {
+        guard let a = server["state"] as? [String: Any], let b = expected["state"] as? [String: Any] else { return false }
+        let watchedA = (a["lastWatched"] as? String).flatMap(ISODate.parse).map(milliseconds)
+        let watchedB = (b["lastWatched"] as? String).flatMap(ISODate.parse).map(milliseconds)
+        return (a["video_id"] as? String) == (b["video_id"] as? String)
+            && u(a["timeOffset"]) == u(b["timeOffset"])
+            && u(a["timeWatched"]) == u(b["timeWatched"])
+            && u(a["timesWatched"]) == u(b["timesWatched"])
+            && watchedA != nil && watchedA == watchedB
+    }
+
     /// `watchedAt` is when the progress was taken (Stremio's lastWatched); `now` is when this write is made
     /// (the item's _mtime). A retried or delayed upload keeps its own watch time.
+    /// `resetToStart`: the viewer deliberately went back to the beginning and closed there, so the old
+    /// position is cleared instead of kept (a zero position otherwise means "no new position").
     static func apply(to raw: [String: Any], videoId: String, positionMs: UInt64, durationMs: UInt64,
                       watchedMs: UInt64, closing: Bool, nextVideoId: String?, watchedAt: Date? = nil,
-                      now: Date = Date()) -> [String: Any] {
+                      resetToStart: Bool = false, now: Date = Date()) -> [String: Any] {
         var item = raw
         var state = item["state"] as? [String: Any] ?? [:]
 
@@ -179,6 +198,9 @@ enum ProgressRules {
 
         if positionMs > 0 {
             timeOffset = positionMs
+            if durationMs > 0 { duration = durationMs }
+        } else if resetToStart {
+            timeOffset = 0
             if durationMs > 0 { duration = durationMs }
         }
 

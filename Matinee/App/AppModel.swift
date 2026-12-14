@@ -666,31 +666,35 @@ final class AppModel {
     /// "not yet in Stremio" mark only for that save or an older one, never a newer close.
     /// `sampledAt` is when this progress was taken: it's what Stremio's "last watched" gets, however
     /// late the upload lands, so a delayed older save never looks newer than a later close.
+    /// `resetToStart`: the viewer went back to the beginning and closed there; the old position is cleared.
     func saveProgress(account: SyncAccount, seed: LibrarySeed, videoId: String, positionMs: UInt64, durationMs: UInt64,
-                      watchedMs: UInt64, closing: Bool, nextVideoId: String?, revision: Int, sampledAt: Date) {
+                      watchedMs: UInt64, closing: Bool, nextVideoId: String?, revision: Int, sampledAt: Date,
+                      resetToStart: Bool = false) {
         guard UserDefaults.standard.bool(forKey: Pref.syncProgress) else { return }
         enqueue(account: account, itemId: seed.id) { [weak self] key, profileId in
             guard let self else { return }
             var attempt = 0
-            // This progress's own watch time as the server stores it (millisecond precision).
-            let mine = ISODate.parse(ISODate.string(sampledAt)) ?? sampledAt
+            // This progress's own watch time, in whole milliseconds as the server keeps it.
+            let mine = ProgressRules.milliseconds(ISODate.parse(ISODate.string(sampledAt)) ?? sampledAt)
+            // What the last try was going to save: on a retry, finding exactly that on the server means
+            // it landed and only its answer was lost.
+            var expected: [String: Any]?
             while true {
                 do {
                     // Checked after every read, on the first try and on retries.
                     let latest = try await self.latestRaw(key: key, profileId: profileId, seed: seed)
-                    let serverWatched = ProgressRules.lastWatched(latest)
-                    // This progress is already there: an earlier try landed even though its answer was
-                    // lost. Judged by the saved playback fields (its own watch time), not the item's change
-                    // time, which a My List change on another device also moves. Not applied twice, so its
-                    // watch time isn't counted twice.
-                    if let serverWatched, abs(serverWatched.timeIntervalSince(mine)) < 0.002 {
+                    // An earlier try landed: not applied twice, so its watch time isn't counted twice. Judged
+                    // by the playback state it was saving, not by time alone: a periodic save taken in the
+                    // same millisecond as this close is a different write, and a My List change elsewhere
+                    // doesn't count either.
+                    if let expected, ProgressRules.sameProgress(latest, as: expected) {
                         self.replaceLocal(latest, profileId: profileId)
                         LocalResume.confirm(videoId, profile: profileId, revision: revision)
                         return
                     }
                     // Someone watched on another device after this progress was taken (a rewind, or the
                     // next episode): their episode and position stand. This device's older save gives way.
-                    if let serverWatched, serverWatched.timeIntervalSince(mine) > 0.002 {
+                    if let server = ProgressRules.lastWatched(latest).map(ProgressRules.milliseconds), server > mine {
                         self.replaceLocal(latest, profileId: profileId)
                         LocalResume.confirm(videoId, profile: profileId, revision: revision)
                         return
@@ -699,7 +703,8 @@ final class AppModel {
                     let updated = ProgressRules.apply(to: latest, videoId: videoId, positionMs: positionMs,
                                                       durationMs: durationMs, watchedMs: watchedMs,
                                                       closing: closing, nextVideoId: nextVideoId,
-                                                      watchedAt: sampledAt)
+                                                      watchedAt: sampledAt, resetToStart: resetToStart)
+                    expected = updated
                     try await StremioAPI.putLibraryItems(authKey: key, [updated])
                     guard self.ownsSession(key, profileId: profileId) else { return }
                     self.confirm(updated)

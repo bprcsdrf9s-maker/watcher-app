@@ -374,16 +374,21 @@ final class PlaybackSession {
         sync(closing: true, revision: revision)
     }
 
+    /// The viewer went back to the very start (a confirmed seek, not the zero a player shows while opening)
+    /// and is closing there: the old position is cleared everywhere, not left in place.
+    private var resetToStart: Bool { established && position < 5 }
+
     /// Whether `sync` would upload anything right now.
     private var willSync: Bool {
         UserDefaults.standard.bool(forKey: Pref.syncProgress) && request.seed != nil && request.videoId != nil
-            && account != nil && (position > 0 || unsyncedWatched > 0)
+            && account != nil && (position > 0 || unsyncedWatched > 0 || resetToStart)
     }
 
     private func sync(closing: Bool, revision: Int? = nil) {
         lastSync = Date()
+        let reset = closing && resetToStart
         guard let seed = request.seed, let videoId = request.videoId, let account,
-              position > 0 || unsyncedWatched > 0 else { return }
+              position > 0 || unsyncedWatched > 0 || reset else { return }
         // Numbered when its data is taken, so an earlier upload finishing late can't clear a newer close.
         let revision = revision ?? LocalResume.nextRevision()
         model?.saveProgress(account: account, seed: seed, videoId: videoId,
@@ -391,7 +396,7 @@ final class PlaybackSession {
                             durationMs: UInt64(max(0, duration) * 1000),
                             watchedMs: UInt64(unsyncedWatched * 1000),
                             closing: closing, nextVideoId: request.nextVideoId, revision: revision,
-                            sampledAt: Date())
+                            sampledAt: Date(), resetToStart: reset)
         unsyncedWatched = 0
     }
 }
@@ -801,7 +806,10 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
             DispatchQueue.main.async {
                 // Recorded only once the skip really landed, at the player's actual time. A canceled skip
                 // leaves the last good position.
-                guard let self, finished, !self.closed, let player = self.player, player.currentItem === item else { return }
+                // Not once mpv is taking over (or the player closed): a late answer from this player must not
+                // move the position the new one is using.
+                guard let self, finished, !self.closed, !self.handingOff,
+                      let player = self.player, player.currentItem === item else { return }
                 let actual = player.currentTime().seconds
                 if actual.isFinite { self.session.seeked(to: actual) }
             }

@@ -227,17 +227,23 @@ struct SettingsView: View {
         Form {
             Section {
                 if let profile = model.activeProfile {
-                    HStack(spacing: 14) {
-                        ProfileAvatar(avatar: profile.avatar, size: 56)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(profile.name).font(.title3.weight(.semibold))
-                            Text(model.email ?? (model.usesWatcherAccount ? "Watcher account" : "Stremio account"))
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
+                    VStack(spacing: 6) {
+                        ProfileAvatar(avatar: profile.avatar, size: 92)
+                            .padding(.bottom, 4)
+                        Text(profile.name).font(.title2.bold())
+                        Text(model.email ?? (model.usesWatcherAccount ? "Watcher account" : "Stremio account"))
+                            .font(.footnote).foregroundStyle(.secondary)
+                        Button("Switch Profile") { model.choosingProfile = true }
+                            .font(.subheadline.weight(.semibold))
+                            .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                            .padding(.top, 6)
                     }
-                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .listRowBackground(Color.clear)
+                } else {
+                    Button("Switch Profile") { model.choosingProfile = true }
                 }
-                Button("Switch Profile") { model.choosingProfile = true }
             }
 
             BasicWatchOptions()

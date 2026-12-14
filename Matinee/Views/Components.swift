@@ -94,8 +94,9 @@ struct RowHeader: View {
     var body: some View {
         HStack(alignment: .center) {
             Text(title)
-                .font(.title3.weight(.semibold))
+                .font(.title3.bold())
                 .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
             if let destination {
                 NavigationLink(value: destination) {
@@ -250,19 +251,13 @@ enum MainTab: String, CaseIterable, Identifiable {
         switch self {
         case .board: return "house"
         case .search: return "magnifyingglass"
-        case .library: return "plus.rectangle.on.rectangle"
-        case .settings: return "person.crop.circle"
+        case .library: return "plus"
+        case .settings: return "person"
         }
     }
 
-    var selectedSymbol: String {
-        switch self {
-        case .board: return "house.fill"
-        case .search: return "magnifyingglass"
-        case .library: return "plus.rectangle.fill.on.rectangle.fill"
-        case .settings: return "person.crop.circle.fill"
-        }
-    }
+    /// The same outline icons: the gold color marks the selected tab.
+    var selectedSymbol: String { symbol }
 }
 
 /// Counts taps on the tab that's already selected; each new value asks that tab's list to scroll back to the top.
@@ -299,45 +294,41 @@ struct FloatingTabBar: View {
     @Binding var selection: MainTab
     /// Tapping the current tab again: back to its first screen, or to the top if already there.
     var onReselect: (MainTab) -> Void = { _ in }
-    @Namespace private var highlight
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 2) {
+        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+        HStack(spacing: 0) {
             ForEach(MainTab.allCases) { tab in
                 let selected = tab == selection
                 Button {
                     if selected { onReselect(tab) }
                     withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { selection = tab }
                 } label: {
-                    VStack(spacing: 3) {
+                    VStack(spacing: 4) {
                         Image(systemName: selected ? tab.selectedSymbol : tab.symbol)
-                            .font(.system(size: 19, weight: .medium))
-                            .frame(height: 22)
+                            .font(.system(size: 20, weight: .regular))
+                            .frame(height: 24)
                         Text(tab.title)
-                            .font(.system(size: 10, weight: .medium)).lineLimit(1).minimumScaleFactor(0.75)
+                            .font(.system(size: 11, weight: .medium)).lineLimit(1).minimumScaleFactor(0.75)
                     }
-                    .foregroundStyle(selected ? Theme.accent : Color.primary.opacity(0.9))
+                    .foregroundStyle(selected ? Theme.accent : Color.white)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 54)
-                    .background {
-                        if selected {
-                            Capsule()
-                                .fill(Color.white.opacity(0.1))
-                                .matchedGeometryEffect(id: "tab", in: highlight)
-                        }
-                    }
-                    .contentShape(Capsule())
+                    .frame(height: 60)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(tab.title)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
-        .padding(5)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.08)))
-        .shadow(color: .black.opacity(0.35), radius: 18, y: 6)
+        .padding(.horizontal, 6)
+        .background {
+            shape.fill(.ultraThinMaterial)
+            shape.fill(Theme.card.opacity(0.82))
+        }
+        .overlay(shape.strokeBorder(Color.white.opacity(0.08)))
+        .shadow(color: .black.opacity(0.4), radius: 18, y: 6)
         .frame(maxWidth: 440)
         .padding(.horizontal, 20)
     }

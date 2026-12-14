@@ -74,7 +74,7 @@ struct MainTabs: View {
                     }
                     .environment(\.scrollToTopRequest, scrollToTop[tab] ?? 0)
                     .safeAreaInset(edge: .bottom, spacing: 0) {
-                        Color.clear.frame(height: Theme.tabBarClearance)
+                        Color.clear.frame(height: barShown(on: tab) ? Theme.tabBarClearance : 0)
                     }
                     .environment(\.watcherTabVisible, selection == tab)
                     .opacity(selection == tab ? 1 : 0)
@@ -84,16 +84,21 @@ struct MainTabs: View {
             }
         }
         .overlay(alignment: .bottom) {
-            FloatingTabBar(selection: $selection) { tab in
-                // First tap on the current tab goes back to its first screen; on that screen it scrolls to the top.
-                if let path = paths[tab], !path.isEmpty {
-                    paths[tab] = NavigationPath()
-                } else {
-                    scrollToTop[tab, default: 0] += 1
+            // Shown on each tab's main screens; a title's page (and anything opened from it) has the whole screen.
+            if barShown(on: selection) {
+                FloatingTabBar(selection: $selection) { tab in
+                    // First tap on the current tab goes back to its first screen; on that screen it scrolls to the top.
+                    if let path = paths[tab], !path.isEmpty {
+                        paths[tab] = NavigationPath()
+                    } else {
+                        scrollToTop[tab, default: 0] += 1
+                    }
                 }
+                .padding(.bottom, 2)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            .padding(.bottom, 2)
         }
+        .animation(.easeInOut(duration: 0.22), value: barShown(on: selection))
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .background(Theme.background.ignoresSafeArea())
         .sensoryFeedback(.selection, trigger: selection)
@@ -104,6 +109,8 @@ struct MainTabs: View {
             model.pendingDetail = nil
         }
     }
+
+    private func barShown(on tab: MainTab) -> Bool { paths[tab]?.isEmpty ?? true }
 
     private func path(for tab: MainTab) -> Binding<NavigationPath> {
         Binding(get: { paths[tab] ?? NavigationPath() }, set: { paths[tab] = $0 })

@@ -182,7 +182,7 @@ final class RecommendationsModel {
         var rows: [Row] = []
         var seen = Set<String>()
         let picks = recommended.filter { seen.insert($0.id).inserted }
-        if !picks.isEmpty { rows.append(Row(id: "rec", title: "Recommended for You", items: picks)) }
+        if !picks.isEmpty { rows.append(Row(id: "rec", title: "Picked for You", items: picks)) }
         return rows
     }
 

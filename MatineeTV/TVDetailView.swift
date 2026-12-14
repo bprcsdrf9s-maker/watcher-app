@@ -298,9 +298,10 @@ struct TVDetailView: View {
     /// A game's start time while it's still ahead.
     private var kickoff: Date? {
         _ = clock
-        // A postponed or canceled game shows that status (and Check Again) right away, not its old time.
-        guard let event, !event.live, !event.off, let start = event.kickoff, start > Date() else { return nil }
-        return start
+        // The shared rule: a postponed or canceled game shows that status (and Check Again) right away, not its
+        // old time; a normal "not live yet" game keeps its countdown.
+        guard let event, event.startsLater else { return nil }
+        return event.kickoff
     }
 
     /// A game whose status or time isn't clear (or that the provider says is off): say so, and offer
@@ -311,6 +312,9 @@ struct TVDetailView: View {
                 HStack(spacing: 14) {
                     if let status = event?.offStatus {
                         Label(status, systemImage: "calendar.badge.exclamationmark")
+                    } else if event?.kickoff != nil {
+                        // Past its start time, but the provider doesn't say it's live yet.
+                        Label("Not live yet", systemImage: "clock.badge.questionmark")
                     } else {
                         Label("Start time not listed", systemImage: "questionmark.circle")
                     }

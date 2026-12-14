@@ -329,11 +329,7 @@ struct MetaItem: Decodable, Identifiable, Hashable {
 
     /// A scheduled game that hasn't started: the provider gave a future start time and didn't mark it live.
     /// These open their details page instead of playing.
-    var startsLater: Bool {
-        // A postponed or canceled game isn't "starting later": its old time is for reference only.
-        guard let event, !event.live, !event.off, let kickoff = event.kickoff else { return false }
-        return kickoff > Date()
-    }
+    var startsLater: Bool { event?.startsLater ?? false }
 
     /// Wide artwork: the addon's background, or Stremio's image service for IMDb titles.
     var backdrop: URL? {
@@ -542,8 +538,10 @@ enum ISODate {
 struct WatcherEvent: Decodable {
     let live: Bool
     let kickoff: Date?
-    /// The provider says plainly it isn't on: postponed, canceled, finished, or an explicit "not live".
+    /// The provider says plainly the game is stopped: postponed, canceled, suspended or finished.
     let off: Bool
+    /// The provider's live flag says "not live" (normal before kickoff). Not a stop: the countdown stays.
+    let notLive: Bool
     /// The provider's own word for an "off" game (Postponed, Canceled, Final), for the details page.
     let offStatus: String?
     /// The answer carried a status or live flag at all (even "scheduled"), not just a title.
@@ -551,11 +549,12 @@ struct WatcherEvent: Decodable {
     let homeLogo: URL?
     let awayLogo: URL?
 
-    init(live: Bool, kickoff: Date?, off: Bool = false, offStatus: String? = nil, saysStatus: Bool = false,
-         homeLogo: URL? = nil, awayLogo: URL? = nil) {
+    init(live: Bool, kickoff: Date?, off: Bool = false, notLive: Bool = false, offStatus: String? = nil,
+         saysStatus: Bool = false, homeLogo: URL? = nil, awayLogo: URL? = nil) {
         self.live = live && !off
         self.kickoff = kickoff
         self.off = off
+        self.notLive = notLive && !live
         self.offStatus = offStatus
         self.saysStatus = saysStatus || live || off
         self.homeLogo = homeLogo
@@ -567,8 +566,16 @@ struct WatcherEvent: Decodable {
     var readyToPlay: Bool {
         if off { return false }
         if live { return true }
-        if let kickoff { return kickoff <= Date() }
+        // Past its start time, unless the provider still says it isn't live.
+        if let kickoff, !notLive { return kickoff <= Date() }
         return false
+    }
+
+    /// The one "hasn't started yet" rule, for the cards, both details pages and the stream lists: a start
+    /// time still ahead, not live, and not stopped (a stopped game shows its status instead of a countdown).
+    var startsLater: Bool {
+        guard !live, !off, let kickoff else { return false }
+        return kickoff > Date()
     }
 
     /// A details answer with the listing's gaps filled in: a details response that leaves out the start
@@ -585,16 +592,21 @@ struct WatcherEvent: Decodable {
         let homeLogo = primary.homeLogo ?? fallback.homeLogo
         let awayLogo = primary.awayLogo ?? fallback.awayLogo
         let kickoff = primary.kickoff ?? fallback.kickoff
-        let fresh = WatcherEvent(live: primary.live, kickoff: kickoff, off: primary.off, offStatus: primary.offStatus,
-                                 saysStatus: primary.saysStatus, homeLogo: homeLogo, awayLogo: awayLogo)
-        let known = WatcherEvent(live: fallback.live, kickoff: kickoff, off: fallback.off, offStatus: fallback.offStatus,
-                                 saysStatus: fallback.saysStatus, homeLogo: homeLogo, awayLogo: awayLogo)
-        if primary.saysStatus { return fresh }
+        let fresh = WatcherEvent(live: primary.live, kickoff: kickoff, off: primary.off, notLive: primary.notLive,
+                                 offStatus: primary.offStatus, saysStatus: primary.saysStatus,
+                                 homeLogo: homeLogo, awayLogo: awayLogo)
+        let known = WatcherEvent(live: fallback.live, kickoff: kickoff, off: fallback.off, notLive: fallback.notLive,
+                                 offStatus: fallback.offStatus, saysStatus: fallback.saysStatus,
+                                 homeLogo: homeLogo, awayLogo: awayLogo)
         if fallback.off {
-            // Only a different start time counts as a new schedule; the old one repeated doesn't.
-            let rescheduled = primary.kickoff.map { $0 != fallback.kickoff } ?? false
-            return rescheduled ? fresh : known
+            // A stopped game stays stopped until the provider says it's on, names another stop (canceled
+            // after postponed), or gives a different start time. An unknown status like "TBD", or the old
+            // time again (even one that has passed), isn't evidence it resumed.
+            if primary.live || primary.off { return fresh }
+            if let new = primary.kickoff, new != fallback.kickoff { return fresh }
+            return known
         }
+        if primary.saysStatus { return fresh }
         return primary.kickoff != nil ? fresh : known
     }
 
@@ -620,7 +632,8 @@ struct WatcherEvent: Decodable {
         let playing = ["live", "in progress", "in_progress", "inprogress"].contains(status)
         let upcoming = start.map { $0 > Date() } ?? false
         let stopped = Self.offStatuses.contains(status)
-        off = stopped || (flag == false && !playing)
+        off = stopped
+        notLive = flag == false && !playing
         offStatus = stopped ? raw?.capitalized : nil
         saysStatus = !status.isEmpty || flag != nil
         live = !off && !upcoming && (flag ?? playing) && (status.isEmpty || playing)

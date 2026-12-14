@@ -384,7 +384,20 @@ struct WatcherStill: View {
 struct WatcherEventArt: View {
     let meta: MetaItem
     let width: CGFloat
+    /// iPhone and iPad put the name and time under the picture; Apple TV keeps them on it.
+    var textBelow = false
     @ScaledMetric(relativeTo: .caption) private var inset: CGFloat = 12
+
+    /// "Live now", the provider's word for a game that's off, or the start time ("4:30 PM" today).
+    static func status(_ meta: MetaItem) -> String? {
+        guard let event = meta.event else { return nil }
+        if event.live { return "Live now" }
+        if let off = event.offStatus { return off }
+        guard let start = event.kickoff else { return nil }
+        return Calendar.current.isDateInToday(start)
+            ? start.formatted(date: .omitted, time: .shortened)
+            : start.formatted(.dateTime.weekday(.abbreviated).hour().minute())
+    }
 
     var body: some View {
         let event = meta.event
@@ -401,11 +414,13 @@ struct WatcherEventArt: View {
             }
             .clipped()
             .overlay {
-                LinearGradient(colors: [.black.opacity(0.18), .black.opacity(0.22), .black.opacity(0.94)],
-                               startPoint: .top, endPoint: .bottom)
+                if !textBelow {
+                    LinearGradient(colors: [.black.opacity(0.18), .black.opacity(0.22), .black.opacity(0.94)],
+                                   startPoint: .top, endPoint: .bottom)
+                }
             }
             .overlay(alignment: .topLeading) {
-                if event?.live == true {
+                if event?.live == true, !textBelow {
                     Text("LIVE").font(.caption.bold()).foregroundStyle(.white)
                         .padding(.horizontal, 9).padding(.vertical, 4)
                         .background(Color(red: 0.79, green: 0.06, blue: 0.16), in: Capsule())
@@ -421,6 +436,7 @@ struct WatcherEventArt: View {
                 }
             }
             .overlay(alignment: .bottomLeading) {
+                if !textBelow {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(meta.name).font(.subheadline.bold()).lineLimit(2).minimumScaleFactor(0.75)
                     if let date = event?.kickoff, event?.live != true {
@@ -430,6 +446,7 @@ struct WatcherEventArt: View {
                 }
                 .multilineTextAlignment(.leading)
                 .foregroundStyle(.white).padding(pad)
+                }
             }
             .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
             .accessibilityElement(children: .combine)

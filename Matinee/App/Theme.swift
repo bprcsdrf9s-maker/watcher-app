@@ -59,10 +59,12 @@ extension View {
 /// Poster widths that suit phone and tablet.
 struct Sizing {
     let regular: Bool
-    var posterWidth: CGFloat { regular ? 150 : 112 }
-    var landscapeWidth: CGFloat { regular ? 300 : 220 }
+    var posterWidth: CGFloat { regular ? 156 : 124 }
+    var landscapeWidth: CGFloat { regular ? 300 : 214 }
     var gridColumns: Int { regular ? 5 : 3 }
-    var hPad: CGFloat { regular ? 24 : 14 }
+    /// Search and My List: big posters, two across on iPhone.
+    var bigGridColumns: Int { regular ? 4 : 2 }
+    var hPad: CGFloat { regular ? 28 : 20 }
 }
 
 extension EnvironmentValues {

@@ -3,27 +3,26 @@ import SwiftUI
 struct ResumeCard: View {
     let entry: LibraryEntry
     let width: CGFloat
+    /// Outlined in white: the one Resume on Home would start.
+    var highlighted = false
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         VStack(alignment: .leading, spacing: 6) {
             Color.clear.frame(width: width, height: width * 9 / 16)
                 .overlay { WatcherStill(entry: entry) }
                 .overlay {
-                    LinearGradient(colors: [.clear, .black.opacity(0.76)], startPoint: .center, endPoint: .bottom)
+                    LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .center, endPoint: .bottom)
                 }
-                .overlay(alignment: .bottomLeading) {
-                    HStack(spacing: 9) {
-                        Image(systemName: "play.fill").font(.caption.bold()).foregroundStyle(.white)
-                        if entry.timeOffset > 1 && entry.progress > 0 {
-                            ProgressLine(value: entry.progress)
-                        }
-                    }.padding(10)
+                .overlay(alignment: .bottom) {
+                    if entry.timeOffset > 1 && entry.progress > 0 {
+                        ProgressLine(value: entry.progress).padding(.horizontal, 12).padding(.bottom, 10)
+                    }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .clipShape(shape)
+                .overlay { if highlighted { shape.strokeBorder(.white, lineWidth: 2) } }
             Text(entry.name).font(.subheadline.bold()).lineLimit(1)
-            HStack {
-                if let ep = entry.episodeLabel { Text(ep) }
-                Text(entry.watcherTimeLabel)
-            }.font(.caption).foregroundStyle(.secondary)
+            Text([entry.episodeLabel, entry.watcherTimeLabel].compactMap { $0 }.joined(separator: " · "))
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }
         .frame(width: width, alignment: .leading)
         .accessibilityElement(children: .combine)
@@ -138,6 +137,8 @@ struct LiveSportsView: View {
 
 /// The "Live Now" list for Home, refreshed every two minutes while Home is showing.
 struct LiveSportsRow: View {
+    /// Hands Home the first game's artwork, for Explore's Sports tile.
+    var onArt: (URL?) -> Void = { _ in }
     @Environment(AppModel.self) private var model
     @Environment(\.sizing) private var sizing
     @Environment(\.watcherTabVisible) private var visible
@@ -165,6 +166,10 @@ struct LiveSportsRow: View {
                 }
             }
         }
+        .onChange(of: live.rows.first?.items.first?.id, initial: true) { _, _ in
+            let first = live.rows.first?.items.first
+            onArt(first?.background ?? first?.poster)
+        }
         .task(id: catalogs.map { $0.addon.transportUrl + $0.catalog.id }.joined() + "\(visible)") {
             guard visible, !catalogs.isEmpty else { return }
             await live.loadFirstWithItems(catalogs)
@@ -186,7 +191,16 @@ struct WatcherSportsRow: View {
             LazyHStack(spacing: 12) {
                 ForEach(items) { item in
                     NavigationLink(value: Route.poster(item)) {
-                        WatcherEventArt(meta: item, width: sizing.regular ? 340 : 264)
+                        let width = sizing.landscapeWidth
+                        VStack(alignment: .leading, spacing: 6) {
+                            WatcherEventArt(meta: item, width: width, textBelow: true)
+                            Text(item.name).font(.subheadline.bold()).lineLimit(1)
+                            if let status = WatcherEventArt.status(item) {
+                                Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                        .frame(width: width, alignment: .leading)
+                        .accessibilityElement(children: .combine)
                     }
                     .buttonStyle(.plain)
                     .titlePreviewMenu(item, model: model)

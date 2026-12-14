@@ -94,22 +94,23 @@ struct DetailView: View {
                     }
                     .padding(.horizontal, sizing.hPad)
                 } else {
-                    VStack(alignment: .leading, spacing: 28) {
-                        info
+                    // Episodes first, then the story, like the streaming apps.
+                    VStack(alignment: .leading, spacing: 24) {
                         if current.hasEpisodes { episodes }
+                        info
                     }
                     .frame(maxWidth: 820, alignment: .leading)
                     .padding(.horizontal, sizing.hPad)
-                }
-                if !people.isEmpty {
-                    CastRow(people: people).padding(.top, 36)
                 }
                 if !similar.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         RowHeader(title: "More Like This").padding(.horizontal, sizing.hPad)
                         PosterRow(items: similar)
                     }
-                    .padding(.top, 36)
+                    .padding(.top, 32)
+                }
+                if !people.isEmpty {
+                    CastRow(people: people).padding(.top, 32)
                 }
             }
             .padding(.bottom, 40)
@@ -164,12 +165,14 @@ struct DetailView: View {
     // MARK: Header
 
     private var header: some View {
-        // Let large text grow the header. Artwork never determines the page width.
-        VStack(alignment: .leading, spacing: 12) {
-            Spacer(minLength: sizing.regular ? 210 : 144)
-            WatcherTitle(meta: current, size: sizing.regular ? 44 : 32,
-                         logoHeight: sizing.regular ? 108 : 76)
-                .frame(maxWidth: sizing.regular ? 420 : 300, alignment: .leading)
+        // Let large text grow the header. Artwork never determines the page width. On iPhone everything
+        // is centered under the artwork; iPad keeps it to the left.
+        let centered = !sizing.regular
+        return VStack(alignment: centered ? .center : .leading, spacing: 12) {
+            Spacer(minLength: sizing.regular ? 230 : 250)
+            WatcherTitle(meta: current, size: sizing.regular ? 44 : 34,
+                         logoHeight: sizing.regular ? 108 : 80, centered: centered)
+                .frame(maxWidth: sizing.regular ? 420 : 300, alignment: centered ? .center : .leading)
             metaLine
             if let kickoff {
                 Label("Starts \(kickoff.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute()))",
@@ -178,27 +181,43 @@ struct DetailView: View {
             }
             scheduleNote
             actionButtons
+            progress
         }
+        .multilineTextAlignment(centered ? .center : .leading)
         .padding(.horizontal, sizing.hPad)
         .padding(.bottom, 16)
-        .frame(maxWidth: .infinity, minHeight: sizing.regular ? 430 : 334, alignment: .bottomLeading)
+        .frame(maxWidth: .infinity, minHeight: sizing.regular ? 450 : 430, alignment: centered ? .bottom : .bottomLeading)
         .background { WatcherBackdrop(meta: current) }
     }
 
+    /// "2026 • Adventure • 1 Season".
     private var metaLine: some View {
-        HStack(spacing: 10) {
-            if let year = current.year { Text(year) }
-            if let runtime = current.runtime, !runtime.isEmpty { Text(runtime) }
-            if let rating = current.imdbRating, !rating.isEmpty {
-                Label(rating, systemImage: "star.fill").labelStyle(.titleAndIcon)
-            }
-            if current.hasEpisodes {
-                let count = current.seasons.filter { $0 > 0 }.count
-                if count > 0 { Text(count == 1 ? "1 Season" : "\(count) Seasons") }
-            }
+        var parts: [String] = []
+        if let year = current.year { parts.append(year) }
+        if let genre = current.genres.first { parts.append(genre) }
+        if let runtime = current.runtime, !runtime.isEmpty, !current.hasEpisodes { parts.append(runtime) }
+        if current.hasEpisodes {
+            let count = current.seasons.filter { $0 > 0 }.count
+            if count > 0 { parts.append(count == 1 ? "1 Season" : "\(count) Seasons") }
         }
-        .font(.subheadline.weight(.medium))
-        .foregroundStyle(.secondary)
+        if let rating = current.imdbRating, !rating.isEmpty { parts.append("★ \(rating)") }
+        return Text(parts.joined(separator: "  •  "))
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.white.opacity(0.85))
+            .lineLimit(1).minimumScaleFactor(0.8)
+    }
+
+    /// How far into the movie or episode, right under the buttons.
+    @ViewBuilder private var progress: some View {
+        if let entry, entry.isInContinueWatching, entry.timeOffset > 1, entry.progress > 0 {
+            HStack(spacing: 12) {
+                ProgressLine(value: entry.progress)
+                Text(entry.watcherTimeLabel)
+                    .font(.footnote).foregroundStyle(.secondary).fixedSize()
+            }
+            .frame(maxWidth: sizing.regular ? 420 : .infinity)
+            .padding(.top, 4)
+        }
     }
 
     private var actionButtons: some View {
@@ -217,17 +236,6 @@ struct DetailView: View {
             .foregroundStyle(.black)
             .disabled(playDisabled)
 
-            Menu {
-                Button("Choose Stream") { perform(.chooseStream) }
-                Button("Start Over") { perform(.startOver) }
-                if let entry, entry.isInContinueWatching {
-                    Button("Mark as Watched") { model.markFinished(entry) }
-                }
-            } label: { Image(systemName: "ellipsis").watcherGlass() }
-            .buttonStyle(.plain)
-            .accessibilityLabel("More playback options")
-            .disabled(playDisabled)
-
             Button {
                 model.toggleLibrary(LibrarySeed(current))
             } label: {
@@ -238,6 +246,17 @@ struct DetailView: View {
             .buttonStyle(.plain)
             .sensoryFeedback(.selection, trigger: entry?.isInLibrary == true)
             .accessibilityLabel((entry?.isInLibrary ?? false) ? "Remove from My List" : "Add to My List")
+
+            Menu {
+                Button("Choose Stream") { perform(.chooseStream) }
+                Button("Start Over") { perform(.startOver) }
+                if let entry, entry.isInContinueWatching {
+                    Button("Mark as Watched") { model.markFinished(entry) }
+                }
+            } label: { Image(systemName: "ellipsis").watcherGlass() }
+            .buttonStyle(.plain)
+            .accessibilityLabel("More playback options")
+            .disabled(playDisabled)
         }
         .controlSize(.large)
         .padding(.top, 4)
@@ -247,13 +266,6 @@ struct DetailView: View {
 
     private var info: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if !current.genres.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(current.genres, id: \.self) { Chip(text: $0) }
-                    }
-                }
-            }
             if let d = current.summary {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(d)
@@ -274,14 +286,6 @@ struct DetailView: View {
                     .font(.body)
                     .foregroundStyle(.tertiary)
             }
-            if let entry, entry.isInContinueWatching, entry.timeOffset > 1, entry.progress > 0 {
-                VStack(alignment: .leading, spacing: 6) {
-                    ProgressLine(value: entry.progress)
-                    Text(entry.watcherTimeLabel)
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: 360)
-            }
             if !loaded {
                 ProgressView().padding(.top, 8)
             } else if meta == nil {
@@ -296,26 +300,24 @@ struct DetailView: View {
 
     private var episodes: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Episodes").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(current.seasons, id: \.self) { s in
-                        Button {
-                            withAnimation(.snappy) { season = s }
-                        } label: {
-                            Text(s == 0 ? "Specials" : "Season \(s)")
-                                .font(.subheadline.weight(.semibold))
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 8)
-                                .foregroundStyle(season == s ? Theme.onAccent : Color.primary)
-                                .background(season == s ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(.white.opacity(0.1)),
-                                            in: Capsule())
-                        }
-                        .buttonStyle(.plain)
+            // "Season 1 ⌄": a menu when there's more than one.
+            let name = { (s: Int) in s == 0 ? "Specials" : "Season \(s)" }
+            if current.seasons.count > 1 {
+                Menu {
+                    Picker("Season", selection: Binding(get: { season }, set: { s in withAnimation(.snappy) { season = s } })) {
+                        ForEach(current.seasons, id: \.self) { Text(name($0)).tag($0) }
                     }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(name(season)).font(.title3.bold())
+                        Image(systemName: "chevron.down").font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
                 }
+                .accessibilityLabel("Season, \(name(season))")
+            } else {
+                Text(name(season)).font(.title3.bold()).accessibilityAddTraits(.isHeader)
             }
-            .scrollClipDisabled()
 
             LazyVStack(alignment: .leading, spacing: 16) {
                 let savedEpisode = current.episode(savedAs: entry?.videoId).video?.id
@@ -365,9 +367,10 @@ struct DetailView: View {
     /// A game's start time while it's still ahead.
     private var kickoff: Date? {
         _ = clock
-        // A postponed or canceled game shows that status (and Check Again) right away, not its old time.
-        guard let event, !event.live, !event.off, let start = event.kickoff, start > Date() else { return nil }
-        return start
+        // The shared rule: a postponed or canceled game shows that status (and Check Again) right away, not its
+        // old time; a normal "not live yet" game keeps its countdown.
+        guard let event, event.startsLater else { return nil }
+        return event.kickoff
     }
 
     /// A game whose status or time isn't clear (or that the provider says is off): say so, and offer
@@ -378,6 +381,9 @@ struct DetailView: View {
                 HStack(spacing: 14) {
                     if let status = event?.offStatus {
                         Label(status, systemImage: "calendar.badge.exclamationmark")
+                    } else if event?.kickoff != nil {
+                        // Past its start time, but the provider doesn't say it's live yet.
+                        Label("Not live yet", systemImage: "clock.badge.questionmark")
                     } else {
                         Label("Start time not listed", systemImage: "questionmark.circle")
                     }
@@ -501,41 +507,43 @@ struct EpisodeRow: View {
     }()
 
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
+        HStack(alignment: .center, spacing: 14) {
             ZStack(alignment: .bottom) {
                 RemoteImage(url: video.thumbnail, placeholderText: video.episodeLabel)
-                    .frame(width: regular ? 210 : 136, height: (regular ? 210 : 136) * 9 / 16)
+                    .frame(width: regular ? 210 : 132, height: (regular ? 210 : 132) * 9 / 16)
                     .clipped()
                 if let progress, progress > 0 {
-                    ProgressLine(value: progress).padding(6)
+                    ProgressLine(value: progress).padding(.horizontal, 8).padding(.bottom, 7)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay {
-                Image(systemName: "play.fill")
-                    .font(.caption)
-                    .padding(8)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .opacity(video.isUpcoming ? 0 : 1)
-            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(titleLine)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.headline)
                     .lineLimit(2)
                 if let date = video.releasedDate {
                     Text(video.isUpcoming ? "Coming \(Self.dateFormat.string(from: date))" : Self.dateFormat.string(from: date))
-                        .font(.caption)
+                        .font(.subheadline)
                         .foregroundStyle(video.isUpcoming ? Theme.accent : .secondary)
                 }
-                if let overview = video.overview, !overview.isEmpty {
+                // The episode's story fits on iPad; on iPhone press and hold for it.
+                if regular, let overview = video.overview, !overview.isEmpty {
                     Text(overview)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(regular ? 4 : 3)
+                        .lineLimit(3)
                 }
             }
             Spacer(minLength: 0)
+            if !video.isUpcoming {
+                Image(systemName: "play.fill")
+                    .font(.footnote.weight(.bold))
+                    .frame(width: 38, height: 38)
+                    .background(Color.white.opacity(0.12), in: Circle())
+                    .overlay { Circle().strokeBorder(.white.opacity(0.15)) }
+                    .accessibilityHidden(true)
+            }
         }
         .contentShape(Rectangle())
         .opacity(video.isUpcoming ? 0.6 : 1)

@@ -10,61 +10,55 @@ struct SearchView: View {
     @State private var sections: [AddonClient.SearchSection] = []
     @State private var searching = false
     @State private var searchedFor = ""
+    /// Popular titles to browse before typing.
+    @State private var popular = RecommendationsModel()
     @FocusState private var focused: Bool
 
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search movies, series…", text: $query)
-                    .focused($focused)
-                    .submitLabel(.search)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                if !query.isEmpty {
-                    Button {
-                        query = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear search")
-                }
-            }
-            .padding(.horizontal, 14)
-            .frame(height: 42)
-            .background(Theme.pill, in: Capsule())
-            .padding(.horizontal, sizing.hPad)
-            .padding(.bottom, 10)
+    private var typing: Bool { query.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 }
 
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 22) {
-                    ForEach(sections) { section in
-                        VStack(alignment: .leading, spacing: 10) {
-                            RowHeader(title: section.catalog.title(addonName: section.addon.manifest.name))
-                                .padding(.horizontal, sizing.hPad)
-                            PosterRow(items: section.items)
+    /// Every addon's answers in one grid, each title once.
+    private var results: [MetaItem] {
+        var seen = Set<String>()
+        return sections.flatMap(\.items).filter { seen.insert($0.id).inserted }
+    }
+
+    private var suggestions: [MetaItem] {
+        var seen = NotInterested.ids(profile: model.activeProfileId)
+        return popular.charts.flatMap(\.items).filter { seen.insert($0.id).inserted }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                field
+                let items = typing ? results : suggestions
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top),
+                                         count: sizing.bigGridColumns), spacing: 12) {
+                    ForEach(items) { item in
+                        NavigationLink(value: Route.poster(item)) {
+                            PosterCard(meta: item)
                         }
+                        .buttonStyle(.plain)
+                        .titlePreviewMenu(item, model: model)
                     }
                 }
-                .padding(.vertical, 8)
             }
-            .scrollDismissesKeyboard(.interactively)
-            .overlay {
-                if searching && sections.isEmpty {
-                    ProgressView()
-                } else if query.isEmpty {
-                    EmptyStateView(symbol: "magnifyingglass", title: "Search",
-                                   message: "Find movies and series across all your addons.")
-                } else if !searching && sections.isEmpty && searchedFor == query {
-                    ContentUnavailableView.search(text: query)
-                }
+            .padding(.horizontal, sizing.hPad)
+            .padding(.bottom, 16)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .scrollsToTopOnReselect()
+        .overlay {
+            if typing && searching && sections.isEmpty {
+                ProgressView()
+            } else if typing && !searching && sections.isEmpty && searchedFor == query {
+                ContentUnavailableView.search(text: query)
             }
         }
         .background(Theme.background)
         .navigationTitle("Search")
-        .navigationBarTitleDisplayMode(.inline)
-        .onAppear { focused = true }
+        .navigationBarTitleDisplayMode(.large)
+        .task(id: model.activeProfileId) { await popular.loadCharts(profile: model.activeProfileId) }
         .task(id: query) {
             let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
             // Clearing the box mid-search must also clear the spinner the cancelled search left on.
@@ -79,6 +73,29 @@ struct SearchView: View {
             searching = false
         }
     }
+
+    private var field: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("Movies and shows", text: $query)
+                .focused($focused)
+                .submitLabel(.search)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 46)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
 }
 
 // MARK: - Library
@@ -88,7 +105,6 @@ struct LibraryView: View {
     @Environment(\.sizing) private var sizing
     @State private var filter = "all"
     @State private var sort = "Last watched"
-    @State private var sheet: String?
     @State private var importing = false
 
     private let sorts = ["Last watched", "Recently added", "A–Z"]
@@ -109,64 +125,59 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            TopBar()
-            HStack(spacing: 8) {
-                FilterPill(title: filter == "all" ? "All types" : Format.typeName(filter)) { sheet = "type" }
-                FilterPill(title: sort) { sheet = "sort" }
+        ScrollView {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top),
+                                     count: sizing.bigGridColumns), spacing: 12) {
+                ForEach(items) { entry in
+                    NavigationLink(value: Route.poster(entry.asMeta)) {
+                        PosterCard(meta: entry.asMeta, progress: entry.progress > 0 ? entry.progress : nil)
+                    }
+                    .buttonStyle(.plain)
+                    .titlePreviewMenu(entry.asMeta, model: model, showsLibraryToggle: false) {
+                        Button(role: .destructive) {
+                            model.toggleLibrary(LibrarySeed(entry.asMeta))
+                        } label: {
+                            Label("Remove from My List", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, sizing.hPad)
+            .padding(.top, 4)
+            .padding(.bottom, 16)
+        }
+        .refreshable { await model.refreshLibrary() }
+        .scrollsToTopOnReselect()
+        .overlay {
+            if items.isEmpty && !model.isRefreshing {
+                EmptyStateView(symbol: "plus", title: "Nothing saved yet",
+                               message: "Tap + on any movie or series to save it here.")
+            }
+        }
+        .background(Theme.background)
+        .navigationTitle("My List")
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Menu {
+                    Picker("Type", selection: $filter) {
+                        Text("All types").tag("all")
+                        ForEach(types, id: \.self) { Text(Format.typeName($0)).tag($0) }
+                    }
+                    Picker("Sort", selection: $sort) {
+                        ForEach(sorts, id: \.self) { Text($0).tag($0) }
+                    }
+                } label: {
+                    Image(systemName: filter == "all" ? "line.3.horizontal.decrease.circle"
+                                                      : "line.3.horizontal.decrease.circle.fill")
+                }
+                .accessibilityLabel("Filter and sort")
                 Button {
                     importing = true
                 } label: {
                     Image(systemName: "folder")
-                        .font(.subheadline.weight(.medium))
-                        .frame(width: 44, height: 36)
-                        .background(Theme.pill, in: Capsule())
                 }
-                .buttonStyle(.plain)
                 .accessibilityLabel("Play a file")
-            }
-            .padding(.horizontal, sizing.hPad)
-            .padding(.bottom, 10)
-
-            ScrollView {
-                let metas = items.map(\.asMeta)
-                LazyVGrid(columns: posterColumns(for: metas, sizing: sizing), spacing: 10) {
-                    ForEach(items) { entry in
-                        NavigationLink(value: Route.poster(entry.asMeta)) {
-                            PosterCard(meta: entry.asMeta, progress: entry.progress > 0 ? entry.progress : nil)
-                        }
-                        .buttonStyle(.plain)
-                        .titlePreviewMenu(entry.asMeta, model: model, showsLibraryToggle: false) {
-                            Button(role: .destructive) {
-                                model.toggleLibrary(LibrarySeed(entry.asMeta))
-                            } label: {
-                                Label("Remove from My List", systemImage: "trash")
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, sizing.hPad)
-                .padding(.top, 4)
-            }
-            .refreshable { await model.refreshLibrary() }
-            .scrollsToTopOnReselect()
-            .overlay {
-                if items.isEmpty && !model.isRefreshing {
-                    EmptyStateView(symbol: "square.stack", title: "Nothing saved yet",
-                                   message: "Tap + on any movie or series to save it here.")
-                }
-            }
-        }
-        .background(Theme.background)
-        .toolbar(.hidden, for: .navigationBar)
-        .sheet(item: Binding(get: { sheet.map(SheetID.init) }, set: { sheet = $0?.id })) { which in
-            if which.id == "type" {
-                OptionSheet(title: "Type", options: ["All types"] + types.map(Format.typeName),
-                            selected: filter == "all" ? "All types" : Format.typeName(filter)) { picked in
-                    filter = types.first(where: { Format.typeName($0) == picked }) ?? "all"
-                }
-            } else {
-                OptionSheet(title: "Sort", options: sorts, selected: sort) { sort = $0 }
             }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.movie, .audiovisualContent, .data]) { result in
@@ -176,7 +187,6 @@ struct LibraryView: View {
         }
     }
 
-    private struct SheetID: Identifiable { let id: String }
 }
 
 // MARK: - Catalog "See All"
