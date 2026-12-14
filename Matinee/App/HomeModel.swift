@@ -15,35 +15,84 @@ final class HomeModel {
 
     private(set) var rows: [Row] = []
     private(set) var loading = false
+    /// How many lists didn't answer in the last load. An empty answer isn't a failure.
+    private(set) var failures = 0
+    /// True once a load has finished, so "nothing here" isn't shown before anything answered.
+    private(set) var answered = false
     @ObservationIgnored private var loadedKey = ""
 
-    func load(_ boards: [(addon: AddonDescriptor, catalog: ManifestCatalog)], force: Bool = false) async {
+    typealias Board = (addon: AddonDescriptor, catalog: ManifestCatalog)
+
+    func load(_ boards: [Board], force: Bool = false) async {
         let key = boards.map { $0.addon.transportUrl + $0.catalog.id + $0.catalog.type }.joined()
         guard force || key != loadedKey, !boards.isEmpty else { return }
         loadedKey = key
         loading = rows.isEmpty
-        let results = await withTaskGroup(of: (Int, [MetaItem]).self) { group in
-            for (i, board) in boards.enumerated() {
-                group.addTask {
-                    let items = (try? await AddonClient.catalog(board.addon, board.catalog)) ?? []
-                    return (i, items)
-                }
-            }
-            var out: [(Int, [MetaItem])] = []
-            for await r in group { out.append(r) }
-            return out
-        }
+        let results = await fetch(boards)
         // Home was left before this finished: don't keep empty rows; load again when it's back.
         if Task.isCancelled {
             if loadedKey == key { loadedKey = "" }
             loading = false
             return
         }
-        let byIndex = Dictionary(uniqueKeysWithValues: results)
         rows = boards.enumerated().compactMap { i, board in
-            guard let items = byIndex[i], !items.isEmpty else { return nil }
+            guard let items = results[i] ?? nil, !items.isEmpty else { return nil }
             return Row(addon: board.addon, catalog: board.catalog, items: items)
         }
+        failures = boards.indices.filter { i in
+            if case .some(.none) = results[i] { return true }
+            return false
+        }.count
+        answered = true
         loading = false
+    }
+
+    /// The first list, in order, that has anything: asks a few lists at a time and stops as soon as one
+    /// has games, so a fifth (or tenth) list still fills the row when the ones before it are empty.
+    func loadFirstWithItems(_ boards: [Board], batch: Int = 3) async {
+        guard !boards.isEmpty else {
+            rows = []
+            failures = 0
+            return
+        }
+        loading = rows.isEmpty
+        var failed = 0
+        var found: Row?
+        var start = 0
+        while found == nil, start < boards.count {
+            let chunk = Array(boards[start..<min(start + batch, boards.count)])
+            let results = await fetch(chunk)
+            if Task.isCancelled {
+                loading = false
+                return
+            }
+            for (i, board) in chunk.enumerated() {
+                guard let answer = results[i] else { continue }
+                guard let items = answer else { failed += 1; continue }
+                if found == nil, !items.isEmpty {
+                    found = Row(addon: board.addon, catalog: board.catalog, items: items)
+                }
+            }
+            start += batch
+        }
+        rows = found.map { [$0] } ?? []
+        failures = found == nil ? failed : 0
+        answered = true
+        loading = false
+    }
+
+    /// Each list's items by position, or nil inside when that list's request failed.
+    private func fetch(_ boards: [Board]) async -> [Int: [MetaItem]?] {
+        await withTaskGroup(of: (Int, [MetaItem]?).self) { group in
+            for (i, board) in boards.enumerated() {
+                group.addTask {
+                    do { return (i, try await AddonClient.catalog(board.addon, board.catalog)) }
+                    catch { return (i, nil) }
+                }
+            }
+            var out: [Int: [MetaItem]?] = [:]
+            for await (i, items) in group { out[i] = .some(items) }
+            return out
+        }
     }
 }

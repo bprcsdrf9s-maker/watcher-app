@@ -8,8 +8,6 @@ struct TVHomeView: View {
     @State private var recs = RecommendationsModel()
     @State private var focused: MetaItem?
     @State private var hero: MetaItem?
-    /// Set once the sports lists have answered, so the Live Sports link doesn't flicker while they reload.
-    @State private var sportsChecked = false
     @Namespace private var homeScope
     @State private var lastCard: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -43,9 +41,11 @@ struct TVHomeView: View {
                         TVPosterRow(title: "Live Sports", items: Array(row.items.prefix(20)), seeAll: .liveSports,
                                     sports: true, memory: memory("sports"),
                                     onFocus: { focused = $0 })
-                    } else if sportsChecked {
-                        // No games listed right now: keep Live Sports reachable.
-                        TVLiveSportsLink()
+                    } else if live.answered {
+                        // No games listed (or some lists didn't answer): keep Live Sports reachable.
+                        TVLiveSportsLink(failed: live.failures > 0) {
+                            Task { await live.loadFirstWithItems(model.sportsCatalogs) }
+                        }
                     }
                 }
 
@@ -88,14 +88,13 @@ struct TVHomeView: View {
         .focusScope(homeScope)
         .background { TVBackdrop(meta: hero) }
         .task(id: model.activeProfileId) { await recs.loadCharts(profile: model.activeProfileId) }
-        .task(id: model.sportsCatalogs.prefix(TVLiveSportsLink.tries).map { $0.addon.transportUrl + $0.catalog.id }.joined()) {
-            // "Live Now" from your sports addons, refreshed every two minutes. If the first list is
-            // empty or offline, the row shows the next one that has games.
-            let catalogs = Array(model.sportsCatalogs.prefix(TVLiveSportsLink.tries))
+        .task(id: model.sportsCatalogs.map { $0.addon.transportUrl + $0.catalog.id }.joined()) {
+            // "Live Now" from your sports addons, refreshed every two minutes. Empty or offline lists fall
+            // through to the next one that has games, a few at a time, however many there are.
+            let catalogs = model.sportsCatalogs
             guard !catalogs.isEmpty else { return }
             while !Task.isCancelled {
-                await live.load(catalogs, force: true)
-                if !Task.isCancelled { sportsChecked = true }
+                await live.loadFirstWithItems(catalogs)
                 do { try await Task.sleep(for: .seconds(120)) } catch { return }
             }
         }
@@ -245,27 +244,35 @@ struct TVContinueCard: View {
     }
 }
 
-/// Live Sports on Home when no list has games right now, so the section stays reachable with the remote.
+/// Live Sports on Home when no list has games right now (or some didn't answer), so the section stays
+/// reachable with the remote.
 struct TVLiveSportsLink: View {
-    /// How many sports lists Home tries for its row.
-    static let tries = 4
+    /// Some sports lists didn't answer: say so and offer Try Again rather than "no games".
+    var failed = false
+    var retry: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Live Sports").font(.title3.weight(.semibold))
-            NavigationLink(value: TVRoute.liveSports) {
-                HStack(spacing: 20) {
-                    Image(systemName: "sportscourt.fill").font(.system(size: 40, weight: .semibold))
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("No games listed right now").font(.headline)
-                        Text("Open Live Sports").font(.callout).foregroundStyle(.secondary)
+            HStack(spacing: TVSize.itemSpacing) {
+                NavigationLink(value: TVRoute.liveSports) {
+                    HStack(spacing: 20) {
+                        Image(systemName: failed ? "wifi.exclamationmark" : "sportscourt.fill")
+                            .font(.system(size: 40, weight: .semibold))
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(failed ? "Couldn't reach your sports add-ons" : "No games listed right now").font(.headline)
+                            Text("Open Live Sports").font(.callout).foregroundStyle(.secondary)
+                        }
                     }
+                    .padding(.horizontal, 36)
+                    .frame(width: TVSize.landscapeWidth * 1.6, height: TVSize.landscapeWidth * 9 / 16, alignment: .leading)
+                    .background(Color(white: 0.16))
                 }
-                .padding(.horizontal, 36)
-                .frame(width: TVSize.landscapeWidth * 1.6, height: TVSize.landscapeWidth * 9 / 16, alignment: .leading)
-                .background(Color(white: 0.16))
+                .buttonStyle(.card)
+                if failed {
+                    Button("Try Again", action: retry)
+                }
             }
-            .buttonStyle(.card)
             .padding(.vertical, 36)
         }
         .focusSection()

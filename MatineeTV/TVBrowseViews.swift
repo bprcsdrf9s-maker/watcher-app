@@ -403,10 +403,15 @@ struct TVLiveSportsView: View {
                 if sports.loading {
                     ProgressView().frame(maxWidth: .infinity).padding(.top, 80)
                 } else if sports.rows.isEmpty {
-                    EmptyStateView(symbol: "sportscourt", title: "No live sports",
-                                   message: model.sportsCatalogs.isEmpty
-                                       ? "None of your addons list sports. Add a sports addon from Watcher on your phone (Profile → Add-ons)."
-                                       : "Nothing is listed right now. Check back closer to game time.")
+                    if sports.failures > 0 {
+                        EmptyStateView(symbol: "wifi.exclamationmark", title: "Couldn't load live sports",
+                                       message: "Some of your sports add-ons didn't answer, so there may be games that aren't shown.")
+                    } else {
+                        EmptyStateView(symbol: "sportscourt", title: "No live sports",
+                                       message: model.sportsCatalogs.isEmpty
+                                           ? "None of your addons list sports. Add a sports addon from Watcher on your phone (Profile → Add-ons)."
+                                           : "Nothing is listed right now. Check back closer to game time.")
+                    }
                     if !model.sportsCatalogs.isEmpty {
                         // Something to focus, so the page never looks stuck.
                         Button("Check Again") {

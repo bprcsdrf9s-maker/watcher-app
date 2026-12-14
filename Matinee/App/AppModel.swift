@@ -613,7 +613,7 @@ final class AppModel {
         let base = entry(for: seed.id)?.raw
             ?? LibraryEntry.newRaw(id: seed.id, type: seed.type, name: seed.name, poster: seed.poster)
         let profileAtStart = activeProfileId
-        replaceLocal(ProgressRules.setInLibrary(base, adding))
+        replaceLocal(ProgressRules.setInLibrary(base, adding, kickoff: seed.kickoff))
         enqueue(itemId: seed.id, onFailure: { [weak self] in
             // Stremio never got it: put the button back the way it was and say so.
             guard let self else { return }
@@ -624,7 +624,7 @@ final class AppModel {
         }) { [weak self] key, profileId in
             guard let self else { return }
             let latest = try await self.latestRaw(key: key, profileId: profileId, seed: seed)
-            let updated = ProgressRules.setInLibrary(latest, adding)
+            let updated = ProgressRules.setInLibrary(latest, adding, kickoff: seed.kickoff)
             try await StremioAPI.putLibraryItems(authKey: key, [updated])
             guard self.ownsSession(key, profileId: profileId) else { return }
             self.confirm(updated)
@@ -706,28 +706,49 @@ final class AppModel {
         }
     }
 
-    /// Where to resume a video: the synced position if Stremio's library is on this video, else the local one.
-    /// `includeLocal: false` ignores this device's own resume points (Next Episode starts at the beginning
-    /// unless Stremio itself has that episode in progress).
     /// Where Play starts `target`, in seconds: its saved position when Resume Where I Left Off is on and
     /// the position is usable (not past the credits), else 0. The Play/Resume label asks the same question.
     func startPosition(for target: StreamTarget, restart: Bool = false, includeLocal: Bool = true) -> Double {
         guard !target.meta.isLive, !restart, UserDefaults.standard.bool(forKey: Pref.resumeAutomatically) else { return 0 }
-        return resumePosition(itemId: target.meta.id, videoId: target.resumeVideoId, includeLocal: includeLocal) ?? 0
+        return savedPosition(for: target, includeLocal: includeLocal) ?? 0
+    }
+
+    /// The saved position for `target`, whatever the Resume setting says (the stream picker offers it as a
+    /// switch). An episode the addon renamed is looked up under its current id first, then its old one.
+    func savedPosition(for target: StreamTarget, includeLocal: Bool = true) -> Double? {
+        resumePosition(itemId: target.meta.id, videoIds: target.resumeLookupIds, includeLocal: includeLocal)
+    }
+
+    /// Before an episode the addon renamed starts playing: this device's position and its "not yet in Stremio"
+    /// mark move to the new id together, so the next save (under the new id) can't leave an older one behind.
+    func adoptRenamedEpisode(_ target: StreamTarget) {
+        guard let old = target.savedVideoId, old != target.videoId else { return }
+        LocalResume.move(from: old, to: target.videoId, profile: activeProfileId)
     }
 
     func resumePosition(itemId: String?, videoId: String, includeLocal: Bool = true) -> Double? {
+        resumePosition(itemId: itemId, videoIds: [videoId], includeLocal: includeLocal)
+    }
+
+    /// Where to resume a video: the synced position if Stremio's library is on this video, else the local one.
+    /// `videoIds` are the video's names, newest first (an episode the addon renamed has two): this device's
+    /// save under the newest name is the latest one, even if it's earlier in the video (a rewind).
+    /// `includeLocal: false` ignores this device's own resume points (Next Episode starts at the beginning
+    /// unless Stremio itself has that episode in progress).
+    func resumePosition(itemId: String?, videoIds: [String], includeLocal: Bool = true) -> Double? {
         let profile = activeProfileId
         let syncing = UserDefaults.standard.bool(forKey: Pref.syncProgress)
+        let localId = videoIds.first { LocalResume.position(for: $0, profile: profile) != nil }
+        let local = localId.flatMap { LocalResume.position(for: $0, profile: profile) }
         // Progress sync off: Watcher isn't updating Stremio, so this device's position is the record.
-        if includeLocal, !syncing, let local = LocalResume.position(for: videoId, profile: profile), local > 5 {
+        if includeLocal, !syncing, let local, local > 5 {
             return local
         }
         // The last close on this device never reached Stremio: this device's position is the newest.
-        if includeLocal, LocalResume.isUnsynced(videoId, profile: profile) {
-            return LocalResume.position(for: videoId, profile: profile).flatMap { $0 > 5 ? $0 : nil }
+        if includeLocal, videoIds.contains(where: { LocalResume.isUnsynced($0, profile: profile) }) {
+            return local.flatMap { $0 > 5 ? $0 : nil }
         }
-        if let itemId, let e = entry(for: itemId), e.videoId == videoId || (e.videoId == nil && videoId == itemId),
+        if let itemId, let e = entry(for: itemId), videoIds.contains(e.videoId ?? itemId),
            e.timeOffset > 1000, e.duration == 0 || e.progress < ProgressRules.creditsThreshold {
             return e.resumeSeconds
         }
@@ -735,7 +756,7 @@ final class AppModel {
         // an episode Stremio has moved past (opened by hand later) isn't resumed. Local points are
         // for local files and for when sync is off.
         guard includeLocal, itemId == nil || !syncing else { return nil }
-        if let local = LocalResume.position(for: videoId, profile: profile), local > 5 { return local }
+        if let local, local > 5 { return local }
         return nil
     }
 }

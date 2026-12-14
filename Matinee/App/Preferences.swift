@@ -190,6 +190,18 @@ enum LocalResume {
         UserDefaults.standard.set(list, forKey: unsyncedKey)
     }
 
+    /// An episode renamed by its addon: its position and unsynced mark move to the new id together. A save
+    /// already under the new id is newer (the new id only exists since the rename), so it's kept.
+    static func move(from old: String, to new: String, profile: String?) {
+        guard old != new else { return }
+        if position(for: new, profile: profile) == nil, let seconds = position(for: old, profile: profile) {
+            save(seconds, for: new, profile: profile)
+            if isUnsynced(old, profile: profile) { setUnsynced(true, for: new, profile: profile) }
+        }
+        save(nil, for: old, profile: profile)
+        setUnsynced(false, for: old, profile: profile)
+    }
+
     static func setUnsynced(_ unsynced: Bool, for id: String, profile: String?) {
         let entry = k(id, profile)
         var list = UserDefaults.standard.stringArray(forKey: unsyncedKey) ?? []

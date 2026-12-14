@@ -17,7 +17,7 @@ struct TVStreamPickerView: View {
     private var loadingCount: Int { streams.groups.filter(\.loading).count }
 
     private var resumeAt: Double? {
-        model.resumePosition(itemId: target.meta.id, videoId: target.resumeVideoId)
+        model.savedPosition(for: target)
     }
 
     var body: some View {
@@ -161,6 +161,8 @@ struct TVStreamPickerView: View {
     }
 
     private func play(_ stream: StreamItem, engine: PlayerEngine?) {
+        // A game that hasn't started yet never plays early.
+        guard !target.meta.startsLater else { return }
         guard let url = stream.playURL else {
             if let open = stream.openURL { openURL(open) }
             return
@@ -186,6 +188,7 @@ struct TVStreamPickerView: View {
                                             filename: filename, videoSize: size)
             }
         )
+        model.adoptRenamedEpisode(target)
         PlayerPresenter.shared.play(request, engine: engine)
     }
 }

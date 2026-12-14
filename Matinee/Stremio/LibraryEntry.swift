@@ -20,6 +20,11 @@ struct LibraryEntry: Identifiable {
     let posterShape: String?
     /// Stremio marks a title watched once 70% of a video has played, or when the user marks it.
     let isWatched: Bool
+    /// A saved game's scheduled start, kept so My List never plays it before kickoff.
+    let kickoff: Date?
+
+    /// Where a saved game's start time is kept in the library item.
+    static let kickoffKey = "watcherKickoff"
 
     init?(_ raw: [String: Any]) {
         guard let id = raw["_id"] as? String else { return nil }
@@ -41,6 +46,7 @@ struct LibraryEntry: Identifiable {
         let times = (state["timesWatched"] as? NSNumber)?.intValue ?? 0
         let flagged = (state["flaggedWatched"] as? NSNumber)?.intValue ?? 0
         isWatched = times > 0 || flagged > 0
+        kickoff = (raw[Self.kickoffKey] as? String).flatMap(ISODate.parse)
     }
 
     /// stremio-core LibraryItem::is_in_library-style check: saved by the user.
@@ -69,6 +75,7 @@ struct LibraryEntry: Identifiable {
     var asMeta: MetaItem {
         var meta = MetaItem(id: id, type: type, name: name, poster: poster, posterShape: posterShape)
         if type == "movie", isInContinueWatching { meta.defaultVideoId = videoId }
+        if let kickoff { meta.event = WatcherEvent(live: false, kickoff: kickoff) }
         return meta
     }
 
@@ -116,6 +123,8 @@ struct LibrarySeed: Hashable {
     let type: String
     let name: String
     let poster: URL?
+    /// A game's scheduled start, saved with it.
+    var kickoff: Date? = nil
 
     init(id: String, type: String, name: String, poster: URL?) {
         self.id = id; self.type = type; self.name = name; self.poster = poster
@@ -123,6 +132,7 @@ struct LibrarySeed: Hashable {
 
     init(_ meta: MetaItem) {
         self.init(id: meta.id, type: meta.type, name: meta.name, poster: meta.poster)
+        kickoff = meta.event?.kickoff
     }
 }
 
@@ -192,8 +202,11 @@ enum ProgressRules {
     }
 
     /// Saved-library toggle, like stremio-core's AddToLibrary / RemoveFromLibrary.
-    static func setInLibrary(_ raw: [String: Any], _ inLibrary: Bool, now: Date = Date()) -> [String: Any] {
+    /// A game's start time goes with it, so My List knows not to play it early.
+    static func setInLibrary(_ raw: [String: Any], _ inLibrary: Bool, kickoff: Date? = nil,
+                             now: Date = Date()) -> [String: Any] {
         var item = raw
+        if let kickoff { item[LibraryEntry.kickoffKey] = ISODate.string(kickoff) }
         item["removed"] = !inLibrary
         item["temp"] = false
         item["_mtime"] = ISODate.string(now)

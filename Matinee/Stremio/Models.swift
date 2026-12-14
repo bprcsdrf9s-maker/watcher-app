@@ -208,7 +208,7 @@ struct MetaItem: Decodable, Identifiable, Hashable {
         id = try c.decode(String.self, forKey: .id)
         type = c.flexibleString(.type) ?? "movie"
         name = c.flexibleString(.name) ?? ""
-        if ["sports", "sport", "events"].contains(type.lowercased()) {
+        if Self.eventTypes.contains(type.lowercased()) {
             event = try? WatcherEvent(from: decoder)
         }
         poster = c.url(.poster)
@@ -300,12 +300,16 @@ struct MetaItem: Decodable, Identifiable, Hashable {
     /// episodes, the one episode with the same season and episode number. `ambiguous` is true when
     /// several episodes share that number, so the person should pick.
     func episode(savedAs savedId: String?) -> (video: Video?, ambiguous: Bool) {
-        guard let savedId, !savedId.isEmpty else { return (nil, false) }
-        if let exact = videos.first(where: { $0.id == savedId }) { return (exact, false) }
-        guard let number = Self.seasonEpisode(savedId) else { return (nil, false) }
-        let matches = videos.filter { $0.season == number.season && $0.episode == number.episode }
-        if matches.count == 1 { return (matches[0], false) }
-        return (nil, matches.count > 1)
+        let matches = episodeMatches(savedAs: savedId)
+        return matches.count == 1 ? (matches[0], false) : (nil, matches.count > 1)
+    }
+
+    /// Every episode a saved video id could mean: the exact id, else all with its season and episode number.
+    func episodeMatches(savedAs savedId: String?) -> [Video] {
+        guard let savedId, !savedId.isEmpty else { return [] }
+        if let exact = videos.first(where: { $0.id == savedId }) { return [exact] }
+        guard let number = Self.seasonEpisode(savedId) else { return [] }
+        return videos.filter { $0.season == number.season && $0.episode == number.episode }
     }
 
     /// Season and episode from a video id like tt0903747:2:5.
@@ -319,6 +323,10 @@ struct MetaItem: Decodable, Identifiable, Hashable {
     var playableVideoId: String { defaultVideoId ?? id }
     /// Live sports, events and TV channels: they play right away and never go into Continue Watching.
     var isLive: Bool { ["sport", "sports", "events", "tv", "channel"].contains(type.lowercased()) }
+    /// Types whose listings can carry a game's start time and live status.
+    static let eventTypes: Set<String> = ["sports", "sport", "events"]
+    var isSportsEvent: Bool { Self.eventTypes.contains(type.lowercased()) }
+
     /// A scheduled game that hasn't started: the provider gave a future start time and didn't mark it live.
     /// These open their details page instead of playing.
     var startsLater: Bool {
@@ -535,6 +543,23 @@ struct WatcherEvent: Decodable {
     let kickoff: Date?
     let homeLogo: URL?
     let awayLogo: URL?
+
+    init(live: Bool, kickoff: Date?, homeLogo: URL? = nil, awayLogo: URL? = nil) {
+        self.live = live
+        self.kickoff = kickoff
+        self.homeLogo = homeLogo
+        self.awayLogo = awayLogo
+    }
+
+    /// A details answer with the listing's gaps filled in: a details response that leaves out the start
+    /// time must not hide the one the card showed.
+    static func merged(_ primary: WatcherEvent?, _ fallback: WatcherEvent?) -> WatcherEvent? {
+        guard let primary else { return fallback }
+        guard let fallback else { return primary }
+        return WatcherEvent(live: primary.live || fallback.live, kickoff: primary.kickoff ?? fallback.kickoff,
+                            homeLogo: primary.homeLogo ?? fallback.homeLogo,
+                            awayLogo: primary.awayLogo ?? fallback.awayLogo)
+    }
 
     private enum CodingKeys: String, CodingKey {
         case status, isLive, live, startTime, start, scheduledAt, released

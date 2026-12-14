@@ -41,6 +41,7 @@ extension MetaItem {
         if m.cast.isEmpty { m.cast = other.cast }
         if m.popularity == nil { m.popularity = other.popularity }
         if m.defaultVideoId == nil { m.defaultVideoId = other.defaultVideoId }
+        m.event = WatcherEvent.merged(m.event, other.event)
 
         if m.videos.isEmpty {
             m.videos = other.videos
@@ -95,10 +96,12 @@ final class TitleDetails {
 
     func isLookingUp(_ meta: MetaItem) -> Bool { inFlight.contains(key(meta)) }
 
-    /// Looks the title up if it has no summary yet.
-    func ensure(_ meta: MetaItem, addons: [AddonDescriptor]) async {
+    /// Looks the title up if it has no summary yet (or, with `episodes`, a series with no episode list yet).
+    func ensure(_ meta: MetaItem, addons: [AddonDescriptor], episodes: Bool = false) async {
         let k = key(meta)
-        guard summary(for: meta) == nil, !inFlight.contains(k), !missing.contains(k), !addons.isEmpty else { return }
+        let needsEpisodes = episodes && meta.type == "series" && enriched(meta).videos.isEmpty
+        guard summary(for: meta) == nil || needsEpisodes, !inFlight.contains(k), !missing.contains(k),
+              !addons.isEmpty else { return }
         inFlight.insert(k)
         let found = await AddonClient.meta(addons: addons, type: meta.type, id: meta.id)
         inFlight.remove(k)

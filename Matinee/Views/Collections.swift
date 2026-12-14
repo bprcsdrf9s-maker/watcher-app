@@ -105,11 +105,19 @@ struct LiveSportsView: View {
                 if sports.loading {
                     ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
                 } else if sports.rows.isEmpty {
-                    EmptyStateView(symbol: "sportscourt", title: "No live sports",
-                                   message: model.sportsCatalogs.isEmpty
-                                       ? "None of your addons list sports. Add a sports addon in Profile → Add-ons."
-                                       : "Nothing is listed right now. Check back closer to game time.")
-                        .padding(.top, 40)
+                    if sports.failures > 0 {
+                        EmptyStateView(symbol: "wifi.exclamationmark", title: "Couldn't load live sports",
+                                       message: "Some of your sports add-ons didn't answer, so there may be games that aren't shown.")
+                            .padding(.top, 40)
+                        Button("Try Again") { Task { await sports.load(model.sportsCatalogs, force: true) } }
+                            .buttonStyle(.bordered).frame(maxWidth: .infinity)
+                    } else {
+                        EmptyStateView(symbol: "sportscourt", title: "No live sports",
+                                       message: model.sportsCatalogs.isEmpty
+                                           ? "None of your addons list sports. Add a sports addon in Profile → Add-ons."
+                                           : "Nothing is listed right now. Check back closer to game time.")
+                            .padding(.top, 40)
+                    }
                 }
             }
             .padding(.vertical, 12)
@@ -136,22 +144,33 @@ struct LiveSportsRow: View {
     @State private var live = HomeModel()
 
     var body: some View {
-        // The first sports list that has games: an empty or offline list falls through to the next.
-        let catalogs = Array(model.sportsCatalogs.prefix(4))
+        // The first sports list that has games, however far down: an empty or offline list falls through
+        // to the next. Explore's Live Sports tile stays as the way in when none have games.
+        let catalogs = model.sportsCatalogs
         Group {
             if let row = live.rows.first, !row.items.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     RowHeader(title: "Live Sports", destination: .liveSports).padding(.horizontal, sizing.hPad)
                     WatcherSportsRow(items: Array(row.items.prefix(20)))
                 }
+            } else if live.answered && live.failures > 0 {
+                VStack(alignment: .leading, spacing: 8) {
+                    RowHeader(title: "Live Sports", destination: .liveSports).padding(.horizontal, sizing.hPad)
+                    HStack(spacing: 12) {
+                        Text("Couldn't reach your sports add-ons.").font(.subheadline).foregroundStyle(.secondary)
+                        Button("Try Again") { Task { await live.loadFirstWithItems(catalogs) } }
+                            .buttonStyle(.bordered).controlSize(.small)
+                    }
+                    .padding(.horizontal, sizing.hPad)
+                }
             }
         }
         .task(id: catalogs.map { $0.addon.transportUrl + $0.catalog.id }.joined() + "\(visible)") {
             guard visible, !catalogs.isEmpty else { return }
-            await live.load(catalogs, force: true)
+            await live.loadFirstWithItems(catalogs)
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(120)) } catch { return }
-                await live.load(catalogs, force: true)
+                await live.loadFirstWithItems(catalogs)
             }
         }
     }

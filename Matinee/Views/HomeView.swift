@@ -226,20 +226,18 @@ struct HeroBanner: View {
                alignment: wide ? .bottomLeading : .bottom)
         .padding(.horizontal, sizing.hPad + 6)
         .padding(.bottom, 4)
-        .task(id: meta.id) { await TitleDetails.shared.ensure(meta, addons: model.addons) }
+        // A series also needs its episode list, to know which episode Play starts.
+        .task(id: meta.id) { await TitleDetails.shared.ensure(meta, addons: model.addons, episodes: true) }
     }
 
     private var buttons: some View {
         let entry = model.entry(for: meta.id)
         let saved = entry?.isInLibrary == true
         let next = meta.type == "series" ? "first" : meta.playableVideoId
-        let inProgress = entry?.isInContinueWatching == true
-        let resume = inProgress ? (entry?.videoId ?? next) : next
-        // "Resume" only when Play will really start from the saved point: the setting is on and the
-        // saved time isn't past the credits. The player makes the same check.
-        var playing = StreamTarget(meta: meta, video: nil)
-        playing.savedVideoId = inProgress ? entry?.videoId : nil
-        let started = resumeOn && inProgress && model.startPosition(for: playing) > 0
+        let resume = entry?.isInContinueWatching == true ? (entry?.videoId ?? next) : next
+        // "Resume" only when Play will really start partway: the same movie or episode the details page
+        // starts, and the same start point the player uses (this device's own save counts too).
+        let started = resumeOn && startsPartway(TitleDetails.shared.enriched(meta), requested: resume, entry: entry)
         return HStack(spacing: 12) {
             NavigationLink(value: Route.meta(meta, autoplayVideoId: resume)) {
                 Label(started ? "Resume" : "Play", systemImage: "play.fill")
@@ -258,6 +256,18 @@ struct HeroBanner: View {
                 Image(systemName: "info.circle").watcherGlass()
             }.accessibilityLabel("More information about \(meta.name)")
         }.buttonStyle(.plain)
+    }
+
+    /// Whether Play starts this title partway through, judged exactly as the player will.
+    private func startsPartway(_ item: MetaItem, requested: String, entry: LibraryEntry?) -> Bool {
+        if let target = item.playTarget(for: requested, entry: entry) {
+            return model.startPosition(for: target) > 0
+        }
+        // The episode list hasn't arrived yet: look the saved episode up by the id Play will ask for.
+        guard requested != "first" else { return false }
+        var probe = StreamTarget(meta: item, video: nil)
+        probe.savedVideoId = requested
+        return model.startPosition(for: probe) > 0
     }
 }
 

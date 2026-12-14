@@ -17,9 +17,56 @@ struct TVDetailView: View {
     @State private var quick: StreamTarget?
     @State private var restart = false
     private func playTitle(_ choice: StreamTarget, fromStart: Bool = false) {
+        // The schedule is checked again right before anything is looked up: a game never plays early.
+        guard kickoff == nil, !choice.meta.startsLater else { return }
         restart = fromStart
-        if Pref.manual || choice.video?.isUpcoming == true || choice.meta.startsLater || kickoff != nil { target = choice }
+        if Pref.manual || choice.video?.isUpcoming == true { target = choice }
         else { quick = choice }
+    }
+
+    /// Opens the stream list, unless it's a game that hasn't started.
+    private func chooseStream(_ choice: StreamTarget) {
+        guard kickoff == nil, !choice.meta.startsLater else { return }
+        restart = false
+        target = choice
+    }
+
+    /// What a pick from "Which episode?" does.
+    private enum EpisodeAction { case play, startOver, chooseStream }
+    @State private var episodeAction: EpisodeAction?
+    @State private var episodeChoices: [Video] = []
+    /// Bumped when a game's start time arrives, so the page switches from "Starts at" to Play.
+    @State private var clock = Date()
+
+    private func askWhichEpisode(_ videos: [Video], then action: EpisodeAction) {
+        episodeChoices = videos
+        episodeAction = action
+    }
+
+    private func run(_ action: EpisodeAction, _ choice: StreamTarget) {
+        switch action {
+        case .play: playTitle(choice)
+        case .startOver: playTitle(choice, fromStart: true)
+        case .chooseStream: chooseStream(choice)
+        }
+    }
+
+    /// Play, Start Over and Choose Stream: when several episodes match where the person left off,
+    /// nothing starts until they pick one.
+    private func perform(_ action: EpisodeAction) {
+        if unclearEpisodes.isEmpty { run(action, primaryTarget) }
+        else { askWhichEpisode(unclearEpisodes, then: action) }
+    }
+
+    /// An episode from the list or the chooser. One of several matches for the saved episode still
+    /// resumes from the saved time once the person has picked it.
+    private func episodeTarget(_ video: Video) -> StreamTarget {
+        var choice = StreamTarget(meta: current, video: video, saved: entry?.videoId)
+        if choice.savedVideoId == nil, video.id != entry?.videoId,
+           current.episodeMatches(savedAs: entry?.videoId).contains(where: { $0.id == video.id }) {
+            choice.savedVideoId = entry?.videoId
+        }
+        return choice
     }
 
     @State private var didAutoplay = false
@@ -46,6 +93,23 @@ struct TVDetailView: View {
         .background { TVBackdrop(meta: current, dim: 0.6) }
         .fullScreenCover(item: $target) { t in
             TVStreamPickerView(target: t, restart: restart)
+        }
+        .confirmationDialog("Which episode?", isPresented: Binding(
+            get: { episodeAction != nil }, set: { if !$0 { episodeAction = nil } }
+        ), titleVisibility: .visible, presenting: episodeAction) { action in
+            ForEach(episodeChoices) { video in
+                Button(video.title.isEmpty ? video.episodeLabel : "\(video.episodeLabel) · \(video.title)") {
+                    run(action, episodeTarget(video))
+                }
+            }
+        } message: { _ in
+            Text("More than one episode matches where you left off. Pick the one you were watching.")
+        }
+        .task(id: kickoff) {
+            // When a game's start time arrives, swap "Starts at" for Play.
+            guard let kickoff else { return }
+            do { try await Task.sleep(for: .seconds(max(1, kickoff.timeIntervalSinceNow + 1))) } catch { return }
+            clock = Date()
         }
         .overlay {
             if let choice = quick {
@@ -124,31 +188,26 @@ struct TVDetailView: View {
 
             HStack(spacing: 30) {
                 Button {
-                    playTitle(primaryTarget)
+                    perform(.play)
                 } label: {
-                    Label(primaryLabel, systemImage: "play.fill")
+                    Label(primaryLabel, systemImage: kickoff == nil ? "play.fill" : "clock")
                         .padding(.horizontal, 20)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.white)
                 .foregroundStyle(.black)
                 .focused($playFocused)
-                .disabled(preview.type == "series" && (!loaded || resumeVideo == nil))
+                .disabled(playDisabled)
 
             Menu {
-                Button("Choose Stream") {
-                    restart = false
-                    target = primaryTarget
-                }
-                Button("Start Over") {
-                    playTitle(primaryTarget, fromStart: true)
-                }
+                Button("Choose Stream") { perform(.chooseStream) }
+                Button("Start Over") { perform(.startOver) }
                 if let entry, entry.isInContinueWatching {
                     Button("Mark as Watched") { model.markFinished(entry) }
                 }
             } label: { Label("More", systemImage: "ellipsis.circle").labelStyle(.iconOnly) }
             .accessibilityLabel("More playback options")
-            .disabled(preview.type == "series" && (!loaded || resumeVideo == nil))
+            .disabled(playDisabled)
 
                 Button {
                     model.toggleLibrary(LibrarySeed(current))
@@ -198,7 +257,7 @@ struct TVDetailView: View {
                         TVEpisodeCard(video: video,
                                       progress: savedEpisode == video.id ? entry?.progress : nil,
                                       isNext: savedEpisode == video.id) {
-                            playTitle(StreamTarget(meta: current, video: video, saved: entry?.videoId))
+                            playTitle(episodeTarget(video))
                         }
                     }
                 }
@@ -212,26 +271,44 @@ struct TVDetailView: View {
     // MARK: Play button
 
     /// The episode to continue: the library's current one (matched by season and episode if the addon
-    /// renamed it), else the first regular episode.
-    private var resumeVideo: Video? {
-        guard current.hasEpisodes else { return nil }
-        if let v = current.episode(savedAs: entry?.videoId).video { return v }
-        return current.sortedVideos.first { ($0.season ?? 0) > 0 } ?? current.sortedVideos.first
+    /// renamed it), else the first regular episode. Nil while several episodes match the saved one.
+    private var resumeVideo: Video? { current.continueEpisode(entry: entry) }
+
+    /// Several episodes match the saved one (the addon renamed them and they share a number).
+    private var unclearEpisodes: [Video] {
+        guard current.hasEpisodes else { return [] }
+        let matches = current.episodeMatches(savedAs: entry?.videoId)
+        return matches.count > 1 ? matches : []
     }
 
     private var primaryTarget: StreamTarget {
         StreamTarget(meta: current, video: resumeVideo, saved: entry?.videoId)
     }
 
+    /// The game's details, with anything the details answer left out filled in from the card.
+    private var event: WatcherEvent? { WatcherEvent.merged(current.event, preview.event) }
+
     /// A game's start time while it's still ahead.
     private var kickoff: Date? {
-        guard let event = current.event ?? preview.event, !event.live,
-              let start = event.kickoff, start > Date() else { return nil }
+        _ = clock
+        guard let event, !event.live, let start = event.kickoff, start > Date() else { return nil }
         return start
     }
 
+    private var playDisabled: Bool {
+        if kickoff != nil { return true }
+        return preview.type == "series" && (!loaded || (resumeVideo == nil && unclearEpisodes.isEmpty))
+    }
+
     private var primaryLabel: String {
-        if (current.event ?? preview.event)?.live == true { return "Watch Live" }
+        if let kickoff {
+            let time = Calendar.current.isDateInToday(kickoff)
+                ? kickoff.formatted(date: .omitted, time: .shortened)
+                : kickoff.formatted(.dateTime.weekday(.abbreviated).hour().minute())
+            return "Starts \(time)"
+        }
+        if event?.live == true { return "Watch Live" }
+        if !unclearEpisodes.isEmpty { return "Choose Episode" }
         // Resume only when Play really starts from the saved point (setting on, not past the credits).
         let resumes = resumeOn && model.startPosition(for: primaryTarget) > 0
         if let v = resumeVideo { return "\(resumes ? "Resume" : "Play") \(v.episodeLabel)" }
@@ -241,37 +318,39 @@ struct TVDetailView: View {
     // MARK: Loading
 
     private func load() async {
-        // A game that hasn't started opens its details with the start time instead of playing.
+        // A game that hasn't started opens with its start time instead of playing. A saved game whose
+        // listing has no start time waits for its details before anything plays.
         if preview.startsLater { didAutoplay = true }
-        if !didAutoplay, let requested = autoplayVideoId, preview.type == "movie" || preview.isLive {
+        let waitForSchedule = preview.isSportsEvent && preview.event?.kickoff == nil
+        if !didAutoplay, !waitForSchedule, let requested = autoplayVideoId, preview.type == "movie" || preview.isLive,
+           let movie = current.playTarget(for: requested, entry: entry) {
             didAutoplay = true
-            var movie = current
-            if requested != movie.id {
-                movie.defaultVideoId = requested
-            } else if movie.defaultVideoId == nil, let entry, entry.isInContinueWatching {
-                movie.defaultVideoId = entry.videoId
-            }
-            playTitle(StreamTarget(meta: movie, video: nil), fromStart: startAtBeginning)
+            playTitle(movie, fromStart: startAtBeginning)
         }
         if meta == nil {
-            meta = await AddonClient.meta(addons: model.addons, type: preview.type, id: preview.id)
+            var found = await AddonClient.meta(addons: model.addons, type: preview.type, id: preview.id)
+            // Keep what the card knew (a game's start time) when the details leave it out.
+            found?.event = WatcherEvent.merged(found?.event, preview.event)
+            meta = found
             if let meta { TitleDetails.shared.remember(meta) }
             loaded = true
             if let v = resumeVideo { season = v.season ?? 1 }
+            else if let s = unclearEpisodes.first?.season { season = s }
             else if let first = current.seasons.first { season = first }
         }
         if !Task.isCancelled, !didAutoplay, let vid = autoplayVideoId {
             didAutoplay = true
-            let saved = current.episode(savedAs: vid)
-            if let video = saved.video {
-                playTitle(StreamTarget(meta: current, video: video, saved: vid), fromStart: startAtBeginning)
-            } else if saved.ambiguous {
-                // Several episodes share the saved number: open that season so the person picks.
-                if let number = MetaItem.seasonEpisode(vid) { season = number.season }
-            } else if current.hasEpisodes, vid == "first", let first = resumeVideo {
-                playTitle(StreamTarget(meta: current, video: first), fromStart: startAtBeginning)
-            } else if !current.hasEpisodes && current.type != "series" {
-                playTitle(StreamTarget(meta: current, video: nil), fromStart: startAtBeginning)
+            // Checked again with the full details: a game that hasn't started doesn't play.
+            guard kickoff == nil else { return }
+            if let choice = current.playTarget(for: vid, entry: entry) {
+                playTitle(choice, fromStart: startAtBeginning)
+            } else {
+                // Several episodes match the saved one: nothing starts until the person picks.
+                let matches = vid == "first" ? unclearEpisodes : current.episodeMatches(savedAs: vid)
+                if matches.count > 1 {
+                    if let s = matches.first?.season { season = s }
+                    askWhichEpisode(matches, then: startAtBeginning ? .startOver : .play)
+                }
             }
         }
     }

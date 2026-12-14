@@ -977,6 +977,7 @@ enum UpNext {
         // Live sports and channels start at the live edge and never go into Continue Watching.
         let live = target.meta.isLive
         let position = model.startPosition(for: target, restart: restart, includeLocal: includeLocal)
+        model.adoptRenamedEpisode(target)
         var candidates = streams.groups.flatMap(\.streams).filter(\.isWorking)
         var choices: [PlaybackRequest] = []
         while choices.count < 4, let stream = BestStream.pick(candidates), let url = stream.playURL {
