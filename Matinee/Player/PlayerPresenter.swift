@@ -694,10 +694,16 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
             let start = session.request.startAt
             if start > 1 {
                 player?.seek(to: CMTime(seconds: start, preferredTimescale: 600),
-                             toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                             toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak item] finished in
                     DispatchQueue.main.async {
-                        self?.session.seeked(to: start)
-                        self?.player?.play()
+                        // Only a seek that completed, on this same video, in a player that's still open.
+                        // One interrupted by the viewer's own scrub (or by closing) can't restart playback
+                        // or put back the resume point over their newer position.
+                        guard let self, finished, !self.closed, !self.handingOff, let item,
+                              let player = self.player, player.currentItem === item else { return }
+                        let actual = player.currentTime().seconds
+                        if actual.isFinite { self.session.seeked(to: actual) }
+                        player.play()
                     }
                 }
             } else {
@@ -789,8 +795,17 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
     }
 
     private func skipPast(_ segment: SkipSegment) {
-        player?.seek(to: CMTime(seconds: segment.end, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-        session.seeked(to: segment.end)
+        let item = player?.currentItem
+        player?.seek(to: CMTime(seconds: segment.end, preferredTimescale: 600),
+                     toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            DispatchQueue.main.async {
+                // Recorded only once the skip really landed, at the player's actual time. A canceled skip
+                // leaves the last good position.
+                guard let self, finished, !self.closed, let player = self.player, player.currentItem === item else { return }
+                let actual = player.currentTime().seconds
+                if actual.isFinite { self.session.seeked(to: actual) }
+            }
+        }
         #if os(iOS)
         skipButton.setShown(false)
         #endif

@@ -672,26 +672,34 @@ final class AppModel {
         enqueue(account: account, itemId: seed.id) { [weak self] key, profileId in
             guard let self else { return }
             var attempt = 0
-            // The _mtime of a write that may have reached Stremio even though its answer didn't.
-            var sentStamp: String?
+            // This progress's own watch time as the server stores it (millisecond precision).
+            let mine = ISODate.parse(ISODate.string(sampledAt)) ?? sampledAt
             while true {
                 do {
+                    // Checked after every read, on the first try and on retries.
                     let latest = try await self.latestRaw(key: key, profileId: profileId, seed: seed)
-                    // That earlier write did land: applying it again would count the same watch time
-                    // twice (and could wrongly mark the video watched), so it's done.
-                    // (or another device has saved since): applying ours again would count the same watch
-                    // time twice and could put back an older position.
-                    if let sentStamp, let sent = ISODate.parse(sentStamp),
-                       let current = (latest["_mtime"] as? String).flatMap(ISODate.parse), current >= sent {
+                    let serverWatched = ProgressRules.lastWatched(latest)
+                    // This progress is already there: an earlier try landed even though its answer was
+                    // lost. Judged by the saved playback fields (its own watch time), not the item's change
+                    // time, which a My List change on another device also moves. Not applied twice, so its
+                    // watch time isn't counted twice.
+                    if let serverWatched, abs(serverWatched.timeIntervalSince(mine)) < 0.002 {
                         self.replaceLocal(latest, profileId: profileId)
                         LocalResume.confirm(videoId, profile: profileId, revision: revision)
                         return
                     }
+                    // Someone watched on another device after this progress was taken (a rewind, or the
+                    // next episode): their episode and position stand. This device's older save gives way.
+                    if let serverWatched, serverWatched.timeIntervalSince(mine) > 0.002 {
+                        self.replaceLocal(latest, profileId: profileId)
+                        LocalResume.confirm(videoId, profile: profileId, revision: revision)
+                        return
+                    }
+                    // Applied on top of the latest copy, so a My List change made elsewhere survives.
                     let updated = ProgressRules.apply(to: latest, videoId: videoId, positionMs: positionMs,
                                                       durationMs: durationMs, watchedMs: watchedMs,
                                                       closing: closing, nextVideoId: nextVideoId,
                                                       watchedAt: sampledAt)
-                    sentStamp = updated["_mtime"] as? String
                     try await StremioAPI.putLibraryItems(authKey: key, [updated])
                     guard self.ownsSession(key, profileId: profileId) else { return }
                     self.confirm(updated)

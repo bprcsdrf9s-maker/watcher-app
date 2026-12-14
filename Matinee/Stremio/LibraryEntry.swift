@@ -145,6 +145,11 @@ enum ProgressRules {
 
     private static func u(_ v: Any?) -> UInt64 { (v as? NSNumber)?.uint64Value ?? 0 }
 
+    /// When the item's progress was last watched, by its own state (not the item's change time).
+    static func lastWatched(_ raw: [String: Any]) -> Date? {
+        ((raw["state"] as? [String: Any])?["lastWatched"] as? String).flatMap(ISODate.parse)
+    }
+
     /// `watchedAt` is when the progress was taken (Stremio's lastWatched); `now` is when this write is made
     /// (the item's _mtime). A retried or delayed upload keeps its own watch time.
     static func apply(to raw: [String: Any], videoId: String, positionMs: UInt64, durationMs: UInt64,

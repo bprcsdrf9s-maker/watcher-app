@@ -19,6 +19,8 @@ struct TVDetailView: View {
     private func playTitle(_ choice: StreamTarget, fromStart: Bool = false) {
         // The schedule is checked again right before anything is looked up: a game never plays early.
         guard kickoff == nil, !choice.meta.startsLater else { return }
+        // Whatever starts now replaces an Instant Play that was waiting on Check Again.
+        waitingForSchedule = false
         restart = fromStart
         if Pref.manual || choice.video?.isUpcoming == true { target = choice }
         else { quick = choice }
@@ -27,6 +29,7 @@ struct TVDetailView: View {
     /// Opens the stream list, unless it's a game that hasn't started.
     private func chooseStream(_ choice: StreamTarget) {
         guard kickoff == nil, !choice.meta.startsLater else { return }
+        waitingForSchedule = false
         restart = false
         target = choice
     }
@@ -295,7 +298,8 @@ struct TVDetailView: View {
     /// A game's start time while it's still ahead.
     private var kickoff: Date? {
         _ = clock
-        guard let event, !event.live, let start = event.kickoff, start > Date() else { return nil }
+        // A postponed or canceled game shows that status (and Check Again) right away, not its old time.
+        guard let event, !event.live, !event.off, let start = event.kickoff, start > Date() else { return nil }
         return start
     }
 
@@ -303,16 +307,23 @@ struct TVDetailView: View {
     /// Check Again. Play still works by hand. Ordinary channels never show this.
     @ViewBuilder private var scheduleNote: some View {
         if preview.isSportsEvent, loaded, kickoff == nil, !(event?.readyToPlay ?? false) {
-            HStack(spacing: 14) {
-                if let status = event?.offStatus {
-                    Label(status, systemImage: "calendar.badge.exclamationmark")
-                } else {
-                    Label("Start time not listed", systemImage: "questionmark.circle")
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 14) {
+                    if let status = event?.offStatus {
+                        Label(status, systemImage: "calendar.badge.exclamationmark")
+                    } else {
+                        Label("Start time not listed", systemImage: "questionmark.circle")
+                    }
+                    Button(checkingSchedule ? "Checking…" : "Check Again") {
+                        Task { await refreshSchedule() }
+                    }
+                    .disabled(checkingSchedule)
                 }
-                Button(checkingSchedule ? "Checking…" : "Check Again") {
-                    Task { await refreshSchedule() }
+                // The old start time, for reference only.
+                if event?.off == true, let old = event?.kickoff {
+                    Text("Was set for \(old.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute()))")
+                        .foregroundStyle(.secondary)
                 }
-                .disabled(checkingSchedule)
             }
             .font(.callout.weight(.semibold))
         }
@@ -324,14 +335,18 @@ struct TVDetailView: View {
         guard !checkingSchedule else { return }
         checkingSchedule = true
         defer { checkingSchedule = false }
+        // The last known status (not the original card) fills in what this answer leaves out.
+        let known = event
         var found = await AddonClient.meta(addons: model.addons, type: preview.type, id: preview.id)
         guard !Task.isCancelled, found != nil else { return }
-        let merged = WatcherEvent.merged(found?.event, preview.event)
+        let merged = WatcherEvent.merged(found?.event, known)
         found?.event = merged
         meta = found
         if let meta { TitleDetails.shared.remember(meta) }
-        if waitingForSchedule, kickoff == nil, event?.readyToPlay == true, let vid = autoplayVideoId,
-           let choice = current.playTarget(for: vid, entry: entry) {
+        // The status always updates; playback only if Instant Play is still waiting and the viewer hasn't
+        // started something else (a stream list or player) meanwhile.
+        if waitingForSchedule, target == nil, quick == nil, kickoff == nil, event?.readyToPlay == true,
+           let vid = autoplayVideoId, let choice = current.playTarget(for: vid, entry: entry) {
             waitingForSchedule = false
             playTitle(choice, fromStart: startAtBeginning)
         }

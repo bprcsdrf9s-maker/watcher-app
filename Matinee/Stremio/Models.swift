@@ -330,7 +330,8 @@ struct MetaItem: Decodable, Identifiable, Hashable {
     /// A scheduled game that hasn't started: the provider gave a future start time and didn't mark it live.
     /// These open their details page instead of playing.
     var startsLater: Bool {
-        guard let event, !event.live, let kickoff = event.kickoff else { return false }
+        // A postponed or canceled game isn't "starting later": its old time is for reference only.
+        guard let event, !event.live, !event.off, let kickoff = event.kickoff else { return false }
         return kickoff > Date()
     }
 
@@ -545,15 +546,18 @@ struct WatcherEvent: Decodable {
     let off: Bool
     /// The provider's own word for an "off" game (Postponed, Canceled, Final), for the details page.
     let offStatus: String?
+    /// The answer carried a status or live flag at all (even "scheduled"), not just a title.
+    let saysStatus: Bool
     let homeLogo: URL?
     let awayLogo: URL?
 
-    init(live: Bool, kickoff: Date?, off: Bool = false, offStatus: String? = nil,
+    init(live: Bool, kickoff: Date?, off: Bool = false, offStatus: String? = nil, saysStatus: Bool = false,
          homeLogo: URL? = nil, awayLogo: URL? = nil) {
         self.live = live && !off
         self.kickoff = kickoff
         self.off = off
         self.offStatus = offStatus
+        self.saysStatus = saysStatus || live || off
         self.homeLogo = homeLogo
         self.awayLogo = awayLogo
     }
@@ -572,19 +576,26 @@ struct WatcherEvent: Decodable {
     /// `primary` is the newer answer (the details). An explicit "off" status there (postponed, canceled)
     /// always stands, and when it gives a start time its live status stands too, so an old "live" card
     /// can't override details that moved, postponed or ended the game.
+    /// `fallback` is the last thing known (the card, or the previous details on Check Again): a postponed or
+    /// canceled game stays that way until fresh details say it's on (a status) or give it a new start time.
+    /// Missing fields alone never bring back an older "live".
     static func merged(_ primary: WatcherEvent?, _ fallback: WatcherEvent?) -> WatcherEvent? {
         guard let primary else { return fallback }
         guard let fallback else { return primary }
         let homeLogo = primary.homeLogo ?? fallback.homeLogo
         let awayLogo = primary.awayLogo ?? fallback.awayLogo
         let kickoff = primary.kickoff ?? fallback.kickoff
-        if primary.off || primary.live || primary.kickoff != nil {
-            return WatcherEvent(live: primary.live, kickoff: kickoff, off: primary.off, offStatus: primary.offStatus,
-                                homeLogo: homeLogo, awayLogo: awayLogo)
+        let fresh = WatcherEvent(live: primary.live, kickoff: kickoff, off: primary.off, offStatus: primary.offStatus,
+                                 saysStatus: primary.saysStatus, homeLogo: homeLogo, awayLogo: awayLogo)
+        let known = WatcherEvent(live: fallback.live, kickoff: kickoff, off: fallback.off, offStatus: fallback.offStatus,
+                                 saysStatus: fallback.saysStatus, homeLogo: homeLogo, awayLogo: awayLogo)
+        if primary.saysStatus { return fresh }
+        if fallback.off {
+            // Only a different start time counts as a new schedule; the old one repeated doesn't.
+            let rescheduled = primary.kickoff.map { $0 != fallback.kickoff } ?? false
+            return rescheduled ? fresh : known
         }
-        // The details say nothing about the status: the card's stands.
-        return WatcherEvent(live: fallback.live, kickoff: kickoff, off: fallback.off, offStatus: fallback.offStatus,
-                            homeLogo: homeLogo, awayLogo: awayLogo)
+        return primary.kickoff != nil ? fresh : known
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -611,6 +622,7 @@ struct WatcherEvent: Decodable {
         let stopped = Self.offStatuses.contains(status)
         off = stopped || (flag == false && !playing)
         offStatus = stopped ? raw?.capitalized : nil
+        saysStatus = !status.isEmpty || flag != nil
         live = !off && !upcoming && (flag ?? playing) && (status.isEmpty || playing)
         homeLogo = c.url(.homeTeamLogo) ?? c.url(.homeLogo)
         awayLogo = c.url(.awayTeamLogo) ?? c.url(.awayLogo)
