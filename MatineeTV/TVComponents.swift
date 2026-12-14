@@ -206,17 +206,18 @@ func tvPosterColumns(for items: [MetaItem]) -> [GridItem] {
 // MARK: - Text helpers
 
 enum TVText {
-    /// "2019 · 2h 10m · ★ 7.8"
+    /// "2019 • Drama • 2h 10m • ★ 7.8"
     static func metaLine(_ meta: MetaItem) -> String {
         var parts: [String] = []
         if let year = meta.year { parts.append(year) }
-        if let runtime = meta.runtime, !runtime.isEmpty { parts.append(runtime) }
+        if let genre = meta.genres.first { parts.append(genre) }
+        if let runtime = meta.runtime, !runtime.isEmpty, !meta.hasEpisodes { parts.append(runtime) }
         if let rating = meta.imdbRating, !rating.isEmpty { parts.append("★ \(rating)") }
         if meta.hasEpisodes {
             let count = meta.seasons.filter { $0 > 0 }.count
             if count > 0 { parts.append(count == 1 ? "1 Season" : "\(count) Seasons") }
         }
-        return parts.joined(separator: "  ·  ")
+        return parts.joined(separator: "  •  ")
     }
 
     /// "S2 E5" from a Stremio video id like "tt0903747:2:5".

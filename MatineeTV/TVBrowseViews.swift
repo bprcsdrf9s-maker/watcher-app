@@ -51,6 +51,11 @@ struct TVSearchView: View {
 struct TVDiscoverView: View {
     @Environment(AppModel.self) private var model
 
+    /// Opened from Explore's Movies or TV Shows tile: starts on that type.
+    init(initialType: String? = nil) {
+        _type = State(initialValue: initialType)
+    }
+
     @State private var type: String?
     @State private var catalogKey: String?
     @State private var genre: String?

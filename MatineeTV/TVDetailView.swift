@@ -156,11 +156,6 @@ struct TVDetailView: View {
                     .font(.callout.weight(.semibold))
             }
             scheduleNote
-            if !current.genres.isEmpty {
-                Text(current.genres.prefix(4).joined(separator: "  ·  "))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
             if let d = current.summary {
                 // Select the summary to read all of it, like the Apple TV app.
                 Button { showSummary = true } label: {
@@ -185,14 +180,6 @@ struct TVDetailView: View {
                     .font(.callout)
                     .foregroundStyle(.tertiary)
             }
-            if let entry, entry.isInContinueWatching, entry.timeOffset > 1, entry.progress > 0 {
-                HStack(spacing: 16) {
-                    ProgressLine(value: entry.progress).frame(width: 300)
-                    Text(entry.watcherTimeLabel)
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-
             HStack(spacing: 30) {
                 Button {
                     perform(.play)
@@ -206,24 +193,35 @@ struct TVDetailView: View {
                 .focused($playFocused)
                 .disabled(playDisabled)
 
-            Menu {
-                Button("Choose Stream") { perform(.chooseStream) }
-                Button("Start Over") { perform(.startOver) }
-                if let entry, entry.isInContinueWatching {
-                    Button("Mark as Watched") { model.markFinished(entry) }
-                }
-            } label: { Label("More", systemImage: "ellipsis.circle").labelStyle(.iconOnly) }
-            .accessibilityLabel("More playback options")
-            .disabled(playDisabled)
-
                 Button {
                     model.toggleLibrary(LibrarySeed(current))
                 } label: {
                     let saved = entry?.isInLibrary ?? false
                     Label(saved ? "In My List" : "My List", systemImage: saved ? "checkmark" : "plus")
+                        .labelStyle(.iconOnly)
                 }
+                .accessibilityLabel((entry?.isInLibrary ?? false) ? "Remove from My List" : "Add to My List")
+
+                Menu {
+                    Button("Choose Stream") { perform(.chooseStream) }
+                    Button("Start Over") { perform(.startOver) }
+                    if let entry, entry.isInContinueWatching {
+                        Button("Mark as Watched") { model.markFinished(entry) }
+                    }
+                } label: { Label("More", systemImage: "ellipsis").labelStyle(.iconOnly) }
+                .accessibilityLabel("More playback options")
+                .disabled(playDisabled)
             }
             .padding(.top, 10)
+
+            // How far in, right under the buttons.
+            if let entry, entry.isInContinueWatching, entry.timeOffset > 1, entry.progress > 0 {
+                HStack(spacing: 16) {
+                    ProgressLine(value: entry.progress).frame(width: 420)
+                    Text(entry.watcherTimeLabel)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
 
             if !loaded {
                 ProgressView().padding(.top, 10)

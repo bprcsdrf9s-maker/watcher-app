@@ -31,6 +31,10 @@ struct TVHomeView: View {
                     continueRow
                 }
 
+                TVExploreRow(pool: recs.charts.flatMap(\.items) + recs.leadingRows.flatMap(\.items)
+                                 + home.rows.flatMap(\.items),
+                             sportsArt: live.rows.first?.items.first.flatMap { $0.background ?? $0.poster })
+
                 ForEach(recs.leadingRows) { row in
                     TVPosterRow(title: row.title, items: row.items, memory: memory(row.id), onFocus: { focused = $0 },
                                 onNotInterested: { recs.notInterested($0, profileId: model.activeProfileId) })
@@ -141,6 +145,7 @@ struct TVHomeView: View {
                         .lineLimit(2)
                         .frame(maxWidth: 1000, alignment: .leading)
                 }
+                TVHeroButtons(meta: hero).padding(.top, 8)
             }
         }
         .frame(maxWidth: .infinity, minHeight: 330, alignment: .bottomLeading)
@@ -166,6 +171,98 @@ struct TVHomeView: View {
             .scrollClipDisabled()
         }
         .focusSection()
+    }
+}
+
+/// Resume (or Play), My List and More Info for the title shown up top, like the iPhone banner.
+private struct TVHeroButtons: View {
+    let meta: MetaItem
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let entry = model.entry(for: meta.id)
+        let saved = entry?.isInLibrary == true
+        let next = meta.type == "series" ? "first" : meta.playableVideoId
+        let resume = entry?.isInContinueWatching == true ? (entry?.videoId ?? next) : next
+        // The same check as the details page: Resume only when playback starts partway.
+        let started = TitleDetails.shared.enriched(meta).playTarget(for: resume, entry: entry)
+            .map { UserDefaults.standard.bool(forKey: Pref.resumeAutomatically) && model.startPosition(for: $0) > 0 } ?? false
+        HStack(spacing: 30) {
+            NavigationLink(value: TVRoute.meta(meta, autoplayVideoId: resume)) {
+                Label(started ? "Resume" : "Play", systemImage: "play.fill").padding(.horizontal, 20)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.white)
+            .foregroundStyle(.black)
+            Button { model.toggleLibrary(LibrarySeed(meta)) } label: {
+                Label(saved ? "In My List" : "My List", systemImage: saved ? "checkmark" : "plus").labelStyle(.iconOnly)
+            }
+            .accessibilityLabel(saved ? "Remove from My List" : "Add to My List")
+            NavigationLink(value: TVRoute.meta(meta)) {
+                Label("More Info", systemImage: "info.circle").labelStyle(.iconOnly)
+            }
+            .accessibilityLabel("More information about \(meta.name)")
+        }
+        .focusSection()
+    }
+}
+
+/// Explore on Apple TV: Movies, TV Shows and Sports over artwork from your catalogs.
+private struct TVExploreRow: View {
+    let pool: [MetaItem]
+    let sportsArt: URL?
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let movies = model.canDiscover("movie"), shows = model.canDiscover("series")
+        let sports = !model.sportsCatalogs.isEmpty
+        if movies || shows || sports {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Explore").font(.title3.weight(.semibold))
+                HStack(spacing: TVSize.itemSpacing) {
+                    if movies {
+                        NavigationLink { TVDiscoverView(initialType: "movie") } label: {
+                            tile("Movies", art: art(for: "movie"), symbol: "film.fill", tint: .indigo)
+                        }.buttonStyle(.card)
+                    }
+                    if shows {
+                        NavigationLink { TVDiscoverView(initialType: "series") } label: {
+                            tile("TV Shows", art: art(for: "series"), symbol: "tv.fill", tint: .orange)
+                        }.buttonStyle(.card)
+                    }
+                    if sports {
+                        NavigationLink(value: TVRoute.liveSports) {
+                            tile("Sports", art: sportsArt, symbol: "sportscourt.fill", tint: .teal)
+                        }.buttonStyle(.card)
+                    }
+                }
+                .padding(.vertical, 36)
+            }
+            .focusSection()
+        }
+    }
+
+    private func art(for type: String) -> URL? {
+        pool.first { $0.type == type && $0.background != nil }?.background
+    }
+
+    private func tile(_ name: String, art: URL?, symbol: String, tint: Color) -> some View {
+        Color.clear
+            .frame(width: 360, height: 240)
+            .background {
+                LinearGradient(colors: [tint.opacity(0.8), Theme.card], startPoint: .topTrailing, endPoint: .bottomLeading)
+                if art == nil {
+                    Image(systemName: symbol).font(.system(size: 64, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.5)).offset(y: -18)
+                }
+            }
+            .overlay { if let art { RemoteImage(url: art) } }
+            .overlay { LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .center, endPoint: .bottom) }
+            .overlay(alignment: .bottom) {
+                Text(name).font(.headline).foregroundStyle(.white).padding(.bottom, 18)
+            }
+            .clipped()
+            .accessibilityElement(children: .combine)
     }
 }
 
@@ -206,10 +303,8 @@ struct TVContinueCard: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(meta.name).font(.caption.weight(.semibold)).lineLimit(1)
-                HStack(spacing: 12) {
-                    if let ep = entry.episodeLabel { Text(ep) }
-                    Text(entry.watcherTimeLabel)
-                }.font(.caption2).foregroundStyle(.secondary)
+                Text([entry.episodeLabel, entry.watcherTimeLabel].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
             .frame(width: TVSize.landscapeWidth, alignment: .leading)
         }
@@ -228,12 +323,10 @@ struct TVContinueCard: View {
                 .overlay {
                     LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .center, endPoint: .bottom)
                 }
-                .overlay(alignment: .bottomLeading) {
-                    HStack(spacing: 12) {
-                        Image(systemName: "play.fill").font(.callout)
-                        if entry.timeOffset > 1 && entry.progress > 0 { ProgressLine(value: entry.progress) }
+                .overlay(alignment: .bottom) {
+                    if entry.timeOffset > 1 && entry.progress > 0 {
+                        ProgressLine(value: entry.progress).padding(.horizontal, 18).padding(.bottom, 16)
                     }
-                    .padding(16)
                 }
                 .watcherFocusRing(focused)
                 .accessibilityLabel(entry.name)
