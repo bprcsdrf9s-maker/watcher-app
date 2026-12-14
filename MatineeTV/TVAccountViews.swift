@@ -294,7 +294,7 @@ struct TVAdvancedSettingsView: View {
             }
 
             Section {
-                NavigationLink("Browse All Catalogs") { TVDiscoverView() }
+                NavigationLink("Browse All Catalogs", value: TVRoute.discover(type: nil))
             }
         }
         .background(Theme.background.ignoresSafeArea())

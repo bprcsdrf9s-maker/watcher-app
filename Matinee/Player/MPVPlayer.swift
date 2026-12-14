@@ -77,9 +77,24 @@ final class MPVPlayer: ObservableObject {
 
     deinit {
         pictureTimer?.cancel()
-        if let h = mpv {
-            mpv_set_wakeup_callback(h, nil, nil)
-            mpv_terminate_destroy(h)
+        guard let h = mpv else { return }
+        #if os(iOS)
+        freePipRender()
+        #endif
+        mpv_set_wakeup_callback(h, nil, nil)
+        Self.destroyLater(h, after: commandQueue, on: eventQueue, keeping: layer)
+    }
+
+    /// Frees mpv only once every command already queued for it has run, then on the event queue (the
+    /// queue that reads its events), so nothing can touch the handle after it's gone. Freeing it while a
+    /// queued command was still using it crashed the app when a player closed in its first seconds.
+    private static func destroyLater(_ h: OpaquePointer, after commands: DispatchQueue, on events: DispatchQueue,
+                             keeping layer: MPVMetalLayer) {
+        commands.async {
+            events.async {
+                mpv_terminate_destroy(h)
+                _ = layer   // mpv draws into it until it's destroyed
+            }
         }
     }
 
@@ -168,11 +183,13 @@ final class MPVPlayer: ObservableObject {
         #endif
         mpv = nil
         pictureTimer?.cancel()
-        eventQueue.async { [self] in
-            mpv_set_wakeup_callback(h, nil, nil)
-            mpv_terminate_destroy(h)
-            _ = self.layer
-        }
+        mpv_set_wakeup_callback(h, nil, nil)
+        // Picture and sound stop right away (a subtitle still downloading can't keep them going), and
+        // anything mpv is loading for this file is dropped.
+        var paused: Int32 = 1
+        mpv_set_property_async(h, 0, "pause", MPV_FORMAT_FLAG, &paused)
+        Self.asyncCommand(h, ["stop"])
+        Self.destroyLater(h, after: commandQueue, on: eventQueue, keeping: layer)
     }
 
     // MARK: Controls
@@ -199,9 +216,19 @@ final class MPVPlayer: ObservableObject {
     func selectAudio(_ id: Int) { setString("aid", String(id)) }
     func selectSubtitle(_ id: Int?) { setString("sid", id.map(String.init) ?? "no") }
 
-    /// Adds an external subtitle. mpv downloads it, so this runs off the main thread.
+    /// Adds an external subtitle. mpv downloads it on its own thread (an async command), so nothing waits
+    /// on the download, and closing the player simply drops any that haven't finished.
     func addSubtitle(url: URL, title: String, lang: String) {
-        command(["sub-add", url.absoluteString, "auto", title, lang], async: true)
+        guard let h = mpv else { return }
+        Self.asyncCommand(h, ["sub-add", url.absoluteString, "auto", title, lang])
+    }
+
+    /// Hands a command to mpv without waiting for it. mpv copies the arguments before this returns.
+    private static func asyncCommand(_ h: OpaquePointer, _ args: [String]) {
+        var cargs: [UnsafePointer<CChar>?] = args.map { UnsafePointer(strdup($0)) }
+        cargs.append(nil)
+        defer { for ptr in cargs where ptr != nil { free(UnsafeMutablePointer(mutating: ptr)) } }
+        _ = mpv_command_async(h, 0, &cargs)
     }
 
     /// mpv's MoltenVK output never notices the layer being resized (e.g. on rotation): it keeps
@@ -504,17 +531,14 @@ final class MPVPlayer: ObservableObject {
         mpv_set_property_string(h, name, value)
     }
 
-    private func command(_ args: [String], async: Bool = false) {
+    private func command(_ args: [String]) {
         guard let h = mpv else { return }
-        let run = {
-            var cargs: [UnsafePointer<CChar>?] = args.map { UnsafePointer(strdup($0)) }
-            cargs.append(nil)
-            defer {
-                for ptr in cargs where ptr != nil { free(UnsafeMutablePointer(mutating: ptr)) }
-            }
-            _ = mpv_command(h, &cargs)
+        var cargs: [UnsafePointer<CChar>?] = args.map { UnsafePointer(strdup($0)) }
+        cargs.append(nil)
+        defer {
+            for ptr in cargs where ptr != nil { free(UnsafeMutablePointer(mutating: ptr)) }
         }
-        if async { commandQueue.async(execute: run) } else { run() }
+        _ = mpv_command(h, &cargs)
     }
 
     private func getString(_ h: OpaquePointer, _ name: String) -> String? {

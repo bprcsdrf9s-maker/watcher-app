@@ -225,12 +225,12 @@ private struct TVExploreRow: View {
                 Text("Explore").font(.title3.weight(.semibold))
                 HStack(spacing: TVSize.itemSpacing) {
                     if movies {
-                        NavigationLink { TVDiscoverView(initialType: "movie") } label: {
+                        NavigationLink(value: TVRoute.discover(type: "movie")) {
                             tile("Movies", art: art(for: "movie"), symbol: "film.fill", tint: .indigo)
                         }.buttonStyle(.card)
                     }
                     if shows {
-                        NavigationLink { TVDiscoverView(initialType: "series") } label: {
+                        NavigationLink(value: TVRoute.discover(type: "series")) {
                             tile("TV Shows", art: art(for: "series"), symbol: "tv.fill", tint: .orange)
                         }.buttonStyle(.card)
                     }

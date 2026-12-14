@@ -14,6 +14,9 @@ struct DiscoverView: View {
     @State private var sheet: FilterKind?
     /// Bumped on every reload so pages from an older filter choice are dropped.
     @State private var generation = 0
+    /// The filters the grid was last loaded for. Coming back to the page (closing a player, Back from a
+    /// title) keeps what's on screen; only a new filter, or a page that never finished loading, starts over.
+    @State private var loadedKey: String?
 
     init(initialType: String? = nil) {
         _type = State(initialValue: initialType)
@@ -169,6 +172,9 @@ struct DiscoverView: View {
             }
         }
         .task(id: "\(currentSource?.key ?? "")|\(currentGenre ?? "")") {
+            let key = "\(currentSource?.key ?? "")|\(currentGenre ?? "")"
+            guard key != loadedKey || items.isEmpty else { return }
+            loadedKey = key
             await reload()
         }
     }
@@ -209,6 +215,8 @@ struct DiscoverView: View {
         let page = (try? await AddonClient.catalog(source.addon, source.catalog, extra: extra)) ?? []
         // Drop the page if the filters changed while it loaded.
         guard gen == generation else { return }
+        // Left the page mid-load: not "the end" of the catalog. It loads again when the page comes back.
+        if Task.isCancelled { if items.isEmpty { loadedKey = nil }; return }
         let known = Set(items.map(\.id))
         let fresh = page.filter { !known.contains($0.id) }
         if fresh.isEmpty { reachedEnd = true }

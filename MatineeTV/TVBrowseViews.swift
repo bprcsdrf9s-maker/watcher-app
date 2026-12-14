@@ -70,6 +70,9 @@ struct TVDiscoverView: View {
     @State private var reachedEnd = false
     /// Bumped on every reload so pages from an older filter choice are dropped.
     @State private var generation = 0
+    /// The filters the grid was last loaded for. Coming back to the page (closing a player, Back from a
+    /// title) keeps what's on screen; only a new filter, or a page that never finished loading, starts over.
+    @State private var loadedKey: String?
 
     private struct Source {
         let addon: AddonDescriptor
@@ -144,6 +147,9 @@ struct TVDiscoverView: View {
         .background(Theme.background.ignoresSafeArea())
         .tvFocusSummary()
         .task(id: "\(currentSource?.key ?? "")|\(currentGenre ?? "")") {
+            let key = "\(currentSource?.key ?? "")|\(currentGenre ?? "")"
+            guard key != loadedKey || items.isEmpty else { return }
+            loadedKey = key
             await reload()
         }
     }
@@ -209,6 +215,8 @@ struct TVDiscoverView: View {
         let gen = generation
         let page = (try? await AddonClient.catalog(source.addon, source.catalog, extra: extra)) ?? []
         guard gen == generation else { return }
+        // Left the page mid-load: not "the end" of the catalog. It loads again when the page comes back.
+        if Task.isCancelled { if items.isEmpty { loadedKey = nil }; return }
         let known = Set(items.map(\.id))
         let fresh = page.filter { !known.contains($0.id) }
         if fresh.isEmpty { reachedEnd = true }
@@ -329,6 +337,7 @@ struct TVCatalogGridView: View {
     @State private var items: [MetaItem] = []
     @State private var loadingMore = false
     @State private var reachedEnd = false
+    @State private var loadedKey: String?
     @State private var genre: String?
 
     private let allGenres = "All Genres"
@@ -369,6 +378,11 @@ struct TVCatalogGridView: View {
         .background(Theme.background.ignoresSafeArea())
         .tvFocusSummary()
         .task(id: genre) {
+            // Coming back to the page keeps what's on screen; only a new genre (or a page that never
+            // finished loading) starts over.
+            let key = genre ?? ""
+            guard key != loadedKey || items.isEmpty else { return }
+            loadedKey = key
             items = []
             reachedEnd = false
             loadingMore = false
@@ -389,6 +403,8 @@ struct TVCatalogGridView: View {
         let requested = genre
         let page = (try? await AddonClient.catalog(addon, cat, extra: extra)) ?? []
         guard requested == genre else { return }
+        // Left the page mid-load: not "the end" of the catalog.
+        if Task.isCancelled { if items.isEmpty { loadedKey = nil }; return }
         let known = Set(items.map(\.id))
         let fresh = page.filter { !known.contains($0.id) }
         if fresh.isEmpty { reachedEnd = true }

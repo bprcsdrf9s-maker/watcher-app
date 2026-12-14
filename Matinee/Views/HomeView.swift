@@ -283,12 +283,12 @@ private struct WatcherExplore: View {
                 HStack(spacing: 12) {
                     // Only kinds an addon can actually list, so no tile opens a blank page.
                     if movies {
-                        NavigationLink { DiscoverView(initialType: "movie") } label: {
+                        NavigationLink(value: Route.discover(type: "movie")) {
                             tile("Movies", art: art(for: "movie"), symbol: "film.fill", tint: .indigo)
                         }
                     }
                     if shows {
-                        NavigationLink { DiscoverView(initialType: "series") } label: {
+                        NavigationLink(value: Route.discover(type: "series")) {
                             tile("TV Shows", art: art(for: "series"), symbol: "tv.fill", tint: .orange)
                         }
                     }

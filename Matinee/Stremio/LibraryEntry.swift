@@ -156,6 +156,13 @@ enum ProgressRules {
         return nearEnd || !resumable(seconds: position) ? nil : position
     }
 
+    /// Debrid services answer an uncached file with a short clip that says it's downloading (about 30 seconds).
+    /// A movie or episode shorter than this is that clip, not the title.
+    static let placeholderClipSeconds = 60.0
+    static func isPlaceholderClip(duration: Double, isLive: Bool, isTitle: Bool) -> Bool {
+        isTitle && !isLive && duration > 0 && duration < placeholderClipSeconds
+    }
+
     /// Whether closing at `position` clears the saved position in Stremio too (the same rule as
     /// `localResume`). Only for a playback that really started: a failed or unconfirmed startup never
     /// clears anything.

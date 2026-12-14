@@ -2,6 +2,7 @@ import AVKit
 import CryptoKit
 import SwiftUI
 import UIKit
+import VideoToolbox
 
 struct PlaybackRequest {
     var url: URL
@@ -50,11 +51,36 @@ struct PlaybackRequest {
         let apple: Set<String> = ["mp4", "m4v", "mov", "m3u8", "mp3", "m4a", "aac", "wav", "caf"]
         let mpv: Set<String> = ["mkv", "mka", "avi", "webm", "flv", "wmv", "asf", "ts", "m2ts", "mts", "mpg",
                                 "mpeg", "vob", "ogv", "ogg", "divx", "xvid", "rm", "rmvb", "3gp", "iso", "flac", "opus"]
+        // A file Apple's player already showed with sound but no picture goes straight to mpv next time.
+        if AppleCantShow.contains(self) { return .mpv }
         if apple.contains(ext) { return .apple }
         if mpv.contains(ext) { return .mpv }
         // Unknown (many debrid links have no extension): mpv plays anything. Apple's player would
         // often show its audio-only screen (sound, no picture) for an MKV or HEVC file it can't show.
         return .mpv
+    }
+}
+
+/// Files Apple's player opened but couldn't show (sound over its audio-only screen). Remembered on the device,
+/// by file name (or link), so the next Play of the same file opens in mpv straight away.
+enum AppleCantShow {
+    private static let key = "watcher.appleCantShow"
+    private static let limit = 300
+
+    private static func name(_ request: PlaybackRequest) -> String {
+        (request.filenameHint ?? request.url.absoluteString).lowercased()
+    }
+
+    static func contains(_ request: PlaybackRequest) -> Bool {
+        (UserDefaults.standard.stringArray(forKey: key) ?? []).contains(name(request))
+    }
+
+    static func remember(_ request: PlaybackRequest) {
+        var list = UserDefaults.standard.stringArray(forKey: key) ?? []
+        let n = name(request)
+        list.removeAll { $0 == n }
+        list.append(n)
+        UserDefaults.standard.set(Array(list.suffix(limit)), forKey: key)
     }
 }
 
@@ -323,11 +349,29 @@ final class PlaybackSession {
     /// requested start instead of whatever the failed player reported.
     private(set) var established = false
 
+    /// The stream turned out to be a debrid service's "not cached yet" clip (a short video saying the file is
+    /// still downloading) instead of the movie or episode. It's replaced by the next stream when there is
+    /// one, and it never saves progress, so it can't clear or move the real resume point.
+    private(set) var isPlaceholderClip = false
+    private var placeholderChecked = false
+
+    private func checkForPlaceholderClip(duration: Double) {
+        guard !placeholderChecked, duration.isFinite, duration > 0 else { return }
+        placeholderChecked = true
+        guard ProgressRules.isPlaceholderClip(duration: duration, isLive: request.isLive,
+                                              isTitle: request.seed != nil) else { return }
+        isPlaceholderClip = true
+        unsyncedWatched = 0
+        // Not hidden for a week: the file is downloading and will play properly in a few minutes.
+        recoverOrWait()
+    }
+
     func tick(position: Double, duration: Double, playing: Bool, keepAwake: Bool? = nil) {
         // Keep the screen from dimming and locking while the video is playing; a paused video can sleep as usual.
         let awake = !finished && (keepAwake ?? playing)
         if UIApplication.shared.isIdleTimerDisabled != awake { UIApplication.shared.isIdleTimerDisabled = awake }
-        guard position.isFinite else { return }
+        checkForPlaceholderClip(duration: duration)
+        guard position.isFinite, !isPlaceholderClip else { return }
         if playing { established = true }
         // Before that, the player's time is only where it's opening (often zero, mid-seek): it isn't saved.
         guard established else { return }
@@ -364,7 +408,7 @@ final class PlaybackSession {
         }
         // Playback never started (a stream error before the first frame) and nothing was sought: keep the
         // last save. Live channels and games never save a resume point; local files still do.
-        guard established, !request.isLive else { return }
+        guard established, !request.isLive, !isPlaceholderClip else { return }
         // Saved on the device and, when it's going to Stremio, marked pending in the same step before the
         // upload is queued: reopening (or relaunching) before it lands resumes here, not at an older time.
         let revision = LocalResume.record(ProgressRules.localResume(position: position, duration: duration), for: request.resumeKey,
@@ -386,6 +430,7 @@ final class PlaybackSession {
 
     private func sync(closing: Bool, revision: Int? = nil) {
         lastSync = Date()
+        guard !isPlaceholderClip else { return }
         let reset = closing && resetToStart
         guard let seed = request.seed, let videoId = request.videoId, let account,
               position > 0 || unsyncedWatched > 0 || reset else { return }
@@ -696,6 +741,7 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
         switch item.status {
         case .readyToPlay where !didStart:
             didStart = true
+            checkPictureSupport(item)
             let start = session.request.startAt
             if start > 1 {
                 player?.seek(to: CMTime(seconds: start, preferredTimescale: 600),
@@ -727,11 +773,49 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
         if failedBeforeAppearing { handOffToMPV() }
     }
 
+    /// Some files open fine but Apple's player can't show their picture (HEVC stored as hev1, some Dolby Vision
+    /// layouts, AV1 without a hardware decoder): it plays the sound over its audio-only screen. Asked as soon
+    /// as the file opens, so those go to mpv right away instead of after seconds of sound with no picture.
+    private func checkPictureSupport(_ item: AVPlayerItem) {
+        let asset = item.asset
+        Task { [weak self] in
+            guard let tracks = try? await asset.loadTracks(withMediaType: .video), !tracks.isEmpty else { return }
+            var showable = false
+            for track in tracks {
+                let decodable = (try? await track.load(.isDecodable)) ?? true
+                let formats = (try? await track.load(.formatDescriptions)) ?? []
+                let codecs = formats.map { CMFormatDescriptionGetMediaSubType($0) }
+                if decodable && !codecs.contains(where: Self.unshowable) { showable = true }
+            }
+            guard !showable else { return }
+            await MainActor.run {
+                guard let self, !self.closed, !self.handingOff, self.player?.currentItem === item else { return }
+                self.handOffToMPV()
+            }
+        }
+    }
+
+    /// Video formats Apple's player opens but doesn't draw.
+    private nonisolated static func unshowable(_ codec: FourCharCode) -> Bool {
+        switch codec {
+        case FourCharCode(0x68657631):   // 'hev1': HEVC with its setup inside the stream; Apple needs 'hvc1'
+            return true
+        case FourCharCode(0x64766865):   // 'dvhe': Dolby Vision stored the same way
+            return true
+        case kCMVideoCodecType_AV1:
+            return !VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
+        default:
+            return false
+        }
+    }
+
     private func handOffToMPV() {
         // Wait until the presentation finishes; dismissing mid-animation is ignored by UIKit.
         guard appeared else { failedBeforeAppearing = true; return }
         guard !handingOff, !closed else { return }
         handingOff = true
+        // Opened, but not shown: next time this file goes straight to mpv.
+        if didStart { AppleCantShow.remember(session.request) }
         let position = player?.currentTime().seconds ?? 0
         cleanup()
         onFailure?(position.isFinite ? position : 0)
@@ -745,6 +829,12 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
         // some Dolby Vision layouts) plays its sound over a black screen without failing.
         // After a few seconds of playback with no picture size, hand it to mpv instead.
         if !pictureChecked, player.rate > 0, pos.isFinite {
+            // Two seconds of sound with no picture size at all is already the audio-only screen.
+            if let from = pictureFrom, pos - from >= 2, pos - from < 5, item.presentationSize == .zero {
+                pictureChecked = true
+                handOffToMPV()
+                return
+            }
             if let from = pictureFrom, pos - from >= 5 {
                 pictureChecked = true
                 // No picture size, no video track actually producing frames, or no sound track

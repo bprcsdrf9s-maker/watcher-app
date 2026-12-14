@@ -25,6 +25,9 @@ enum Route: Hashable {
     case search
     case person(Person)
     case liveSports
+    /// Discover, opened on a type ("movie", "series") or on the first one (nil). Pushed by value like every
+    /// other page, so it keeps its grid when Home redraws or a player closes over it.
+    case discover(type: String?)
 }
 
 #if os(iOS)
@@ -49,6 +52,8 @@ extension View {
                 PersonView(person: person)
             case .liveSports:
                 LiveSportsView()
+            case let .discover(type):
+                DiscoverView(initialType: type)
             }
         }
     }

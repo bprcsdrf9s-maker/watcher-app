@@ -112,6 +112,8 @@ enum TVRoute: Hashable {
     case catalog(addonUrl: String, type: String, id: String, title: String)
     case person(Person)
     case liveSports
+    /// Discover, opened on a type or on the first one: pushed by value so it keeps its grid.
+    case discover(type: String?)
 }
 
 extension View {
@@ -130,6 +132,8 @@ extension View {
                 TVPersonView(person: person)
             case .liveSports:
                 TVLiveSportsView()
+            case let .discover(type):
+                TVDiscoverView(initialType: type)
             }
         }
     }

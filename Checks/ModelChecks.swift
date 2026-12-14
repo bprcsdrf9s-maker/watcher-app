@@ -291,5 +291,15 @@ do {
           "last movie removed: the saved show shows under All")
 }
 
+// MARK: Debrid "not cached yet" clips
+
+do {
+    check(ProgressRules.isPlaceholderClip(duration: 29, isLive: false, isTitle: true), "a 29-second clip for a movie is the placeholder")
+    check(!ProgressRules.isPlaceholderClip(duration: 5400, isLive: false, isTitle: true), "a real movie isn't")
+    check(!ProgressRules.isPlaceholderClip(duration: 29, isLive: true, isTitle: true), "live games are never judged by length")
+    check(!ProgressRules.isPlaceholderClip(duration: 29, isLive: false, isTitle: false), "local files are never judged by length")
+    check(!ProgressRules.isPlaceholderClip(duration: 0, isLive: false, isTitle: true), "an unknown length isn't a placeholder")
+}
+
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

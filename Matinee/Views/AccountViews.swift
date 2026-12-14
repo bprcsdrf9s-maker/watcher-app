@@ -344,7 +344,7 @@ struct AdvancedSettingsView: View {
             }
 
             Section {
-                NavigationLink("Browse All Catalogs") { DiscoverView() }
+                NavigationLink("Browse All Catalogs", value: Route.discover(type: nil))
             }
 
             if model.usesWatcherAccount {
