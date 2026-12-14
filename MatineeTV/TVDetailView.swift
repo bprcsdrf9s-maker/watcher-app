@@ -330,7 +330,8 @@ struct TVDetailView: View {
         if meta == nil {
             var found = await AddonClient.meta(addons: model.addons, type: preview.type, id: preview.id)
             // Keep what the card knew (a game's start time) when the details leave it out.
-            found?.event = WatcherEvent.merged(found?.event, preview.event)
+            let event = WatcherEvent.merged(found?.event, preview.event)
+            found?.event = event
             meta = found
             if let meta { TitleDetails.shared.remember(meta) }
             loaded = true
