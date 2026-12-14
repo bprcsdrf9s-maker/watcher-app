@@ -600,17 +600,22 @@ struct WatcherEvent: Decodable {
     let offStatus: String?
     /// The answer carried a status or live flag at all (even "scheduled"), not just a title.
     let saysStatus: Bool
+    /// `kickoff` is a reschedule accepted over an earlier stop (postponed) while it was still ahead. It stays
+    /// accepted when that time arrives: the game doesn't fall back to the old "Postponed" just because the
+    /// rescheduled time is no longer in the future when the status is merged again.
+    let confirmedKickoff: Bool
     let homeLogo: URL?
     let awayLogo: URL?
 
     init(live: Bool, kickoff: Date?, off: Bool = false, notLive: Bool = false, offStatus: String? = nil,
-         saysStatus: Bool = false, homeLogo: URL? = nil, awayLogo: URL? = nil) {
+         saysStatus: Bool = false, confirmedKickoff: Bool = false, homeLogo: URL? = nil, awayLogo: URL? = nil) {
         self.live = live && !off
         self.kickoff = kickoff
         self.off = off
         self.notLive = notLive && !live
         self.offStatus = offStatus
         self.saysStatus = saysStatus || live || off
+        self.confirmedKickoff = confirmedKickoff && !off && kickoff != nil
         self.homeLogo = homeLogo
         self.awayLogo = awayLogo
     }
@@ -646,23 +651,34 @@ struct WatcherEvent: Decodable {
         let homeLogo = primary.homeLogo ?? fallback.homeLogo
         let awayLogo = primary.awayLogo ?? fallback.awayLogo
         let kickoff = primary.kickoff ?? fallback.kickoff
-        let fresh = WatcherEvent(live: primary.live, kickoff: kickoff, off: primary.off, notLive: primary.notLive,
-                                 offStatus: primary.offStatus, saysStatus: primary.saysStatus,
-                                 homeLogo: homeLogo, awayLogo: awayLogo)
+        // A confirmed reschedule stays confirmed as long as the time is the same one (a newer answer that
+        // repeats it, or leaves the time out, keeps it).
+        let keepsConfirmed = (primary.confirmedKickoff && primary.kickoff != nil)
+            || (fallback.confirmedKickoff && kickoff == fallback.kickoff)
+        func fresh(confirmed: Bool) -> WatcherEvent {
+            WatcherEvent(live: primary.live, kickoff: kickoff, off: primary.off, notLive: primary.notLive,
+                         offStatus: primary.offStatus, saysStatus: primary.saysStatus, confirmedKickoff: confirmed,
+                         homeLogo: homeLogo, awayLogo: awayLogo)
+        }
         let known = WatcherEvent(live: fallback.live, kickoff: kickoff, off: fallback.off, notLive: fallback.notLive,
                                  offStatus: fallback.offStatus, saysStatus: fallback.saysStatus,
+                                 confirmedKickoff: fallback.confirmedKickoff && kickoff == fallback.kickoff,
                                  homeLogo: homeLogo, awayLogo: awayLogo)
         if fallback.off {
             // A stopped game stays stopped until the provider says it's live, names another stop (canceled
             // after postponed), or reschedules it to a new start time that is still ahead. An unknown status
             // like "TBD", a missing time, the old time again, or any time that has already passed (even one
             // edited by a second) isn't evidence the game is back on, so nothing can start from it.
-            if primary.live || primary.off { return fresh }
-            if let new = primary.kickoff, new != fallback.kickoff, new > now { return fresh }
+            if primary.live || primary.off { return fresh(confirmed: false) }
+            if let new = primary.kickoff, new != fallback.kickoff {
+                // Judged once, when the answer arrives. An accepted reschedule is marked, so merging it
+                // with the old card again after its time has come still keeps it.
+                if new > now || keepsConfirmed { return fresh(confirmed: true) }
+            }
             return known
         }
-        if primary.saysStatus { return fresh }
-        return primary.kickoff != nil ? fresh : known
+        if primary.saysStatus { return fresh(confirmed: keepsConfirmed) }
+        return primary.kickoff != nil ? fresh(confirmed: keepsConfirmed) : known
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -691,6 +707,7 @@ struct WatcherEvent: Decodable {
         notLive = flag == false && !playing
         offStatus = stopped ? raw?.capitalized : nil
         saysStatus = !status.isEmpty || flag != nil
+        confirmedKickoff = false
         live = !off && !upcoming && (flag ?? playing) && (status.isEmpty || playing)
         homeLogo = c.url(.homeTeamLogo) ?? c.url(.homeLogo)
         awayLogo = c.url(.awayTeamLogo) ?? c.url(.awayLogo)

@@ -246,25 +246,11 @@ struct TVLibraryView: View {
 
     private let sorts = ["Last Watched", "Recently Added", "A–Z"]
 
-    private var types: [String] {
-        var seen: [String] = []
-        for e in model.savedLibrary where !seen.contains(e.type) { seen.append(e.type) }
-        return seen
-    }
-
-    /// The filter in effect: a type with no saved titles left falls back to All Types.
-    private var activeFilter: String { filter == "all" || types.contains(filter) ? filter : "all" }
-
-    private var items: [LibraryEntry] {
-        let list = model.savedLibrary.filter { activeFilter == "all" || $0.type == activeFilter }
-        switch sort {
-        case "A–Z": return list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        case "Recently Added": return list.sorted { ($0.mtime ?? .distantPast) > ($1.mtime ?? .distantPast) }
-        default: return list.sorted { $0.sortDate > $1.sortDate }
-        }
-    }
-
     var body: some View {
+        // Worked out once per redraw from the cached My List.
+        let types = model.savedTypes
+        let activeFilter = MyListRules.activeFilter(filter, types: types)
+        let items = MyListRules.items(model.savedLibrary, filter: activeFilter, sort: sort)
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 HStack(spacing: 30) {
@@ -290,10 +276,11 @@ struct TVLibraryView: View {
                 let metas = items.map(\.asMeta)
                 LazyVGrid(columns: tvPosterColumns(for: metas), spacing: 60) {
                     ForEach(items) { entry in
-                        TVPosterLink(meta: entry.asMeta, progress: entry.progress > 0 ? entry.progress : nil)
+                        let meta = entry.asMeta
+                        TVPosterLink(meta: meta, progress: entry.progress > 0 ? entry.progress : nil)
                             .contextMenu {
                                 Button(role: .destructive) {
-                                    model.toggleLibrary(LibrarySeed(entry.asMeta))
+                                    model.toggleLibrary(LibrarySeed(meta))
                                 } label: {
                                     Label("Remove from My List", systemImage: "trash")
                                 }
@@ -322,7 +309,7 @@ struct TVLibraryView: View {
         }
         .onChange(of: types) {
             // The last title of the chosen type was removed: go back to All Types.
-            if filter != "all" && !types.contains(filter) { filter = "all" }
+            if filter != "all" && !model.savedTypes.contains(filter) { filter = "all" }
         }
         .background(Theme.background.ignoresSafeArea())
         .tvFocusSummary()

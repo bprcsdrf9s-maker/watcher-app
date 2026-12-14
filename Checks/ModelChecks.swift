@@ -219,5 +219,77 @@ do {
                            startsPartway: partway) == .resume, "movie with a saved point: Resume")
 }
 
+// MARK: Rescheduled games keep their new time
+
+do {
+    // The details arrived three hours ago; the new start time was an hour after that, so it has now passed.
+    let t0 = Date().addingTimeInterval(-10800)
+    let oldTime = t0.addingTimeInterval(-600)
+    let newTime = t0.addingTimeInterval(3600)
+    let card = event(["status": "Postponed", "startTime": iso(oldTime)])
+    // Details arrive while the new time is still ahead: accepted.
+    let moved = WatcherEvent.merged(event(["status": "scheduled", "startTime": iso(newTime)]), card, now: t0)!
+    check(!moved.off && moved.confirmedKickoff, "reschedule accepted and marked")
+    // Now the page (or Home) merges the stored status with the old card again.
+    let later = Date()
+    let again = WatcherEvent.merged(moved, card, now: later)!
+    check(!again.off && again.kickoff == moved.kickoff, "still rescheduled after its time arrives, not Postponed again")
+    check(again.kickoff! <= later && again.readyToPlay, "and ready to play once its time has come")
+    // Check Again then repeats the new time with an unknown status: still rescheduled, even merged with the card.
+    let repeatAnswer = WatcherEvent.merged(event(["status": "TBD", "startTime": iso(newTime)]), again, now: later)!
+    check(!repeatAnswer.off && repeatAnswer.confirmedKickoff, "a repeat of the new time keeps it")
+    check(WatcherEvent.merged(repeatAnswer, card, now: later)?.off == false, "and the old card can't bring Postponed back")
+    // An answer without a time keeps it too.
+    let noTime = WatcherEvent.merged(event(["status": "TBD"]), again, now: later)!
+    check(!noTime.off && WatcherEvent.merged(noTime, card, now: later)?.off == false, "an answer without a time keeps it")
+    // It can still be postponed again.
+    let postponedAgain = WatcherEvent.merged(event(["status": "Postponed"]), again, now: later)!
+    check(postponedAgain.off && !postponedAgain.confirmedKickoff, "a new Postponed stands")
+    // The old one-second edit is still refused, at any later merge.
+    let edit = WatcherEvent.merged(event(["status": "TBD", "startTime": iso(oldTime.addingTimeInterval(1))]), card, now: t0)!
+    check(edit.off && !edit.confirmedKickoff, "a past one-second edit isn't a reschedule")
+    check(WatcherEvent.merged(edit, card, now: later)?.off == true, "and stays blocked later")
+}
+
+// MARK: Series with no episodes after loading
+
+do {
+    let bare = meta(["id": "tt11", "type": "series", "name": "Empty"])
+    let a = bare.mainAction(requested: "first", entry: nil, event: nil, episodesPending: false,
+                            detailsFailed: false, startsPartway: { _ in false })
+    check(a == .viewDetails, "loaded with no episodes: View Details, not a stuck Play")
+    let p = bare.mainAction(requested: "first", entry: nil, event: nil, episodesPending: true,
+                            detailsFailed: false, startsPartway: { _ in false })
+    check(p == .play, "while loading: Play (checked again when the list arrives)")
+}
+
+// MARK: My List
+
+do {
+    func item(_ id: String, _ type: String, _ name: String, added: Double, watched: Double?) -> LibraryEntry {
+        var state: [String: Any] = ["timeOffset": 0]
+        if let watched { state["lastWatched"] = iso(Date(timeIntervalSince1970: watched)) }
+        return LibraryEntry(["_id": id, "type": type, "name": name, "removed": false, "temp": false,
+                             "_mtime": iso(Date(timeIntervalSince1970: added)), "state": state])!
+    }
+    // Newest added first, as AppModel keeps it.
+    let saved = [item("s1", "series", "Zebra Show", added: 300, watched: 100),
+                 item("m1", "movie", "apple Film", added: 200, watched: 400),
+                 item("m2", "movie", "Banana Film", added: 100, watched: nil)]
+    check(MyListRules.activeFilter("movie", types: ["series", "movie"]) == "movie", "a present type stays")
+    check(MyListRules.activeFilter("movie", types: ["series"]) == "all", "a removed type falls back to All")
+    check(MyListRules.items(saved, filter: "movie", sort: "A–Z").map(\.id) == ["m1", "m2"], "filter and A–Z")
+    check(MyListRules.items(saved, filter: "all", sort: "Recently Added").map(\.id) == ["s1", "m1", "m2"], "recently added keeps order")
+    check(MyListRules.items(saved, filter: "all", sort: "Recently added").map(\.id) == ["s1", "m1", "m2"], "either spelling")
+    check(MyListRules.items(saved, filter: "all", sort: "Last watched").map(\.id).first == "m1", "last watched first")
+    // Removing the last movie while filtering by movies: the show is still reachable.
+    let afterRemove = [saved[0]]
+    var seen = Set<String>()
+    let types = afterRemove.compactMap { seen.insert($0.type).inserted ? $0.type : nil }
+    let active = MyListRules.activeFilter("movie", types: types)
+    check(active == "all" && MyListRules.items(afterRemove, filter: active, sort: "A–Z").map(\.id) == ["s1"],
+          "last movie removed: the saved show shows under All")
+}
+
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

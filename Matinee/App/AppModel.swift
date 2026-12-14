@@ -81,9 +81,21 @@ final class AppModel {
     /// Same entries keyed by id, for quick lookups from every poster.
     private(set) var libraryById: [String: LibraryEntry] = [:]
 
+    /// Continue Watching and My List, filtered and sorted once each time the library changes rather than
+    /// on every redraw of Home or My List (each read used to filter and sort the whole library again).
+    private(set) var continueWatching: [LibraryEntry] = []
+    private(set) var savedLibrary: [LibraryEntry] = []
+    /// The kinds of titles in My List, in order of first appearance, for the type filter.
+    private(set) var savedTypes: [String] = []
+
     private func setLibrary(_ entries: [LibraryEntry]) {
         library = entries
         libraryById = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        continueWatching = entries.filter(\.isInContinueWatching).sorted { $0.sortDate > $1.sortDate }
+        let saved = entries.filter(\.isInLibrary).sorted { ($0.mtime ?? .distantPast) > ($1.mtime ?? .distantPast) }
+        savedLibrary = saved
+        var seen = Set<String>()
+        savedTypes = saved.compactMap { seen.insert($0.type).inserted ? $0.type : nil }
     }
     private(set) var isRefreshing = false
     var errorMessage: String?
@@ -514,14 +526,6 @@ final class AppModel {
     }
 
     // MARK: Library views
-
-    var continueWatching: [LibraryEntry] {
-        library.filter(\.isInContinueWatching).sorted { $0.sortDate > $1.sortDate }
-    }
-
-    var savedLibrary: [LibraryEntry] {
-        library.filter(\.isInLibrary).sorted { ($0.mtime ?? .distantPast) > ($1.mtime ?? .distantPast) }
-    }
 
     func entry(for id: String) -> LibraryEntry? {
         libraryById[id]

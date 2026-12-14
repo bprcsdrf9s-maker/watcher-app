@@ -43,6 +43,8 @@ struct DetailView: View {
     /// Instant Play was asked for, but the game's status or time wasn't clear: Check Again can still start it.
     @State private var waitingForSchedule = false
     @State private var checkingSchedule = false
+    /// Try Again after the details (and so a series' episode list) couldn't be loaded.
+    @State private var retrying = false
 
     private func askWhichEpisode(_ videos: [Video], then action: EpisodeAction) {
         episodeChoices = videos
@@ -314,8 +316,16 @@ struct DetailView: View {
             if !loaded {
                 ProgressView().padding(.top, 8)
             } else if meta == nil {
-                Label("Full details are unavailable right now.", systemImage: "exclamationmark.triangle")
-                    .font(.footnote).foregroundStyle(.secondary)
+                // Nothing loaded (often the episode list too): say so and offer another try.
+                HStack(spacing: 14) {
+                    Label("Full details are unavailable right now.", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.secondary)
+                    Button(retrying ? "Loading…" : "Try Again") {
+                        Task { await retryDetails() }
+                    }
+                    .disabled(retrying)
+                }
+                .font(.footnote)
             }
         }
         .padding(.top, 8)
@@ -387,8 +397,13 @@ struct DetailView: View {
         StreamTarget(meta: current, video: resumeVideo, saved: entry?.videoId)
     }
 
-    /// The game's details, with anything the details answer left out filled in from the card.
-    private var event: WatcherEvent? { WatcherEvent.merged(current.event, preview.event) }
+    /// The game's status. Once the details arrive it's the answer as merged at that moment (the card, or the
+    /// last status on Check Again, filling in what it left out), never judged again against the old card:
+    /// a game rescheduled to a later time stays rescheduled when that time comes.
+    private var event: WatcherEvent? {
+        if let meta { return meta.event }
+        return WatcherEvent.merged(current.event, preview.event)
+    }
 
     /// A game's start time while it's still ahead.
     private var kickoff: Date? {
@@ -426,6 +441,20 @@ struct DetailView: View {
             }
             .font(.subheadline.weight(.semibold))
         }
+    }
+
+    /// Loads the details again after they failed, so the episodes and Play appear without leaving the page.
+    private func retryDetails() async {
+        guard meta == nil, !retrying else { return }
+        retrying = true
+        defer { retrying = false }
+        var found = await AddonClient.meta(addons: model.addons, type: preview.type, id: preview.id)
+        guard !Task.isCancelled, found != nil, meta == nil else { return }
+        let merged = WatcherEvent.merged(found?.event, preview.event)
+        found?.event = merged
+        meta = found
+        if let meta { TitleDetails.shared.remember(meta) }
+        season = current.openingSeason(resume: resumeVideo, unclear: unclearEpisodes)
     }
 
     /// Asks for the game's details again (Check Again). If Instant Play was waiting on them and the game

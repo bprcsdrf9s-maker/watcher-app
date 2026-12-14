@@ -113,37 +113,23 @@ struct LibraryView: View {
 
     private let sorts = ["Last watched", "Recently added", "A–Z"]
 
-    private var types: [String] {
-        var seen: [String] = []
-        for e in model.savedLibrary where !seen.contains(e.type) { seen.append(e.type) }
-        return seen
-    }
-
-    /// The filter in effect: a type that no longer has any saved titles (its last one was just removed)
-    /// falls back to All Types, so the picker always has a valid choice and the remaining titles show.
-    private var activeFilter: String { filter == "all" || types.contains(filter) ? filter : "all" }
-
-    private var items: [LibraryEntry] {
-        let list = model.savedLibrary.filter { activeFilter == "all" || $0.type == activeFilter }
-        switch sort {
-        case "A–Z": return list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        case "Recently added": return list.sorted { ($0.mtime ?? .distantPast) > ($1.mtime ?? .distantPast) }
-        default: return list.sorted { $0.sortDate > $1.sortDate }
-        }
-    }
-
     var body: some View {
+        // Worked out once per redraw from the cached My List.
+        let types = model.savedTypes
+        let activeFilter = MyListRules.activeFilter(filter, types: types)
+        let items = MyListRules.items(model.savedLibrary, filter: activeFilter, sort: sort)
         ScrollView {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top),
                                      count: sizing.bigGridColumns), spacing: 12) {
                 ForEach(items) { entry in
-                    NavigationLink(value: Route.poster(entry.asMeta)) {
-                        PosterCard(meta: entry.asMeta, progress: entry.progress > 0 ? entry.progress : nil)
+                    let meta = entry.asMeta
+                    NavigationLink(value: Route.poster(meta)) {
+                        PosterCard(meta: meta, progress: entry.progress > 0 ? entry.progress : nil)
                     }
                     .buttonStyle(.plain)
-                    .titlePreviewMenu(entry.asMeta, model: model, showsLibraryToggle: false) {
+                    .titlePreviewMenu(meta, model: model, showsLibraryToggle: false) {
                         Button(role: .destructive) {
-                            model.toggleLibrary(LibrarySeed(entry.asMeta))
+                            model.toggleLibrary(LibrarySeed(meta))
                         } label: {
                             Label("Remove from My List", systemImage: "trash")
                         }
@@ -173,7 +159,7 @@ struct LibraryView: View {
         }
         .onChange(of: types) {
             // The last title of the chosen type was removed: go back to All Types.
-            if filter != "all" && !types.contains(filter) { filter = "all" }
+            if filter != "all" && !model.savedTypes.contains(filter) { filter = "all" }
         }
         .background(Theme.background)
         .navigationTitle("My List")

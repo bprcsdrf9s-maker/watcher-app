@@ -51,6 +51,12 @@ jobs:
           if [ -f project.yml ]; then echo "ok=true" >> "$GITHUB_OUTPUT"
           else echo "::notice::No project.yml yet. Upload Matinee.zip to build."; echo "ok=false" >> "$GITHUB_OUTPUT"; fi
 
+      - name: Run the Swift model checks
+        # Episode groups, game status, resume points, the Home button and My List: the build stops here
+        # (and nothing is published) if any check fails.
+        if: steps.check.outputs.ok == 'true'
+        run: bash Checks/run.sh
+
       - name: Build IPA
         if: steps.check.outputs.ok == 'true'
         env:

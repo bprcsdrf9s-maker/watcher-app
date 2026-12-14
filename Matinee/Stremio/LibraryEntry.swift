@@ -275,3 +275,23 @@ enum ProgressRules {
         return item
     }
 }
+
+/// What My List shows, shared by iPhone, iPad and Apple TV. The views work it out once per redraw from
+/// AppModel's cached, sorted My List instead of filtering and sorting the whole library several times.
+enum MyListRules {
+    /// The type filter in effect: a type with no saved titles left (its last one was just removed) falls back
+    /// to "all", so the menu always has a valid choice and the remaining titles stay on screen.
+    static func activeFilter(_ filter: String, types: [String]) -> String {
+        filter == "all" || types.contains(filter) ? filter : "all"
+    }
+
+    /// The titles to show. `saved` is already newest-added first, so "Recently Added" needs no sorting.
+    static func items(_ saved: [LibraryEntry], filter: String, sort: String) -> [LibraryEntry] {
+        let list = filter == "all" ? saved : saved.filter { $0.type == filter }
+        switch sort.lowercased() {
+        case "a–z": return list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        case "recently added": return list
+        default: return list.sorted { $0.sortDate > $1.sortDate }
+        }
+    }
+}

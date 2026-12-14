@@ -78,7 +78,10 @@ final class TitleDetails {
 
     private var details: [String: MetaItem] = [:]
     private var inFlight: Set<String> = []
-    @ObservationIgnored private var missing: Set<String> = []
+    /// Lookups that found nothing, and when. Tried again after `retryAfter`, so a title isn't stuck
+    /// without its details (or a series without its episode list) for the rest of the session.
+    @ObservationIgnored private var missing: [String: Date] = [:]
+    private let retryAfter: TimeInterval = 30
     @ObservationIgnored private var order: [String] = []
     private let limit = 300
 
@@ -97,7 +100,10 @@ final class TitleDetails {
     func isLookingUp(_ meta: MetaItem) -> Bool { inFlight.contains(key(meta)) }
 
     /// The lookup ran and found nothing for this title.
-    func lookupFailed(_ meta: MetaItem) -> Bool { missing.contains(key(meta)) && !inFlight.contains(key(meta)) }
+    func lookupFailed(_ meta: MetaItem) -> Bool { missing[key(meta)] != nil && !inFlight.contains(key(meta)) }
+
+    /// The full details are here (from a lookup or a title page), so an empty episode list is the real answer.
+    func hasDetails(_ meta: MetaItem) -> Bool { details[key(meta)] != nil }
 
     /// A game's status for the buttons on Home: the looked-up details (newer) over the card, the same way
     /// the details page merges its fresh answer over the card.
@@ -111,7 +117,9 @@ final class TitleDetails {
                     startsPartway: (StreamTarget) -> Bool) -> (action: MainAction, requested: String) {
         let item = enriched(meta)
         let requested = item.mainRequest(entry: entry)
-        let pending = item.type == "series" && item.videos.isEmpty && !lookupFailed(meta)
+        // Still loading only until the details arrive or the lookup fails. A series whose details came
+        // back with no episodes isn't "loading" forever: it shows View Details, as the details page can't play it.
+        let pending = item.type == "series" && item.videos.isEmpty && !hasDetails(meta) && !lookupFailed(meta)
         let action = item.mainAction(requested: requested, entry: entry, event: event(for: meta),
                                      episodesPending: pending, detailsFailed: lookupFailed(meta),
                                      startsPartway: startsPartway)
@@ -121,13 +129,21 @@ final class TitleDetails {
     /// Looks the title up if it has no summary yet (or, with `episodes`, a series with no episode list yet).
     func ensure(_ meta: MetaItem, addons: [AddonDescriptor], episodes: Bool = false) async {
         let k = key(meta)
-        let needsEpisodes = episodes && meta.type == "series" && enriched(meta).videos.isEmpty
-        guard summary(for: meta) == nil || needsEpisodes, !inFlight.contains(k), !missing.contains(k),
+        // A series needs its episode list once: details already looked up with no episodes are the answer.
+        let needsEpisodes = episodes && meta.type == "series" && meta.videos.isEmpty && details[k] == nil
+        let recentlyFailed = missing[k].map { Date().timeIntervalSince($0) < retryAfter } ?? false
+        guard summary(for: meta) == nil || needsEpisodes, !inFlight.contains(k), !recentlyFailed,
               !addons.isEmpty else { return }
         inFlight.insert(k)
-        let found = await AddonClient.meta(addons: addons, type: meta.type, id: meta.id)
+        let answer = await AddonClient.meta(addons: addons, type: meta.type, id: meta.id)
+        if var found = answer {
+            // A game's status is merged with the card once, as it arrives (the same rule as the details page).
+            found.event = WatcherEvent.merged(found.event, meta.event)
+            remember(found, as: k)
+        } else {
+            missing[k] = Date()
+        }
         inFlight.remove(k)
-        if let found { remember(found, as: k) } else { missing.insert(k) }
     }
 
     /// Keeps a title page's full answer so posters for the same title show its summary right away.
@@ -136,7 +152,7 @@ final class TitleDetails {
     private func remember(_ meta: MetaItem, as k: String) {
         if details[k] == nil { order.append(k) }
         details[k] = meta
-        missing.remove(k)
+        missing[k] = nil
         if order.count > limit {
             let drop = order.prefix(order.count - limit)
             for old in drop { details[old] = nil }
