@@ -28,6 +28,9 @@ struct PlaybackRequest {
     // Only automatic playback builds a bounded list of independent fallback requests.
     var alternatives: [PlaybackRequest] = []
 
+    /// A live channel or game: it never resumes, saves no resume point, and a backup opens at the live
+    /// edge instead of the old stream's time (two providers can use different timelines).
+    var isLive = false
     /// The id the library saved this episode under before its addon renamed it. When playback starts,
     /// this device's save moves from it to `videoId`.
     var renamedFrom: String? = nil
@@ -198,7 +201,8 @@ final class PlaybackSession {
         recovering = true
         nextLookup?.cancel()
         upNext.hide()
-        replacement.startAt = position > 0 ? position : request.startAt
+        // A live backup opens at its own live edge; a movie or episode continues from the same scene.
+        replacement.startAt = request.isLive ? 0 : (established ? position : request.startAt)
         replacement.alternatives = Array(pool.dropFirst())
         replacement.launchID = request.launchID
         launch(replacement)
@@ -313,11 +317,20 @@ final class PlaybackSession {
     }
 
     /// Called about once a second by the player.
+    /// True once this playback has a real position: it actually played, or the player confirmed a seek
+    /// (its opening seek to the resume point, or the viewer's own, even to zero). Until then, closing leaves
+    /// the previous resume point (and its pending upload) as it was, and a switch to mpv uses the
+    /// requested start instead of whatever the failed player reported.
+    private(set) var established = false
+
     func tick(position: Double, duration: Double, playing: Bool, keepAwake: Bool? = nil) {
         // Keep the screen from dimming and locking while the video is playing; a paused video can sleep as usual.
         let awake = !finished && (keepAwake ?? playing)
         if UIApplication.shared.isIdleTimerDisabled != awake { UIApplication.shared.isIdleTimerDisabled = awake }
         guard position.isFinite else { return }
+        if playing { established = true }
+        // Before that, the player's time is only where it's opening (often zero, mid-seek): it isn't saved.
+        guard established else { return }
         // Count only normal playback as watched time, never jumps from seeking.
         if playing, let last = lastPosition, position > last, position - last < 3 {
             unsyncedWatched += position - last
@@ -333,6 +346,8 @@ final class PlaybackSession {
     }
 
     func seeked(to position: Double) {
+        guard position.isFinite else { return }
+        established = true
         lastPosition = position
         self.position = position
     }
@@ -347,6 +362,9 @@ final class PlaybackSession {
             if unsyncedWatched > 0 { sync(closing: false) }
             return
         }
+        // Playback never started (a stream error before the first frame) and nothing was sought: keep the
+        // last save. Live channels and games never save a resume point; local files still do.
+        guard established, !request.isLive else { return }
         let nearEnd = duration > 0 && position > duration * ProgressRules.creditsThreshold
         // Saved on the device and, when it's going to Stremio, marked pending in the same step before the
         // upload is queued: reopening (or relaunching) before it lands resumes here, not at an older time.
@@ -443,9 +461,12 @@ final class PlayerPresenter {
 
     private func presentApple(_ session: PlaybackSession) {
         let vc = ApplePlayerViewController(session: session)
-        vc.onFailure = { [weak self, weak vc] position in
+        vc.onFailure = { [weak self, weak vc] _ in
             guard let self else { return }
-            let resumeAt = max(position, session.request.startAt)
+            // Where the viewer really was (a rewind counts, even to zero) once playback was established;
+            // the requested start if the Apple player failed before that. Live opens at the live edge.
+            let resumeAt = session.request.isLive ? 0
+                : session.established ? session.position : session.request.startAt
             if let vc, vc.presentingViewController != nil {
                 vc.dismiss(animated: false) {
                     self.presentMPV(session, startAt: resumeAt, notice: "Switched to mpv for this file.")
@@ -1019,7 +1040,7 @@ enum UpNext {
                 subtitleLoader: {
                     await AddonClient.subtitles(addons: addons, type: type, videoId: videoId,
                                                 filename: stream.filename, videoSize: stream.videoSize)
-                }, account: model.currentAccount, renamedFrom: renamedFrom))
+                }, account: model.currentAccount, isLive: live, renamedFrom: renamedFrom))
         }
         guard var first = choices.first else { return nil }
         first.alternatives = Array(choices.dropFirst())

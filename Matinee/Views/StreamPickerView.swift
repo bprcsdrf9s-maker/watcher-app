@@ -186,6 +186,7 @@ struct StreamPickerView: View {
                                             filename: filename, videoSize: size)
             }
         )
+        request.isLive = target.meta.isLive
         // An episode its addon renamed: this device's save moves to the new id once playback starts.
         if let old = target.savedVideoId, old != videoId { request.renamedFrom = old }
         PlayerPresenter.shared.play(request, engine: engine)

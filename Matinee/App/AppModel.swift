@@ -721,8 +721,10 @@ final class AppModel {
 
     /// The saved position for `target`, whatever the Resume setting says (the stream picker offers it as a
     /// switch). An episode the addon renamed is looked up under its current id first, then its old one.
+    /// Live channels and games never have one: the same check Instant Play makes.
     func savedPosition(for target: StreamTarget, includeLocal: Bool = true) -> Double? {
-        resumePosition(itemId: target.meta.id, videoIds: target.resumeLookupIds, includeLocal: includeLocal)
+        guard !target.meta.isLive else { return nil }
+        return resumePosition(itemId: target.meta.id, videoIds: target.resumeLookupIds, includeLocal: includeLocal)
     }
 
     func resumePosition(itemId: String?, videoId: String, includeLocal: Bool = true) -> Double? {
