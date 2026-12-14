@@ -1,0 +1,174 @@
+import Foundation
+
+/// What a stream's file actually contains, read from the file itself (its container header: an MKV's
+/// track list, an MP4's index) instead of the addon's description of it. `StreamProber` reads it;
+/// Best Match, the backups and the choice of player use it whenever a file has been read.
+struct ProbedFile: Equatable, Sendable {
+    enum Transfer: Equatable, Sendable {
+        case sdr, pq, hlg
+        /// The header doesn't say (common for HEVC in MP4, where it's only inside the video itself).
+        case unknown
+    }
+
+    struct Video: Equatable, Sendable {
+        /// FFmpeg's codec name: "hevc", "h264", "av1", "vp9", ...
+        var codec: String
+        /// The MP4 sample entry ("hvc1", "hev1", "avc1", "dvh1", "dvhe", "av01"); empty for MKV.
+        var tag: String
+        var width: Int
+        var height: Int
+        var transfer: Transfer
+        /// Dolby Vision profile (5, 7, 8 ...), nil when the file has none.
+        var dvProfile: Int?
+        /// What the Dolby Vision base layer is on its own: 1 HDR10, 2 SDR, 4 HLG, 6 Blu-ray HDR10, 0 nothing usable.
+        var dvCompatibility: Int?
+    }
+
+    struct Audio: Equatable, Sendable {
+        /// FFmpeg's codec name: "truehd", "eac3", "ac3", "dts", "aac", "flac", "opus", "mp3", ...
+        var codec: String
+        var channels: Int
+        /// FFmpeg's profile name when the header gives one ("DTS-HD MA", "Dolby Digital Plus + Dolby Atmos").
+        var profile: String?
+    }
+
+    /// FFmpeg's demuxer name: "matroska,webm", "mov,mp4,m4a,3gp,3g2,mj2", "hls", ...
+    var container: String
+    /// Seconds; 0 when the file doesn't say.
+    var duration: Double
+    /// Bytes; 0 when the server doesn't say.
+    var size: Int64
+    var video: Video?
+    var audio: [Audio]
+
+    var isMP4: Bool { container.contains("mp4") || container.contains("mov") }
+    var isHLS: Bool { container == "hls" }
+
+    // MARK: Picture
+
+    /// The picture height class from the real frame size (widths decide, so a 3840x1600 film is 4K).
+    var heightClass: Int? {
+        guard let v = video, v.width > 0 || v.height > 0 else { return nil }
+        if v.width > 0 {
+            return v.width >= 3200 ? 2160 : v.width >= 2200 ? 1440 : v.width >= 1700 ? 1080 : v.width >= 1100 ? 720 : 480
+        }
+        return v.height >= 1800 ? 2160 : v.height >= 1300 ? 1440 : v.height >= 900 ? 1080 : v.height >= 650 ? 720 : 480
+    }
+
+    /// Whether this device decodes the video in hardware (AV1 needs a decoder some devices don't have).
+    func decodable(hardwareAV1: Bool) -> Bool {
+        video?.codec != "av1" || hardwareAV1
+    }
+
+    /// Apple's player opens this file and shows its picture and plays its sound: an MP4 or MOV (or HLS) with
+    /// video stored the way Apple draws it and sound it decodes.
+    func appleCanPlay(hardwareAV1: Bool) -> Bool {
+        guard isMP4 || isHLS else { return false }
+        if let v = video {
+            switch v.codec {
+            case "h264", "mpeg4":
+                break
+            case "hevc":
+                // HEVC (and Dolby Vision on it) has to be stored as hvc1/dvh1; hev1/dvhe play as sound only.
+                if ["hev1", "dvhe"].contains(v.tag) { return false }
+            case "av1":
+                if !hardwareAV1 { return false }
+            default:
+                return false
+            }
+        }
+        // The sound has to be something Apple decodes (no TrueHD, DTS or Opus).
+        let appleAudio: Set<String> = ["aac", "ac3", "eac3", "alac", "mp3", "flac", "pcm_s16le", "pcm_s24le"]
+        return audio.isEmpty || audio.contains { appleAudio.contains($0.codec) }
+    }
+
+    /// The picture reaches the screen with the player that will play it: Apple's player when it can,
+    /// otherwise mpv. In mpv, Dolby Vision profile 7 (Blu-ray dual layer) can play as sound over a black
+    /// screen and profile 5 (Dolby Vision only, no HDR10 base) shows wrong colors; Apple's player shows
+    /// MP4 Dolby Vision properly.
+    func showsPicture(hardwareAV1: Bool) -> Bool {
+        guard let v = video else { return true }
+        if !decodable(hardwareAV1: hardwareAV1) { return false }
+        if appleCanPlay(hardwareAV1: hardwareAV1) { return true }
+        if v.dvProfile == 7 { return false }
+        if v.dvProfile == 5 || (v.dvProfile != nil && v.dvCompatibility == 0) { return false }
+        return true
+    }
+
+    /// HDR on the same scale as `BestStream.Score.hdr` (5 Dolby Vision with an HDR10 base, 4 HDR10+,
+    /// 3 HDR10/HLG, 2 Dolby Vision only, 1 SDR). Nil when the header doesn't say; HDR10+ can only come from
+    /// the description (its metadata is inside the video), so `saysHDR10Plus` lifts a real HDR10 file to it.
+    func hdrRank(saysHDR10Plus: Bool) -> Int? {
+        guard let v = video else { return nil }
+        if let profile = v.dvProfile {
+            let base = v.dvCompatibility ?? (profile == 5 ? 0 : 1)
+            if [1, 6].contains(base) || v.transfer == .pq { return 5 }
+            if base == 4 || v.transfer == .hlg { return 3 }
+            return 2
+        }
+        switch v.transfer {
+        case .pq: return saysHDR10Plus ? 4 : 3
+        case .hlg: return 3
+        case .sdr: return 1
+        case .unknown: return nil
+        }
+    }
+
+    // MARK: Sound
+
+    /// The best sound in the file, on `BestStream.Score.audio`'s scale. The header gives the codec and
+    /// channel count; Atmos, DTS:X and DTS-HD MA ride inside the stream and the header often doesn't name
+    /// them, so `labelRank` (the description's rank) only lifts a track of the same codec family.
+    func audioRank(labelRank: Int) -> Int? {
+        guard !audio.isEmpty else { return nil }
+        return audio.map { a -> Int in
+            let profile = (a.profile ?? "").lowercased()
+            let own: Int
+            let family: Set<Int>
+            switch a.codec {
+            case "truehd":
+                // An "Atmos" in the description (rank 6 or 10) on a real TrueHD track is TrueHD Atmos.
+                own = (profile.contains("atmos") || [6, 10].contains(labelRank)) ? 10 : 8; family = [8, 10]
+            case "dts":
+                own = profile.contains("dts:x") ? 9 : profile.contains("ma") ? 7 : profile.contains("hd") ? 5 : 3
+                family = [3, 5, 7, 9]
+            case "eac3":
+                own = profile.contains("atmos") ? 6 : 4; family = [4, 6]
+            case "ac3": own = 2; family = [2]
+            case "flac", "alac", "pcm_s16le", "pcm_s24le": own = 3; family = []
+            case "aac", "opus", "mp3", "vorbis": own = 1; family = []
+            default: own = 0; family = []
+            }
+            return family.contains(labelRank) ? max(own, labelRank) : own
+        }.max()
+    }
+
+    /// The widest sound track, on `BestStream.Score.channels`' scale (3 7.1, 2 5.1, 1 stereo).
+    var channelsRank: Int? {
+        guard let most = audio.map(\.channels).max(), most > 0 else { return nil }
+        return most >= 8 ? 3 : most >= 6 ? 2 : most >= 2 ? 1 : 0
+    }
+
+    // MARK: Not the real thing
+
+    /// A debrid service's "not cached yet" clip (about 30 seconds saying the file is downloading) where a
+    /// movie or episode should be.
+    func isPlaceholderClip(isTitle: Bool, isLive: Bool) -> Bool {
+        ProgressRules.isPlaceholderClip(duration: duration, isLive: isLive, isTitle: isTitle)
+    }
+}
+
+/// What opening a stream's file found.
+enum ProbeOutcome: Equatable, Sendable {
+    /// The file opened and its header was read.
+    case file(ProbedFile)
+    /// The link is dead: the server refused it (an HTTP error) or sent something that isn't a video.
+    case unplayable
+    /// No answer in time (or a network error): unknown, so the stream is judged by its description.
+    case unknown
+
+    var file: ProbedFile? {
+        if case let .file(f) = self { return f }
+        return nil
+    }
+}

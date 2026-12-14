@@ -7,6 +7,12 @@ import UIKit
 
 /// Picks the stream "Play Best Match" plays.
 ///
+/// When a file has been opened (`ProbedFile`), what it really contains decides: its frame size, codec and
+/// storage, Dolby Vision profile, HDR transfer, sound codec and channels, and size. Files that were opened
+/// and checked beat files that weren't; a dead link or a debrid "not cached yet" clip is never picked.
+/// The description only fills in what a header can't say (camera copies, the release source, Atmos,
+/// HDR10+), or everything for a file that couldn't be opened in time.
+///
 /// Among streams that play right away (cached, with a direct link, not recently failed) it prefers, in order:
 /// 1. The target resolution: 4K on Apple TV and on Wi-Fi; 1080p on cellular or a phone hotspot.
 /// 2. Untouched picture: no cam/telesync/screener copies, nothing marked upscaled.
@@ -21,9 +27,9 @@ enum BestStream {
     /// A12-era Apple TVs and older iPhones/iPads decode AV1 in software, which stutters at 4K.
     static let hardwareAV1 = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
 
-    static func pick(_ streams: [StreamItem]) -> StreamItem? {
+    static func pick(_ streams: [StreamItem], probe: (StreamItem) -> ProbedFile? = { _ in nil }) -> StreamItem? {
         let target = targetHeight
-        let scored = streams.enumerated().map { ($0.offset, $0.element, Score($0.element, target: target)) }
+        let scored = streams.enumerated().map { ($0.offset, $0.element, Score($0.element, target: target, probe: probe($0.element))) }
         return scored.max { a, b in
             if a.2 != b.2 { return a.2 < b.2 }
             return a.0 > b.0 // earlier in the addon's list wins a full tie
@@ -33,11 +39,11 @@ enum BestStream {
     /// Good enough to start without waiting for slower providers: target resolution, no camera copy
     /// or upscale, a WEB-DL/Blu-ray/remux source, a labeled 5.1 or 7.1 layout, and a picture Apple
     /// devices show. Unlabeled, mono or stereo audio waits for the 5-second window instead.
-    static func isStrong(_ stream: StreamItem, target: Int) -> Bool {
-        let score = Score(stream, target: target)
+    static func isStrong(_ stream: StreamItem, target: Int, probe: ProbedFile? = nil) -> Bool {
+        let score = Score(stream, target: target, probe: probe)
         let text = [stream.name ?? "", stream.details, stream.filename ?? ""].joined(separator: "\n").lowercased()
         return score.notJunk == 1 && score.decodable == 1 && score.showsPicture == 1
-            && height(text) == target && score.source >= 4 && score.channels >= 2
+            && (probe?.heightClass ?? height(text)) == target && score.source >= 4 && score.channels >= 2
     }
 
     /// The picture height a stream's text names, for ranking, badges and when to start. Explicit
@@ -85,6 +91,8 @@ enum BestStream {
 
     struct Score: Comparable {
         let notJunk: Int
+        /// 1 when the file itself was opened and read; those beat files known only by their description.
+        let verified: Int
         let decodable: Int
         let resolution: Int
         let showsPicture: Int
@@ -95,7 +103,7 @@ enum BestStream {
         let bytes: Int64
 
         private var tuple: [Int64] {
-            [Int64(notJunk), Int64(decodable), Int64(showsPicture), Int64(resolution), Int64(hdr), Int64(source), Int64(audio), Int64(channels), bytes]
+            [Int64(notJunk), Int64(verified), Int64(decodable), Int64(showsPicture), Int64(resolution), Int64(hdr), Int64(source), Int64(audio), Int64(channels), bytes]
         }
 
         static func < (a: Score, b: Score) -> Bool {
@@ -103,7 +111,7 @@ enum BestStream {
             return false
         }
 
-        init(_ stream: StreamItem, target: Int) {
+        init(_ stream: StreamItem, target: Int, probe: ProbedFile? = nil) {
             let text = [stream.name ?? "", stream.details, stream.filename ?? ""].joined(separator: "\n")
             let lower = text.lowercased()
             func has(_ needles: String...) -> Bool { needles.contains { lower.contains($0) } }
@@ -121,9 +129,14 @@ enum BestStream {
             notJunk = junk ? 0 : 1
 
             // Streams this device can't hardware-decode lose to any that it can.
-            decodable = (word("av1") && !BestStream.hardwareAV1) ? 0 : 1
+            verified = probe == nil ? 0 : 1
+            if let probe, probe.video != nil {
+                decodable = probe.decodable(hardwareAV1: BestStream.hardwareAV1) ? 1 : 0
+            } else {
+                decodable = (word("av1") && !BestStream.hardwareAV1) ? 0 : 1
+            }
 
-            let height = BestStream.height(lower)
+            let height = probe?.heightClass ?? BestStream.height(lower)
             let order: [Int] = target >= 2160 ? [2160, 1440, 1080, 720, 480] : (target == 720 ? [720, 480, 1080, 1440, 2160] : [1080, 720, 1440, 480, 2160])
             if let height, let i = order.firstIndex(of: height) { resolution = order.count - i } else { resolution = 0 }
 
@@ -131,15 +144,22 @@ enum BestStream {
             let hdr10plus = has("hdr10+", "hdr10plus", "hdr10 plus")
             // "HDRip"/"HDRRip" is a low-quality rip, not HDR.
             let hdr10 = lower.range(of: "hdr(?!-?r?ip)", options: .regularExpression) != nil
-            if dv && (hdr10plus || hdr10) { hdr = 5 }   // DV with an HDR10 base layer
-            else if hdr10plus { hdr = 4 }
-            else if hdr10 { hdr = 3 }
-            else if dv { hdr = 2 }                      // DV only: no HDR10 fallback
-            else { hdr = 1 }
+            let labelHDR: Int
+            if dv && (hdr10plus || hdr10) { labelHDR = 5 }   // DV with an HDR10 base layer
+            else if hdr10plus { labelHDR = 4 }
+            else if hdr10 { labelHDR = 3 }
+            else if dv { labelHDR = 2 }                      // DV only: no HDR10 fallback
+            else { labelHDR = 1 }
+            hdr = probe?.hdrRank(saysHDR10Plus: hdr10plus) ?? labelHDR
 
-            let discDV = dv && (has("remux", "bluray", "blu-ray", "bdremux", "bdrip") || word("bd|p7|fel|mel"))
-                && !(has("hybrid") || word("p8"))
-            showsPicture = (discDV || (dv && !(hdr10plus || hdr10))) ? 0 : 1
+            if let probe, probe.video != nil {
+                // The real Dolby Vision profile and storage, and the player that will open it.
+                showsPicture = probe.showsPicture(hardwareAV1: BestStream.hardwareAV1) ? 1 : 0
+            } else {
+                let discDV = dv && (has("remux", "bluray", "blu-ray", "bdremux", "bdrip") || word("bd|p7|fel|mel"))
+                    && !(has("hybrid") || word("p8"))
+                showsPicture = (discDV || (dv && !(hdr10plus || hdr10))) ? 0 : 1
+            }
 
             if has("remux") { source = 6 }
             else if has("bluray", "blu-ray", "bdrip", "brrip") || word("bd") { source = 5 }
@@ -149,29 +169,35 @@ enum BestStream {
             else { source = 2 }
 
             let atmos = has("atmos")
-            if has("truehd", "true-hd") && atmos { audio = 10 }
-            else if has("dts:x", "dts-x", "dtsx") { audio = 9 }
-            else if has("truehd", "true-hd") { audio = 8 }
-            else if has("dts-hd ma", "dts-hd.ma", "dts-hd-ma", "dtshd-ma", "dts-hdma", "dts hd ma") { audio = 7 }
-            else if has("ddp", "dd+", "eac3", "e-ac-3", "e-ac3") && atmos { audio = 6 }
-            else if has("dts-hd", "dtshd") { audio = 5 }
-            else if atmos { audio = 6 }
-            else if has("ddp", "dd+", "eac3", "e-ac-3", "e-ac3") { audio = 4 }
-            else if word("dts") { audio = 3 }
-            else if has("ac3", "dd5", "dd 5", "dd2", "dd 2") || word("dd") { audio = 2 }
-            else if word("aac|opus|flac") { audio = has("flac") ? 3 : 1 }
-            else { audio = 0 }
+            let labelAudio: Int
+            if has("truehd", "true-hd") && atmos { labelAudio = 10 }
+            else if has("dts:x", "dts-x", "dtsx") { labelAudio = 9 }
+            else if has("truehd", "true-hd") { labelAudio = 8 }
+            else if has("dts-hd ma", "dts-hd.ma", "dts-hd-ma", "dtshd-ma", "dts-hdma", "dts hd ma") { labelAudio = 7 }
+            else if has("ddp", "dd+", "eac3", "e-ac-3", "e-ac3") && atmos { labelAudio = 6 }
+            else if has("dts-hd", "dtshd") { labelAudio = 5 }
+            else if atmos { labelAudio = 6 }
+            else if has("ddp", "dd+", "eac3", "e-ac-3", "e-ac3") { labelAudio = 4 }
+            else if word("dts") { labelAudio = 3 }
+            else if has("ac3", "dd5", "dd 5", "dd2", "dd 2") || word("dd") { labelAudio = 2 }
+            else if word("aac|opus|flac") { labelAudio = has("flac") ? 3 : 1 }
+            else { labelAudio = 0 }
+            audio = probe?.audioRank(labelRank: labelAudio) ?? labelAudio
 
             // Channel counts like "DDP5.1", but not file sizes like "5.1 GB" or "17.1 GB".
             func layout(_ n: String) -> Bool {
                 lower.range(of: "(?<![0-9])\(n)(?![0-9]|\\s?(gb|gib|mb|mib))", options: .regularExpression) != nil
             }
-            if layout("7\\.1") { channels = 3 }
-            else if layout("5\\.1") { channels = 2 }
-            else if layout("2\\.0") || has("stereo") { channels = 1 }
-            else { channels = 0 }
+            let labelChannels: Int
+            if layout("7\\.1") { labelChannels = 3 }
+            else if layout("5\\.1") { labelChannels = 2 }
+            else if layout("2\\.0") || has("stereo") { labelChannels = 1 }
+            else { labelChannels = 0 }
+            channels = probe?.channelsRank ?? labelChannels
 
-            if let size = stream.videoSize, size > 0 {
+            if let probe, probe.size > 0 {
+                bytes = probe.size
+            } else if let size = stream.videoSize, size > 0 {
                 bytes = size
             } else if let m = text.range(of: #"(\d+(?:\.\d+)?)\s?(GB|GiB|MB|MiB)"#, options: .regularExpression) {
                 let match = String(text[m])

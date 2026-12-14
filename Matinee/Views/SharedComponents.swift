@@ -235,11 +235,19 @@ struct QuickLaunch: View {
                 // target resolution, no camera copy or upscale, a WEB-DL/Blu-ray/remux source, more
                 // than stereo, and a picture Apple devices show. Anything weaker waits up to 5 seconds
                 // for slower providers.
+                // Meanwhile the leading files are opened in the background, to see what they really contain.
+                if step >= 5 && step % 5 == 0, !target.meta.isLive {
+                    ProbeCache.shared.start(UpNext.contenders(target, streams: streams, count: 4))
+                }
                 if step >= 15 && step % 5 == 0, let best = streams.best {
-                    if BestStream.isStrong(best, target: top) || step >= 50 { break }
+                    if BestStream.isStrong(best, target: top, probe: ProbeCache.shared.file(for: best)) || step >= 50 { break }
                 }
                 do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
             }
+            guard !Task.isCancelled, !completed else { return }
+            // Pick by the files themselves: wait (briefly) for the leading ones to be read, skipping any that
+            // turn out dead or a debrid "not cached yet" clip.
+            await UpNext.checkFiles(target, streams: streams, upTo: 4)
             guard !Task.isCancelled, !completed else { return }
             guard visible, phase == .active, let account, account.key == model.currentAccount?.key,
                   account.profileId == model.activeProfileId else { finish(cancel); return }
@@ -259,6 +267,10 @@ struct QuickLaunch: View {
                 for _ in 0..<200 {
                     try? await Task.sleep(for: .milliseconds(100))
                     let now = streams.groups.filter { !$0.loading }.count
+                    if now != answered, !target.meta.isLive {
+                        // Late answers' best files are read too, so the backups go by what they contain.
+                        ProbeCache.shared.start(UpNext.contenders(target, streams: streams, count: 4))
+                    }
                     if now != answered, let ranked = UpNext.build(target, streams: streams, model: model, restart: restart) {
                         answered = now
                         PlayerPresenter.shared.addLateBackups([ranked] + ranked.alternatives, for: first)

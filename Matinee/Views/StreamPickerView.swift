@@ -187,6 +187,8 @@ struct StreamPickerView: View {
             }
         )
         request.isLive = target.meta.isLive
+        // When the file was already opened (Best Match checks the leading ones), its contents pick the player.
+        request.probe = ProbeCache.shared.file(for: stream)
         // An episode its addon renamed: this device's save moves to the new id once playback starts.
         if let old = target.savedVideoId, old != videoId { request.renamedFrom = old }
         PlayerPresenter.shared.play(request, engine: engine)

@@ -7,5 +7,6 @@ out=$(mktemp -d)
 cp Checks/ModelChecks.swift "$out/main.swift"
 xcrun swiftc -O -o "$out/checks" \
   Matinee/Stremio/Models.swift Matinee/Stremio/LibraryEntry.swift Matinee/Stremio/StreamTarget.swift \
+  Matinee/Stremio/FileProbe.swift Matinee/Stremio/BestStream.swift \
   Checks/Stubs.swift "$out/main.swift"
 "$out/checks"

@@ -19,8 +19,12 @@ final class StreamsModel {
     var allLoaded: Bool { groups.allSatisfy { !$0.loading } }
 
     /// The highest-quality stream that plays right away; see BestStream for the order of preference.
+    /// Files that were opened count by what they really contain, and dead ones are left out.
     var best: StreamItem? {
-        BestStream.pick(groups.flatMap(\.streams).filter(\.isWorking))
+        let probes = ProbeCache.shared
+        return BestStream.pick(groups.flatMap(\.streams).filter {
+            $0.isWorking && !probes.isUnplayable($0, isTitle: true, isLive: false)
+        }, probe: { probes.file(for: $0) })
     }
 
     /// The streams to list for an addon: only working ones unless everything is being shown.

@@ -37,6 +37,8 @@ struct PlaybackRequest {
     var renamedFrom: String? = nil
     /// A local file's own key (see `LocalFileKey`), so two files with the same name never share a spot.
     var localKey: String? = nil
+    /// What the file really contains, when it was opened before playing (see `StreamProber`).
+    var probe: ProbedFile? = nil
 
     /// Key for the on-device resume point.
     var resumeKey: String { videoId ?? localKey ?? "file:" + url.lastPathComponent }
@@ -44,6 +46,10 @@ struct PlaybackRequest {
     /// Apple's player for formats it handles natively (AirPlay, PiP, Dolby audio passthrough);
     /// mpv for MKV and anything else it can't open.
     var automaticEngine: PlayerEngine {
+        // A file Apple's player already showed with sound but no picture goes straight to mpv next time.
+        if AppleCantShow.contains(self) { return .mpv }
+        // The file was opened: its real container, video storage and sound decide, not its name.
+        if let probe { return probe.appleCanPlay(hardwareAV1: BestStream.hardwareAV1) ? .apple : .mpv }
         let name = (filenameHint ?? url.lastPathComponent).lowercased()
         let ext = (name as NSString).pathExtension
         // Audio formats AVPlayer can't decode would play silently, so send those to mpv.
@@ -51,8 +57,6 @@ struct PlaybackRequest {
         let apple: Set<String> = ["mp4", "m4v", "mov", "m3u8", "mp3", "m4a", "aac", "wav", "caf"]
         let mpv: Set<String> = ["mkv", "mka", "avi", "webm", "flv", "wmv", "asf", "ts", "m2ts", "mts", "mpg",
                                 "mpeg", "vob", "ogv", "ogg", "divx", "xvid", "rm", "rmvb", "3gp", "iso", "flac", "opus"]
-        // A file Apple's player already showed with sound but no picture goes straight to mpv next time.
-        if AppleCantShow.contains(self) { return .mpv }
         if apple.contains(ext) { return .apple }
         if mpv.contains(ext) { return .mpv }
         // Unknown (many debrid links have no extension): mpv plays anything. Apple's player would
@@ -1128,7 +1132,40 @@ enum UpNext {
         let streams = StreamsModel()
         await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId)
         guard !Task.isCancelled else { return nil }
+        // Open the leading files before choosing (this runs while the current episode plays).
+        await checkFiles(target, streams: streams, upTo: 6)
+        guard !Task.isCancelled else { return nil }
         return build(target, streams: streams, model: model, includeLocal: false)
+    }
+
+    /// The few streams in the running to play, best first: the ones worth opening to see what they really
+    /// contain. Different files only (the same release from two addons is the same file).
+    static func contenders(_ target: StreamTarget, streams: StreamsModel, count: Int) -> [StreamItem] {
+        let probes = ProbeCache.shared
+        var pool = streams.groups.flatMap(\.streams).filter {
+            $0.isWorking && !probes.isUnplayable($0, isTitle: true, isLive: target.meta.isLive)
+        }
+        var out: [StreamItem] = []
+        while out.count < count, let stream = BestStream.pick(pool, probe: { probes.file(for: $0) }) {
+            let file = stream.filename?.lowercased()
+            pool.removeAll { $0.playURL == stream.playURL || (file != nil && $0.filename?.lowercased() == file) }
+            out.append(stream)
+        }
+        return out
+    }
+
+    /// Opens the leading files and waits (up to `seconds`) so the pick goes by what they really contain.
+    /// If they all turn out dead or "not cached yet" clips, the next ones are opened too. Never for live
+    /// games and channels: they start at once.
+    static func checkFiles(_ target: StreamTarget, streams: StreamsModel, upTo seconds: TimeInterval) async {
+        guard !target.meta.isLive else { return }
+        let deadline = Date().addingTimeInterval(seconds)
+        for _ in 0..<3 {
+            let leaders = contenders(target, streams: streams, count: 4)
+            let unread = leaders.filter { !ProbeCache.shared.isChecked($0) }
+            guard !unread.isEmpty, Date() < deadline, !Task.isCancelled else { return }
+            await ProbeCache.shared.check(leaders, upTo: deadline.timeIntervalSinceNow)
+        }
     }
 
     static func build(_ target: StreamTarget, streams: StreamsModel, model: AppModel,
@@ -1140,9 +1177,14 @@ enum UpNext {
         let live = target.meta.isLive
         let position = model.startPosition(for: target, restart: restart, includeLocal: includeLocal)
         let renamedFrom = target.savedVideoId == videoId ? nil : target.savedVideoId
-        var candidates = streams.groups.flatMap(\.streams).filter(\.isWorking)
+        let probes = ProbeCache.shared
+        // A file that was opened and found dead, or a debrid "not cached yet" clip, is never chosen.
+        var candidates = streams.groups.flatMap(\.streams).filter {
+            $0.isWorking && !probes.isUnplayable($0, isTitle: true, isLive: live)
+        }
         var choices: [PlaybackRequest] = []
-        while choices.count < 4, let stream = BestStream.pick(candidates), let url = stream.playURL {
+        while choices.count < 4, let stream = BestStream.pick(candidates, probe: { probes.file(for: $0) }),
+              let url = stream.playURL {
             // Backups are different files: the same release from another addon fails the same way.
             let file = stream.filename?.lowercased()
             candidates.removeAll { $0.playURL == url || (file != nil && $0.filename?.lowercased() == file) }
@@ -1153,7 +1195,8 @@ enum UpNext {
                 subtitleLoader: {
                     await AddonClient.subtitles(addons: addons, type: type, videoId: videoId,
                                                 filename: stream.filename, videoSize: stream.videoSize)
-                }, account: model.currentAccount, isLive: live, renamedFrom: renamedFrom))
+                }, account: model.currentAccount, isLive: live, renamedFrom: renamedFrom,
+                probe: probes.file(for: stream)))
         }
         guard var first = choices.first else { return nil }
         first.alternatives = Array(choices.dropFirst())

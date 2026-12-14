@@ -301,5 +301,79 @@ do {
     check(!ProgressRules.isPlaceholderClip(duration: 0, isLive: false, isTitle: true), "an unknown length isn't a placeholder")
 }
 
+// MARK: Picking streams by the real file
+
+do {
+    func stream(_ name: String, _ url: String, file: String? = nil) -> StreamItem {
+        var json: [String: Any] = ["name": name, "description": name, "url": url]
+        if let file { json["behaviorHints"] = ["filename": file] }
+        let data = try! JSONSerialization.data(withJSONObject: json)
+        return try! JSONDecoder().decode(StreamItem.self, from: data)
+    }
+    func video(_ codec: String, _ tag: String = "", w: Int, h: Int, _ transfer: ProbedFile.Transfer = .sdr,
+               dv: Int? = nil, compat: Int? = nil) -> ProbedFile.Video {
+        ProbedFile.Video(codec: codec, tag: tag, width: w, height: h, transfer: transfer, dvProfile: dv, dvCompatibility: compat)
+    }
+    let mkv = "matroska,webm", mp4 = "mov,mp4,m4a,3gp,3g2,mj2"
+    let eac3 = ProbedFile.Audio(codec: "eac3", channels: 6, profile: nil)
+    let truehd = ProbedFile.Audio(codec: "truehd", channels: 8, profile: nil)
+    let aac = ProbedFile.Audio(codec: "aac", channels: 2, profile: nil)
+
+    // Which player can show it.
+    let hvc1 = ProbedFile(container: mp4, duration: 7200, size: 9_000_000_000, video: video("hevc", "hvc1", w: 3840, h: 2160, .pq), audio: [eac3])
+    let hev1 = ProbedFile(container: mp4, duration: 7200, size: 9_000_000_000, video: video("hevc", "hev1", w: 3840, h: 2160, .pq), audio: [eac3])
+    check(hvc1.appleCanPlay(hardwareAV1: false), "HEVC stored as hvc1 in MP4: Apple's player")
+    check(!hev1.appleCanPlay(hardwareAV1: false) && hev1.showsPicture(hardwareAV1: false), "hev1 in MP4: mpv, picture shows")
+    let mkvFile = ProbedFile(container: mkv, duration: 7200, size: 1, video: video("h264", w: 1920, h: 1080), audio: [aac])
+    check(!mkvFile.appleCanPlay(hardwareAV1: true), "MKV always goes to mpv")
+    let mp4TrueHD = ProbedFile(container: mp4, duration: 7200, size: 1, video: video("h264", "avc1", w: 1920, h: 1080), audio: [truehd])
+    check(!mp4TrueHD.appleCanPlay(hardwareAV1: true), "MP4 with only TrueHD sound: mpv (Apple would be silent)")
+    let av1 = ProbedFile(container: mp4, duration: 7200, size: 1, video: video("av1", "av01", w: 3840, h: 2160), audio: [aac])
+    check(!av1.appleCanPlay(hardwareAV1: false) && !av1.showsPicture(hardwareAV1: false), "AV1 without a hardware decoder")
+    check(av1.appleCanPlay(hardwareAV1: true), "AV1 with a hardware decoder: Apple's player")
+
+    // Dolby Vision, from the real profile.
+    let p7 = ProbedFile(container: mkv, duration: 7200, size: 1, video: video("hevc", w: 3840, h: 2160, .pq, dv: 7, compat: 6), audio: [truehd])
+    check(!p7.showsPicture(hardwareAV1: true), "DV profile 7 in MKV loses (black screen risk)")
+    check(p7.hdrRank(saysHDR10Plus: false) == 5, "but it has an HDR10 base")
+    let p8 = ProbedFile(container: mkv, duration: 7200, size: 1, video: video("hevc", w: 3840, h: 2160, .pq, dv: 8, compat: 1), audio: [eac3])
+    check(p8.showsPicture(hardwareAV1: true) && p8.hdrRank(saysHDR10Plus: false) == 5, "DV profile 8 with HDR10 base: shows, top HDR")
+    let p5mkv = ProbedFile(container: mkv, duration: 7200, size: 1, video: video("hevc", w: 3840, h: 2160, .unknown, dv: 5, compat: 0), audio: [eac3])
+    check(!p5mkv.showsPicture(hardwareAV1: true) && p5mkv.hdrRank(saysHDR10Plus: false) == 2, "DV profile 5 in MKV: wrong colors in mpv")
+    let p5mp4 = ProbedFile(container: mp4, duration: 7200, size: 1, video: video("hevc", "dvh1", w: 3840, h: 2160, .unknown, dv: 5, compat: 0), audio: [eac3])
+    check(p5mp4.showsPicture(hardwareAV1: true), "DV profile 5 in MP4 (dvh1): Apple's player shows it")
+    check(hvc1.hdrRank(saysHDR10Plus: true) == 4 && hvc1.hdrRank(saysHDR10Plus: false) == 3, "HDR10, lifted to HDR10+ only by the description")
+    check(mkvFile.hdrRank(saysHDR10Plus: true) == 1, "an SDR file stays SDR whatever it says")
+    let unknownHDR = ProbedFile(container: mp4, duration: 7200, size: 1, video: video("hevc", "hvc1", w: 3840, h: 2160, .unknown), audio: [eac3])
+    check(unknownHDR.hdrRank(saysHDR10Plus: false) == nil, "a header that doesn't say leaves HDR to the description")
+
+    // Sound.
+    check(ProbedFile(container: mkv, duration: 1, size: 1, video: nil, audio: [truehd]).audioRank(labelRank: 6) == 10, "TrueHD + \"Atmos\" = TrueHD Atmos")
+    let dts = ProbedFile.Audio(codec: "dts", channels: 6, profile: nil)
+    check(ProbedFile(container: mkv, duration: 1, size: 1, video: nil, audio: [dts]).audioRank(labelRank: 7) == 7, "DTS + \"DTS-HD MA\" = DTS-HD MA")
+    check(ProbedFile(container: mkv, duration: 1, size: 1, video: nil, audio: [eac3]).audioRank(labelRank: 10) == 4, "a TrueHD claim on a DD+ file is ignored")
+    check(ProbedFile(container: mkv, duration: 1, size: 1, video: nil, audio: [aac, truehd]).channelsRank == 3, "the widest track counts")
+
+    // Size, frame and placeholder.
+    let cropped = ProbedFile(container: mkv, duration: 7200, size: 1, video: video("hevc", w: 3840, h: 1600), audio: [])
+    check(cropped.heightClass == 2160, "a cropped 3840x1600 film is 4K")
+    let clip = ProbedFile(container: mp4, duration: 29, size: 2_000_000, video: video("h264", "avc1", w: 1280, h: 720), audio: [aac])
+    check(clip.isPlaceholderClip(isTitle: true, isLive: false), "a 29-second clip is the debrid placeholder")
+
+    // Ranking: what the file is beats what it says.
+    let claims4K = stream("Torrentio\n4K HDR10 Remux TrueHD Atmos 7.1", "https://a.example/1.mkv", file: "Movie.2160p.Remux.mkv")
+    let modest = stream("Comet\n1080p WEB-DL DDP5.1", "https://b.example/2.mkv", file: "Movie.1080p.WEB-DL.mkv")
+    let really1080 = ProbedFile(container: mkv, duration: 7200, size: 3_000_000_000, video: video("h264", w: 1920, h: 1080), audio: [eac3])
+    let really4K = ProbedFile(container: mkv, duration: 7200, size: 20_000_000_000, video: video("hevc", w: 3840, h: 2160, .pq, dv: 8, compat: 1), audio: [eac3])
+    check(BestStream.pick([claims4K, modest]) == claims4K, "by descriptions alone the 4K claim wins")
+    let swapped: (StreamItem) -> ProbedFile? = { $0.url == claims4K.url ? really1080 : really4K }
+    check(BestStream.pick([claims4K, modest], probe: swapped) == modest, "when the files say otherwise, the real 4K file wins")
+    let onlyB: (StreamItem) -> ProbedFile? = { $0.url == modest.url ? really1080 : nil }
+    check(BestStream.pick([claims4K, modest], probe: onlyB) == modest, "a file that was opened and checked beats one that wasn't")
+    let p7Claim: (StreamItem) -> ProbedFile? = { $0.url == claims4K.url ? p7 : really1080 }
+    check(BestStream.pick([claims4K, modest], probe: p7Claim) == modest, "a real DV profile 7 file loses to one that shows its picture")
+    check(BestStream.isStrong(modest, target: 2160, probe: really4K) == true, "strong by the real 4K frame")
+}
+
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)
