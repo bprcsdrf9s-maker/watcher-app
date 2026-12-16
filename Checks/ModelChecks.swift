@@ -370,6 +370,9 @@ do {
     check(BestStream.pick([claims4K, modest], probe: swapped) == modest, "when the files say otherwise, the real 4K file wins")
     let onlyB: (StreamItem) -> ProbedFile? = { $0.url == modest.url ? really1080 : nil }
     check(BestStream.pick([claims4K, modest], probe: onlyB) == modest, "a file that was opened and checked beats one that wasn't")
+    let onlyP7: (StreamItem) -> ProbedFile? = { $0.url == claims4K.url ? p7 : nil }
+    check(BestStream.pick([claims4K, modest], probe: onlyP7) == modest, "a known picture risk loses to a compatible label")
+    check(BestStream.pick([claims4K], probe: onlyP7) == claims4K, "last remaining choice survives")
     let p7Claim: (StreamItem) -> ProbedFile? = { $0.url == claims4K.url ? p7 : really1080 }
     check(BestStream.pick([claims4K, modest], probe: p7Claim) == modest, "a real DV profile 7 file loses to one that shows its picture")
     check(BestStream.isStrong(modest, target: 2160, probe: really4K) == true, "strong by the real 4K frame")
@@ -432,6 +435,38 @@ do {
                                       ["source": "abcdefghijk", "type": "Clip"],
                                       ["source": "bad id", "type": "Trailer"]]])
     check(trailers.trailerIds == ["dQw4w9WgXcQ"], "trailer ids: deduped, clips and bad ids left out, got \(trailers.trailerIds)")
+}
+
+// Episode fallback, offline identity, size parsing, provider caches and alert rotation.
+do {
+    let series = meta(["id": "show", "type": "series", "name": "Series", "description": "Synopsis"])
+    let movie = meta(["id": "film", "type": "movie", "name": "Film", "description": "Synopsis"])
+    check(series.needsDetails && series.missingEpisodes, "keep looking after summary only")
+    check(!movie.needsDetails && !movie.missingEpisodes, "movie does not need episodes")
+    let extra = meta(["id": "show", "type": "series", "name": "Show",
+                      "videos": [["id": "pilot", "title": "Pilot", "overview": "First episode"]]])
+    let filled = series.filling(from: extra)
+    check(filled.videos.first?.id == "pilot" && filled.summary == "Synopsis", "merge a later episode list")
+    check(!filled.missingEpisodes && !filled.needsDetails, "complete episode stops fallback")
+    check(series.filling(from: series).missingEpisodes, "empty retry remains retryable")
+    let offline = StreamTarget.offline(meta: series, videoID: "pilot", season: nil, episode: nil, title: "Pilot")
+    let cut = StreamTarget.offline(meta: movie, videoID: "director-cut", season: nil, episode: nil, title: nil)
+    check(offline.videoId == "pilot" && offline.video != nil, "unnumbered episode offline")
+    check(cut.videoId == "director-cut" && cut.video == nil, "alternate movie id offline")
+    check(MediaRules.bytes(in: "2,5 GiB") == 2_684_354_560, "decimal comma")
+    check(MediaRules.bytes(in: "File 512 mb") == 536_870_912, "lowercase units")
+    check(MediaRules.bytes(in: "8589934592 GB") == nil, "Int64 overflow ignored")
+    check(MediaRules.bytes(in: String(repeating: "9", count: 350) + " GB") == nil, "infinite size ignored")
+    check(MediaRules.bytes(in: "0 MB") == nil, "zero is not a known size")
+    let first = MediaRules.badgeKey(type: "movie", videoID: "a", height: 1080, providers: ["p", "q"])
+    check(first != MediaRules.badgeKey(type: "movie", videoID: "a", height: 1080, providers: ["q", "p"]), "provider order")
+    check(first != MediaRules.badgeKey(type: "series", videoID: "a", height: 1080, providers: ["p", "q"]), "media type")
+    check(first != MediaRules.badgeKey(type: "movie", videoID: "a", height: 2160, providers: ["p", "q"]), "resolution")
+    let shows = (0..<81).map { String($0) }
+    let batches = [0, 40, 80].flatMap { MediaRules.alertBatch(shows, offset: $0) }
+    check(Set(batches) == Set(shows), "all 81 shows covered across three passes")
+    check(MediaRules.alertBatch([], offset: 1).isEmpty, "empty list")
+    check(MediaRules.alertBatch(["a", "b"], offset: 3) == ["b", "a"], "changed library size")
 }
 
 print("\(passes) passed, \(failures) failed")

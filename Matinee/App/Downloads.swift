@@ -23,14 +23,20 @@ struct DownloadItem: Codable, Identifiable, Hashable {
     /// The stream's own file name, which helps pick the player and find subtitles.
     let sourceFilename: String?
     let quality: String?
-    let profileId: String?
+    var profileId: String?
     let created: Date
+    var wifiOnly: Bool? = nil
     var expectedBytes: Int64
     var receivedBytes: Int64
     var state: State
     var error: String?
 
-    var isEpisode: Bool { videoId != metaId && (season != nil || episode != nil) }
+    var isEpisode: Bool { type == "series" || season != nil || episode != nil }
+
+    var offlineTarget: StreamTarget {
+        let meta = MetaItem(id: metaId, type: type, name: name, poster: poster, background: backdrop)
+        return .offline(meta: meta, videoID: videoId, season: season, episode: episode, title: episodeTitle)
+    }
 
     /// "S2 · E5 · The Long Night", or nil for a movie.
     var episodeLine: String? {
@@ -81,26 +87,35 @@ enum DownloadFiles {
     static func listedBytes(_ stream: StreamItem) -> Int64? {
         if let bytes = stream.videoSize, bytes > 0 { return bytes }
         let text = [stream.name ?? "", stream.details, stream.filename ?? ""].joined(separator: "\n")
-        guard let range = text.range(of: #"(\d+(?:[.,]\d+)?)\s?(GB|GiB|MB|MiB)"#, options: .regularExpression) else { return nil }
-        let match = String(text[range])
-        let number = Double(match.prefix { $0.isNumber || $0 == "." || $0 == "," }.replacingOccurrences(of: ",", with: ".")) ?? 0
-        let gigs = match.uppercased().contains("G")
-        return Int64(number * (gigs ? 1_073_741_824 : 1_048_576))
+        return MediaRules.bytes(in: text)
     }
 
     /// The file to download: the best 1080p-or-smaller file under 8 GB, else the smallest listed file under
     /// 20 GB, else the best match. A 4K remux (often 50 GB or more) is never picked by itself.
-    static func choose(_ streams: [StreamItem]) -> StreamItem? {
-        let pool = streams.filter { $0.isWorking && isDownloadable($0) }
-        let sized = pool.compactMap { s in listedBytes(s).map { (s, $0) } }
+    @MainActor static func choose(_ streams: [StreamItem]) -> StreamItem? {
+        let probes = ProbeCache.shared
+        let pool = streams.filter {
+            $0.isWorking && isDownloadable($0) && !probes.isUnplayable($0, isTitle: true, isLive: false)
+        }
+        func size(_ stream: StreamItem) -> Int64? {
+            if let bytes = probes.file(for: stream)?.size, bytes > 0 { return bytes }
+            return listedBytes(stream)
+        }
+        let sized = pool.compactMap { s in size(s).map { (s, $0) } }
         let fits = sized.filter { stream, bytes in
-            let height = BestStream.height(([stream.name ?? "", stream.details, stream.filename ?? ""]
+            let height = probes.file(for: stream)?.heightClass ?? BestStream.height(([stream.name ?? "", stream.details, stream.filename ?? ""]
                 .joined(separator: " ")).lowercased()) ?? 1080
             return bytes <= 8 * 1_073_741_824 && height <= 1080
         }.map(\.0)
-        if let best = BestStream.pick(fits) { return best }
+        if let best = BestStream.pick(fits, probe: { probes.file(for: $0) }) { return best }
         if let smallest = sized.filter({ $0.1 <= 20 * 1_073_741_824 }).min(by: { $0.1 < $1.1 }) { return smallest.0 }
-        return sized.isEmpty ? BestStream.pick(pool) : nil
+        // An unknown size is no evidence that a 4K remux will fit. Leave those to manual selection.
+        let unknown = pool.filter {
+            let label = [$0.name ?? "", $0.details, $0.filename ?? ""].joined(separator: " ").lowercased()
+            let height = probes.file(for: $0)?.heightClass ?? BestStream.height(label)
+            return size($0) == nil && (height ?? 1080) <= 1080 && !label.contains("remux")
+        }
+        return BestStream.pick(unknown, probe: { probes.file(for: $0) })
     }
 
     static func quality(_ stream: StreamItem) -> String? { StreamInfo(stream).resolution }
@@ -140,12 +155,13 @@ final class Downloads {
     /// At launch: reconnects to downloads that kept going while the app was closed.
     func reconnect() {
         let session = session
+        let existing = Set(items.filter { $0.state == .downloading }.map(\.id))
         session.getAllTasks { tasks in
             let running = Set(tasks.compactMap { $0.taskDescription?.split(separator: "|").first.map(String.init) })
             Task { @MainActor in
                 // One marked as downloading with nothing behind it was stopped (the app was removed from memory
                 // mid-download long ago, or the system dropped it): offer Retry.
-                for i in self.items.indices where self.items[i].state == .downloading && !running.contains(self.items[i].id) {
+                for i in self.items.indices where self.items[i].state == .downloading && existing.contains(self.items[i].id) && !running.contains(self.items[i].id) {
                     self.items[i].state = .failed
                     self.items[i].error = "Stopped before it finished."
                 }
@@ -156,29 +172,42 @@ final class Downloads {
 
     // MARK: Looking up
 
-    func item(forVideo videoId: String) -> DownloadItem? {
-        items.first { $0.videoId == videoId }
+    func detachFiles(for profile: String) {
+        for i in items.indices where items[i].profileId == profile { items[i].profileId = nil }
+        save()
     }
 
-    func completed(forVideo videoId: String) -> DownloadItem? {
-        items.first { $0.videoId == videoId && $0.state == .done }
+    func visibleItems(for profile: String?) -> [DownloadItem] {
+        guard let profile else { return [] }
+        return items.filter { $0.profileId == profile }
     }
 
-    var usedBytes: Int64 { items.filter { $0.state == .done }.reduce(0) { $0 + $1.receivedBytes } }
+    func item(forVideo videoId: String, profile: String?) -> DownloadItem? {
+        guard let profile else { return nil }
+        return items.first { $0.profileId == profile && $0.videoId == videoId }
+    }
+
+    func completed(forVideo videoId: String, profile: String?) -> DownloadItem? {
+        guard let item = item(forVideo: videoId, profile: profile), item.state == .done else { return nil }
+        guard FileManager.default.fileExists(atPath: DownloadFiles.url(item.fileName).path) else { return nil }
+        return item
+    }
 
     // MARK: Starting
 
     /// Finds a good file for `target` (1080p or smaller, under 8 GB when the addons list sizes) and downloads it.
-    func download(_ target: StreamTarget, model: AppModel) async {
-        if let existing = item(forVideo: target.videoId), existing.state != .failed {
+    func download(_ target: StreamTarget, model: AppModel, replacing id: String? = nil) async {
+        if let existing = item(forVideo: target.videoId, profile: model.activeProfileId), existing.state != .failed {
             model.notice = existing.state == .done ? "Already downloaded." : "Already downloading."
             return
         }
-        guard !model.addons.isEmpty else { return }
+        guard let account = model.currentAccount, !model.addons.isEmpty else { return }
         model.notice = "Finding a file to download…"
         let streams = StreamsModel()
         await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, account.key == model.currentAccount?.key,
+              account.profileId == model.activeProfileId else { return }
+        if let id, !items.contains(where: { $0.id == id && $0.state == .failed }) { return }
         guard let stream = DownloadFiles.choose(streams.groups.flatMap(\.streams)) else {
             model.notice = "No file to download for this one right now."
             return
@@ -188,28 +217,30 @@ final class Downloads {
 
     /// Downloads this stream's file (the stream list's Download).
     func start(_ stream: StreamItem, for target: StreamTarget, model: AppModel) {
-        guard let url = stream.playURL, DownloadFiles.isDownloadable(stream) else {
+        guard model.isSignedIn, model.activeProfileId != nil,
+              let url = stream.playURL, DownloadFiles.isDownloadable(stream) else {
             model.notice = "This stream can't be downloaded. Try another one."
             return
         }
-        if let old = item(forVideo: target.videoId) {
+        if let old = item(forVideo: target.videoId, profile: model.activeProfileId) {
             guard old.state == .failed else {
                 model.notice = old.state == .done ? "Already downloaded." : "Already downloading."
                 return
             }
-            remove(old)
         }
-        let expected = DownloadFiles.listedBytes(stream) ?? 0
+        let measured = ProbeCache.shared.file(for: stream)?.size ?? 0
+        let expected = measured > 0 ? measured : (DownloadFiles.listedBytes(stream) ?? 0)
         if expected > 0, let free = DownloadFiles.freeBytes, expected > free - 1_073_741_824 {
             let need = ByteCountFormatter.string(fromByteCount: expected, countStyle: .file)
             let have = ByteCountFormatter.string(fromByteCount: max(0, free), countStyle: .file)
             model.notice = "Not enough space: this file is \(need) and \(have) is free."
             return
         }
+        if let old = item(forVideo: target.videoId, profile: model.activeProfileId) { remove(old) }
         let id = UUID().uuidString
         let source = stream.filename ?? url.lastPathComponent
         var ext = (source as NSString).pathExtension.lowercased()
-        if ext.isEmpty || ext.count > 4 { ext = "mkv" }
+        if ext.isEmpty || ext.count > 4 || !ext.allSatisfy({ $0.isLetter || $0.isNumber }) { ext = "mkv" }
         let video = target.video
         let item = DownloadItem(
             id: id, metaId: target.meta.id, type: target.meta.type, name: target.meta.name,
@@ -217,6 +248,7 @@ final class Downloads {
             season: video?.season, episode: video?.episode, episodeTitle: video?.title,
             fileName: "\(id).\(ext)", sourceFilename: stream.filename, quality: DownloadFiles.quality(stream),
             profileId: model.activeProfileId, created: Date(),
+            wifiOnly: UserDefaults.standard.bool(forKey: Self.wifiOnlyKey),
             expectedBytes: expected, receivedBytes: 0, state: .downloading, error: nil)
         items.insert(item, at: 0)
         save()
@@ -240,7 +272,9 @@ final class Downloads {
     private func begin(_ item: DownloadItem, url: URL, headers: [String: String]) {
         var request = URLRequest(url: url)
         for (name, value) in headers where !name.isEmpty { request.setValue(value, forHTTPHeaderField: name) }
-        request.allowsExpensiveNetworkAccess = !UserDefaults.standard.bool(forKey: Self.wifiOnlyKey)
+        let allowCellular = !UserDefaults.standard.bool(forKey: Self.wifiOnlyKey)
+        request.allowsCellularAccess = allowCellular
+        request.allowsExpensiveNetworkAccess = allowCellular
         let task = session.downloadTask(with: request)
         task.taskDescription = "\(item.id)|\(item.fileName)"
         task.resume()
@@ -248,9 +282,13 @@ final class Downloads {
 
     /// Tries a stopped download again: from where it stopped when possible, else with a fresh link.
     func retry(_ item: DownloadItem, model: AppModel) {
-        guard let i = items.firstIndex(where: { $0.id == item.id }) else { return }
+        guard item.profileId == model.activeProfileId, model.isSignedIn,
+              let i = items.firstIndex(where: { $0.id == item.id }), items[i].state == .failed else { return }
         let resumeFile = DownloadFiles.url(item.id + ".resume")
-        if let data = try? Data(contentsOf: resumeFile) {
+        // Respect Wi-Fi-only when retrying a request that originally allowed cellular.
+        let requiresWiFi = UserDefaults.standard.bool(forKey: Self.wifiOnlyKey)
+        if item.wifiOnly == requiresWiFi,
+           let data = try? Data(contentsOf: resumeFile) {
             try? FileManager.default.removeItem(at: resumeFile)
             items[i].state = .downloading
             items[i].error = nil
@@ -260,11 +298,11 @@ final class Downloads {
             task.resume()
             return
         }
-        // Debrid links expire: find the file again.
-        let meta = MetaItem(id: item.metaId, type: item.type, name: item.name, poster: item.poster, background: item.backdrop)
-        let video = item.isEpisode ? Video(id: item.videoId, title: item.episodeTitle ?? "", season: item.season, episode: item.episode) : nil
-        remove(item)
-        Task { await download(StreamTarget(meta: meta, video: video), model: model) }
+        // Keep the failed row until a valid replacement is ready.
+        Task {
+            guard item.profileId == model.activeProfileId, items.contains(where: { $0.id == item.id }) else { return }
+            await download(item.offlineTarget, model: model, replacing: item.id)
+        }
     }
 
     func remove(_ item: DownloadItem) {
@@ -273,6 +311,7 @@ final class Downloads {
         }
         try? FileManager.default.removeItem(at: DownloadFiles.url(item.fileName))
         try? FileManager.default.removeItem(at: DownloadFiles.url(item.id + ".resume"))
+        lastProgress[item.id] = nil
         items.removeAll { $0.id == item.id }
         save()
     }
@@ -280,10 +319,13 @@ final class Downloads {
     // MARK: Playing
 
     func play(_ item: DownloadItem, model: AppModel, restart: Bool = false) {
-        guard item.state == .done else { return }
-        let meta = MetaItem(id: item.metaId, type: item.type, name: item.name, poster: item.poster, background: item.backdrop)
-        let video = item.isEpisode ? Video(id: item.videoId, title: item.episodeTitle ?? "", season: item.season, episode: item.episode) : nil
-        let target = StreamTarget(meta: meta, video: video)
+        guard item.state == .done, item.profileId == model.activeProfileId, model.isSignedIn else { return }
+        guard FileManager.default.fileExists(atPath: DownloadFiles.url(item.fileName).path) else {
+            finished(item.id, bytes: nil, error: "File missing.")
+            return
+        }
+        let target = item.offlineTarget
+        let meta = target.meta
         let addons = model.addons, type = item.type, videoId = item.videoId
         let filename = item.sourceFilename, size = item.expectedBytes
         var request = PlaybackRequest(url: DownloadFiles.url(item.fileName), title: item.name, subtitle: target.subtitle,
@@ -304,11 +346,10 @@ final class Downloads {
     fileprivate func progress(_ id: String, written: Int64, expected: Int64) {
         let now = Date()
         if let last = lastProgress[id], now.timeIntervalSince(last) < 0.5 { return }
+        guard let i = items.firstIndex(where: { $0.id == id }), items[i].state == .downloading else { return }
         lastProgress[id] = now
-        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
         items[i].receivedBytes = written
         if expected > 0 { items[i].expectedBytes = expected }
-        if items[i].state != .downloading { items[i].state = .downloading; items[i].error = nil }
     }
 
     fileprivate func finished(_ id: String, bytes: Int64?, error: String?) {
@@ -364,19 +405,27 @@ final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked S
             }
         }
         let result = problem
-        Task { @MainActor in Downloads.shared.finished(id, bytes: size, error: result) }
+        Task { @MainActor in
+            guard Downloads.shared.items.contains(where: { $0.id == id }) else {
+                if result == nil { try? FileManager.default.removeItem(at: DownloadFiles.url(file)) }
+                return
+            }
+            Downloads.shared.finished(id, bytes: size, error: result)
+        }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error, let id = parts(task)?.id else { return }
         let nsError = error as NSError
         let resume = nsError.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
-        // Cancelled by Delete: nothing to report.
-        if nsError.code == NSURLErrorCancelled && resume == nil { return }
-        if let resume { try? resume.write(to: DownloadFiles.url(id + ".resume")) }
+        // A deleted row is ignored below. A system cancellation of an existing job should offer Retry.
         let message = nsError.code == NSURLErrorNotConnectedToInternet || nsError.code == NSURLErrorNetworkConnectionLost
             ? "The connection dropped." : "The download stopped."
-        Task { @MainActor in Downloads.shared.finished(id, bytes: nil, error: message) }
+        Task { @MainActor in
+            guard Downloads.shared.items.contains(where: { $0.id == id }) else { return }
+            if let resume { try? resume.write(to: DownloadFiles.url(id + ".resume")) }
+            Downloads.shared.finished(id, bytes: nil, error: message)
+        }
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

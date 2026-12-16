@@ -14,6 +14,13 @@ enum EpisodeAlerts {
     private static let seenKey = "watcher.episodeAlerts.seen"
     private static let lastCheckKey = "watcher.episodeAlerts.lastCheck"
 
+    private static var currentProfile: String? { ProfileStore.activeId ?? ProfileStore.load().first?.id }
+    static func clearHistory(for profile: String) {
+        for key in [seenKey + "." + profile, seenKey + "." + profile + ".offset", lastCheckKey + "." + profile] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+    }
+
     static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
 
     /// At launch (before it finishes), so iOS can wake the app for the check.
@@ -23,7 +30,7 @@ enum EpisodeAlerts {
             schedule()
             let work = Task {
                 await check()
-                refresh.setTaskCompleted(success: true)
+                refresh.setTaskCompleted(success: !Task.isCancelled)
             }
             refresh.expirationHandler = { work.cancel() }
         }
@@ -43,7 +50,8 @@ enum EpisodeAlerts {
     /// When the app opens: catch up if the background checks haven't run for a while.
     static func checkIfDue() {
         guard enabled else { return }
-        let last = UserDefaults.standard.object(forKey: lastCheckKey) as? Date ?? .distantPast
+        guard let profile = currentProfile else { return }
+        let last = UserDefaults.standard.object(forKey: lastCheckKey + "." + profile) as? Date ?? .distantPast
         guard Date().timeIntervalSince(last) > 6 * 3600 else { return }
         Task.detached(priority: .utility) { await check() }
     }
@@ -53,29 +61,38 @@ enum EpisodeAlerts {
         guard enabled else { return }
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         guard [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus) else { return }
-        UserDefaults.standard.set(Date(), forKey: lastCheckKey)
-        let profile = ProfileStore.activeId ?? ProfileStore.load().first?.id
-        let suffix = profile.map { "-\($0).json" } ?? ".json"
+        guard let profile = currentProfile, !Task.isCancelled else { return }
+        let suffix = "-\(profile).json"
+        let history = seenKey + "." + profile
+        let cursor = history + ".offset"
         guard let libraryData = DiskCache.read("library" + suffix),
               let rows = try? JSONSerialization.jsonObject(with: libraryData) as? [[String: Any]],
               let addonData = DiskCache.read("addons" + suffix) else { return }
         let addons = StremioAPI.decodeAddons(addonData)
         let shows = rows.compactMap(LibraryEntry.init)
             .filter { $0.isInLibrary && $0.type == "series" }
-            .prefix(40)
         guard !shows.isEmpty, !addons.isEmpty else { return }
 
-        var seen = UserDefaults.standard.dictionary(forKey: seenKey) as? [String: String] ?? [:]
+        var seen = UserDefaults.standard.dictionary(forKey: history) as? [String: String] ?? [:]
         let now = Date()
         // Four shows at a time: iOS gives a background check about 30 seconds.
-        var queue = Array(shows.map(\.id))
+        let ids = shows.map(\.id)
+        let offset = max(0, UserDefaults.standard.integer(forKey: cursor)) % ids.count
+        var queue = MediaRules.alertBatch(ids, offset: offset)
+        var started = 0
         await withTaskGroup(of: (String, MetaItem?).self) { group in
             for _ in 0..<min(4, queue.count) {
                 let id = queue.removeFirst()
+                started += 1
                 group.addTask { (id, await AddonClient.meta(addons: addons, type: "series", id: id)) }
             }
             while let (id, meta) = await group.next() {
-                if !Task.isCancelled, !queue.isEmpty {
+                guard !Task.isCancelled, enabled, profile == currentProfile else {
+                    group.cancelAll()
+                    break
+                }
+                if !queue.isEmpty {
+                    started += 1
                     let nextId = queue.removeFirst()
                     group.addTask { (nextId, await AddonClient.meta(addons: addons, type: "series", id: nextId)) }
                 }
@@ -85,13 +102,17 @@ enum EpisodeAlerts {
                 // First look at this show: just remember where it is.
                 guard let before, before != newest.id, let released = newest.releasedDate,
                       now.timeIntervalSince(released) < 4 * 86_400 else { continue }
-                await notify(meta, episode: newest)
+                await notify(meta, episode: newest, profile: profile)
             }
         }
-        UserDefaults.standard.set(seen, forKey: seenKey)
+        UserDefaults.standard.set(seen, forKey: history)
+        UserDefaults.standard.set((offset + started) % ids.count, forKey: cursor)
+        if !Task.isCancelled, enabled, profile == currentProfile {
+            UserDefaults.standard.set(Date(), forKey: lastCheckKey + "." + profile)
+        }
     }
 
-    private static func notify(_ meta: MetaItem, episode: Video) async {
+    private static func notify(_ meta: MetaItem, episode: Video, profile: String) async {
         let content = UNMutableNotificationContent()
         content.title = meta.name
         let name = episode.title.trimmingCharacters(in: .whitespaces)
@@ -109,7 +130,8 @@ enum EpisodeAlerts {
                 content.attachments = [attachment]
             }
         }
-        let request = UNNotificationRequest(identifier: "\(meta.id)|\(episode.id)", content: content, trigger: nil)
+        guard !Task.isCancelled, enabled, currentProfile == profile else { return }
+        let request = UNNotificationRequest(identifier: "\(profile)|\(meta.id)|\(episode.id)", content: content, trigger: nil)
         try? await UNUserNotificationCenter.current().add(request)
     }
 

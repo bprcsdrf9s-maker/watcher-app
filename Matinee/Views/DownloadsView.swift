@@ -6,15 +6,25 @@ struct DownloadsView: View {
     @AppStorage(Downloads.wifiOnlyKey) private var wifiOnly = true
     private var downloads: Downloads { Downloads.shared }
 
+    private var visible: [DownloadItem] { downloads.visibleItems(for: model.activeProfileId) }
+    @State private var confirmCleanup = false
+    private var unassigned: [DownloadItem] {
+        let owners = Set(model.profiles.map(\.id))
+        return downloads.items.filter { item in
+            guard let owner = item.profileId else { return true }
+            return !owners.contains(owner)
+        }
+    }
+
     var body: some View {
         List {
-            if downloads.items.isEmpty {
+            if visible.isEmpty {
                 EmptyStateView(symbol: "arrow.down.circle", title: "No downloads yet",
                                message: "On a movie's page, open ••• and choose Download. For a show, press and hold an episode. Downloads play without internet.")
                     .listRowBackground(Color.clear)
             } else {
                 Section {
-                    ForEach(downloads.items) { item in
+                    ForEach(visible) { item in
                         DownloadRow(item: item)
                             .contentShape(Rectangle())
                             .onTapGesture { tap(item) }
@@ -46,9 +56,19 @@ struct DownloadsView: View {
             }
 
             Section {
+                if !unassigned.isEmpty {
+                    Button("Remove unassigned downloads…", role: .destructive) { confirmCleanup = true }
+                        .confirmationDialog("Delete offline files with no current profile?", isPresented: $confirmCleanup) {
+                            Button("Delete unassigned files", role: .destructive) {
+                                for item in unassigned { downloads.remove(item) }
+                            }
+                        } message: {
+                            Text("This removes local copies from removed profiles or older installs. You will need to download them again.")
+                        }
+                }
                 Toggle("Download on Wi-Fi Only", isOn: $wifiOnly)
             } footer: {
-                Text("Watcher picks a 1080p-or-smaller file under 8 GB when your addons list sizes. Downloads keep going when you leave the app. Changing Wi-Fi Only applies to downloads you start afterward.")
+                Text("Watcher prefers 1080p or lower up to 8 GB. It may select a file up to 20 GB or one without a listed size. Downloads keep going when you leave the app. Changing Wi-Fi Only applies to downloads you start afterward.")
             }
         }
         .listStyle(.insetGrouped)
@@ -58,7 +78,8 @@ struct DownloadsView: View {
     }
 
     private var storageLine: String {
-        let used = ByteCountFormatter.string(fromByteCount: downloads.usedBytes, countStyle: .file)
+        let total = visible.filter { $0.state == .done }.reduce(Int64(0)) { $0 + $1.receivedBytes }
+        let used = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
         guard let free = DownloadFiles.freeBytes else { return "Using \(used)" }
         return "Using \(used) · \(ByteCountFormatter.string(fromByteCount: free, countStyle: .file)) free on this device"
     }

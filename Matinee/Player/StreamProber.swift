@@ -50,10 +50,13 @@ enum StreamProber {
         av_dict_set(&options, "timeout", microseconds, 0)
         av_dict_set(&options, "user_agent", "libmpv", 0)   // what mpv sends when it plays the same link
         av_dict_set(&options, "reconnect", "0", 0)
-        // As mpv opens the same link (its tls-verify is off by default). On iPhone, iPad and Apple TV, FFmpeg has
-        // no certificate store to check against, so with checking on every https link failed at once and no
-        // file was ever read: no quality badges, and Best Match fell back to the descriptions.
-        av_dict_set(&options, "tls_verify", "0", 0)
+        // The shared iOS/tvOS resource supplies roots to builds without a system trust store.
+        guard let roots = Bundle.main.path(forResource: "WatcherRoots", ofType: "txt"),
+              av_dict_set(&options, "tls_verify", "1", 0) >= 0,
+              av_dict_set(&options, "ca_file", roots, 0) >= 0 else {
+            avformat_free_context(context)
+            return .unknown
+        }
         if !headers.isEmpty {
             let lines = headers.map { "\($0.key): \($0.value)\r\n" }.joined()
             av_dict_set(&options, "headers", lines, 0)
@@ -139,20 +142,30 @@ enum StreamProber {
 final class ProbeCache {
     static let shared = ProbeCache()
 
-    private var outcomes: [URL: ProbeOutcome] = [:]
-    private var running: [URL: Task<ProbeOutcome, Never>] = [:]
+    /// A single URL may require different headers for different providers.
+    private struct RequestKey: Hashable {
+        let url: URL
+        let headers: [String: String]
+        init?(_ stream: StreamItem) {
+            guard let url = stream.playURL else { return nil }
+            self.url = url
+            headers = stream.requestHeaders
+        }
+    }
+    private var outcomes: [RequestKey: ProbeOutcome] = [:]
+    private var running: [RequestKey: Task<ProbeOutcome, Never>] = [:]
     private let gate = DispatchSemaphore(value: 4)
     private let queue = DispatchQueue(label: "watcher.probe", qos: .userInitiated, attributes: .concurrent)
 
     /// The file's contents, once it has been read.
     func file(for stream: StreamItem) -> ProbedFile? {
-        stream.playURL.flatMap { outcomes[$0]?.file }
+        RequestKey(stream).flatMap { outcomes[$0]?.file }
     }
 
     /// Opening the file showed it can't play: a dead link, or a debrid "not cached yet" clip where the movie
     /// or episode should be.
     func isUnplayable(_ stream: StreamItem, isTitle: Bool, isLive: Bool) -> Bool {
-        guard let url = stream.playURL, let outcome = outcomes[url] else { return false }
+        guard let key = RequestKey(stream), let outcome = outcomes[key] else { return false }
         switch outcome {
         case .unplayable: return true
         case let .file(f): return f.isPlaceholderClip(isTitle: isTitle, isLive: isLive)
@@ -161,23 +174,23 @@ final class ProbeCache {
     }
 
     func isChecked(_ stream: StreamItem) -> Bool {
-        stream.playURL.map { outcomes[$0] != nil } ?? true
+        RequestKey(stream).map { outcomes[$0] != nil } ?? true
     }
 
-    private var retried: Set<URL> = []
+    private var retried: Set<RequestKey> = []
 
     /// Reads that ran out of time (a debrid link still being fetched on the service's side) are tried once
     /// more, with longer to answer. Waits up to `timeout`.
     func recheckSlow(_ streams: [StreamItem], timeout: TimeInterval) async {
         let slow = streams.filter { stream in
-            guard let url = stream.playURL else { return false }
-            return outcomes[url] == .unknown && running[url] == nil && !retried.contains(url)
+            guard let key = RequestKey(stream) else { return false }
+            return outcomes[key] == .unknown && running[key] == nil && !retried.contains(key)
         }
         guard !slow.isEmpty else { return }
         for stream in slow {
-            guard let url = stream.playURL else { continue }
-            retried.insert(url)
-            outcomes[url] = nil
+            guard let key = RequestKey(stream) else { continue }
+            retried.insert(key)
+            outcomes[key] = nil
         }
         start(slow, timeout: timeout)
         await check(slow, upTo: timeout + 1)
@@ -186,10 +199,10 @@ final class ProbeCache {
     /// Starts reading the files not read yet (no waiting).
     func start(_ streams: [StreamItem], timeout: TimeInterval = 6) {
         for stream in streams {
-            guard let url = stream.playURL, outcomes[url] == nil, running[url] == nil else { continue }
-            let headers = stream.requestHeaders
+            guard let key = RequestKey(stream), outcomes[key] == nil, running[key] == nil else { continue }
+            let url = key.url, headers = key.headers
             let gate = gate, queue = queue
-            running[url] = Task { [weak self] in
+            running[key] = Task { [weak self] in
                 let outcome = await withCheckedContinuation { (done: CheckedContinuation<ProbeOutcome, Never>) in
                     queue.async {
                         gate.wait()
@@ -198,8 +211,8 @@ final class ProbeCache {
                         done.resume(returning: result)
                     }
                 }
-                self?.outcomes[url] = outcome
-                self?.running[url] = nil
+                self?.outcomes[key] = outcome
+                self?.running[key] = nil
                 return outcome
             }
         }
@@ -211,7 +224,7 @@ final class ProbeCache {
         start(streams)
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline, !Task.isCancelled,
-              streams.contains(where: { $0.playURL.map { running[$0] != nil } ?? false }) {
+              streams.contains(where: { RequestKey($0).map { running[$0] != nil } ?? false }) {
             try? await Task.sleep(for: .milliseconds(100))
         }
     }
@@ -224,31 +237,36 @@ final class ProbeCache {
 final class TitleQuality {
     static let shared = TitleQuality()
 
-    private var known: [String: [String]] = [:]
+    private var known: [String: (badges: [String], at: TimeInterval)] = [:]
     private var running: [String: Task<[String], Never>] = [:]
 
     private static let storeKey = "watcher.qualityBadges"
     private static let keepFor: TimeInterval = 3 * 86_400
 
     /// The same video can pick a 4K file on Wi-Fi and a 1080p one on cellular data.
-    private func key(_ target: StreamTarget) -> String { "\(target.videoId)|\(BestStream.targetHeight)" }
+    func key(_ target: StreamTarget, addons: [AddonDescriptor]) -> String {
+        MediaRules.badgeKey(type: target.meta.type, videoID: target.videoId,
+                            height: BestStream.targetHeight, providers: addons.map(\.transportUrl))
+    }
 
     /// Badges already worked out for this video (this session or the last few days), without looking anything up.
-    func remembered(for target: StreamTarget) -> [String]? {
-        let key = key(target)
-        if let done = known[key] { return done }
+    func remembered(for target: StreamTarget, addons: [AddonDescriptor]) -> [String]? {
+        let key = key(target, addons: addons)
+        let now = Date().timeIntervalSince1970
+        if let done = known[key], now >= done.at, now - done.at < Self.keepFor { return done.badges }
+        known[key] = nil
         guard let line = (UserDefaults.standard.dictionary(forKey: Self.storeKey) as? [String: String])?[key],
               let bar = line.firstIndex(of: "|"), let at = Double(line[..<bar]),
-              Date().timeIntervalSince1970 - at < Self.keepFor else { return nil }
+              now >= at, now - at < Self.keepFor else { return nil }
         let badges = line[line.index(after: bar)...].split(separator: ",").map(String.init)
         guard !badges.isEmpty else { return nil }
-        known[key] = badges
+        known[key] = (badges, at)
         return badges
     }
 
     private func remember(_ badges: [String], key: String) {
-        known[key] = badges
         let now = Date().timeIntervalSince1970
+        known[key] = (badges, now)
         var all = UserDefaults.standard.dictionary(forKey: Self.storeKey) as? [String: String] ?? [:]
         all = all.filter { _, line in
             guard let bar = line.firstIndex(of: "|"), let at = Double(line[..<bar]) else { return false }
@@ -261,8 +279,8 @@ final class TitleQuality {
 
     func badges(for target: StreamTarget, addons: [AddonDescriptor]) async -> [String] {
         guard !target.meta.isLive, !addons.isEmpty else { return [] }
-        if let done = remembered(for: target) { return done }
-        let key = key(target)
+        if let done = remembered(for: target, addons: addons) { return done }
+        let key = key(target, addons: addons)
         if let task = running[key] { return await task.value }
         let task = Task { () -> [String] in
             // Shared with Play: the streams looked up here are the ones Play starts from. If Play or the stream
@@ -300,7 +318,7 @@ final class TitleQuality {
         running[key] = task
         let result = await task.value
         running[key] = nil
-        if !result.isEmpty { remember(result, key: key) }
+        if !result.isEmpty, self.key(target, addons: addons) == key { remember(result, key: key) }
         return result
     }
 }

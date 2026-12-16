@@ -1,0 +1,48 @@
+name: Verify review branch
+
+# Compiles and checks a review/* branch on a Mac. Never publishes a release.
+on:
+  push:
+    branches: ['review/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Swift model checks
+        run: |
+          set -o pipefail
+          bash Checks/run.sh | tee model-results.log || true
+          grep "FAIL" model-results.log | sed 's/^/::error::/' || true
+          tail -1 model-results.log | sed 's/^/::notice::Checks: /'
+          grep -qE '^[0-9]+ passed, 0 failed$' model-results.log
+
+      - name: Build iPhone/iPad and Apple TV
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          bash ci/build.sh || { grep -E "error:" build.log | sed "s|$PWD/||" | sort -u | head -40 | sed 's/^/::error::/'; exit 1; }
+          if [ -f tvos-errors.txt ]; then sed 's/^/::error::tvOS /' tvos-errors.txt | head -40; fi
+          test -s Watcher.ipa
+          test -s Watcher-AppleTV-Xcode.zip || { echo "::error::Apple TV build missing"; exit 1; }
+
+      - name: Certificate bundle is packaged in both apps
+        run: |
+          for platform in iphoneos appletvos; do
+            app="build/Build/Products/Release-$platform/Matinee.app"
+            [ -d "$app" ] || app=$(find build -path "*Release-$platform/*.app" -maxdepth 5 | head -1)
+            cmp Matinee/App/WatcherRoots.txt "$app/WatcherRoots.txt" || { echo "::error::WatcherRoots.txt missing in $platform app"; exit 1; }
+            echo "::notice::WatcherRoots.txt packaged in $platform app"
+          done

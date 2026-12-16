@@ -227,6 +227,9 @@ final class AppModel {
         UserDefaults.standard.removeObject(forKey: "watcher.favorites." + id)
         NotInterested.clear(profile: id)
         LocalResume.clear(profile: id)
+        #if os(iOS)
+        EpisodeAlerts.clearHistory(for: id)
+        #endif
         profiles.removeAll { $0.id == id }
         ProfileStore.save(profiles)
         if activeProfileId == id {
@@ -314,6 +317,10 @@ final class AppModel {
             UserDefaults.standard.removeObject(forKey: "watcher.favorites." + profileId)
             NotInterested.clear(profile: profileId)
             LocalResume.clear(profile: profileId)
+            #if os(iOS)
+            Downloads.shared.detachFiles(for: profileId)
+            EpisodeAlerts.clearHistory(for: profileId)
+            #endif
             if profileId == activeProfileId { setLibrary([]) }
         }
         profiles[i].email = account.email

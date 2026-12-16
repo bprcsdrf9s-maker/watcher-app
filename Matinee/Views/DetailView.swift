@@ -28,7 +28,7 @@ struct DetailView: View {
         // Whatever starts now replaces an Instant Play that was waiting on Check Again.
         waitingForSchedule = false
         // Downloaded: plays from the device straight away, with or without internet.
-        if let local = Downloads.shared.completed(forVideo: choice.videoId) {
+        if let local = Downloads.shared.completed(forVideo: choice.videoId, profile: model.activeProfileId) {
             Downloads.shared.play(local, model: model, restart: fromStart)
             return
         }
@@ -263,13 +263,14 @@ struct DetailView: View {
     private var badgeKey: String? {
         guard loaded, !current.isLive, !current.isSportsEvent, kickoff == nil,
               !current.hasEpisodes || resumeVideo != nil else { return nil }
-        return primaryTarget.videoId
+        guard !current.missingEpisodes, !model.addons.isEmpty else { return nil }
+        return TitleQuality.shared.key(primaryTarget, addons: model.addons)
     }
 
     private func loadBadges() async {
         guard badgeKey != nil else { badges = []; return }
-        // Seen before: at once.
-        if let hit = TitleQuality.shared.remembered(for: primaryTarget) {
+        badges = []
+        if let hit = TitleQuality.shared.remembered(for: primaryTarget, addons: model.addons) {
             badges = hit
             return
         }
@@ -389,10 +390,10 @@ struct DetailView: View {
             }
             if !loaded {
                 ProgressView().padding(.top, 8)
-            } else if meta == nil {
+            } else if needsRetry {
                 // Nothing loaded (often the episode list too): say so and offer another try.
                 HStack(spacing: 14) {
-                    Label("Full details are unavailable right now.", systemImage: "exclamationmark.triangle")
+                    Label(current.missingEpisodes ? "Episodes are unavailable right now." : "Full details are unavailable right now.", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.secondary)
                     Button(retrying ? "Loading…" : "Try Again") {
                         Task { await retryDetails() }
@@ -441,7 +442,7 @@ struct DetailView: View {
                         EpisodeRow(video: video,
                                    progress: savedEpisode == video.id ? entry?.progress : nil,
                                    regular: sizing.regular, thumbWidth: thumbWidth,
-                                   download: Downloads.shared.item(forVideo: video.id))
+                                   download: Downloads.shared.item(forVideo: video.id, profile: model.activeProfileId))
                     }
                     .buttonStyle(.plain)
                     .contextMenu {
@@ -471,7 +472,7 @@ struct DetailView: View {
     /// Download, or Remove Download once it's on the device (or on its way).
     @ViewBuilder
     private func downloadButton(for choice: StreamTarget, label: String) -> some View {
-        if let existing = Downloads.shared.item(forVideo: choice.videoId), existing.state != .failed {
+        if let existing = Downloads.shared.item(forVideo: choice.videoId, profile: model.activeProfileId), existing.state != .failed {
             Button(role: .destructive) { Downloads.shared.remove(existing) } label: {
                 Label(existing.state == .done ? "Remove Download" : "Cancel Download", systemImage: "trash")
             }
@@ -545,14 +546,17 @@ struct DetailView: View {
         }
     }
 
-    /// Loads the details again after they failed, so the episodes and Play appear without leaving the page.
+    private var needsRetry: Bool { meta == nil || current.missingEpisodes }
+
+    /// Retain the summary if another attempt has no episode list.
     private func retryDetails() async {
-        guard meta == nil, !retrying else { return }
+        guard needsRetry, !retrying else { return }
         retrying = true
         defer { retrying = false }
         var found = await AddonClient.meta(addons: model.addons, type: preview.type, id: preview.id)
-        guard !Task.isCancelled, found != nil, meta == nil else { return }
-        let merged = WatcherEvent.merged(found?.event, preview.event)
+        guard !Task.isCancelled, found != nil, needsRetry else { return }
+        if preview.type == "series" { found = found?.filling(from: current) }
+        let merged = WatcherEvent.merged(found?.event, meta?.event ?? preview.event)
         found?.event = merged
         meta = found
         if let meta { TitleDetails.shared.remember(meta) }
@@ -620,6 +624,7 @@ struct DetailView: View {
             var found = await AddonClient.meta(addons: model.addons, type: preview.type, id: base)
             // Keep what the card knew (a game's start time) when the details leave it out.
             let event = WatcherEvent.merged(found?.event, preview.event)
+            if preview.type == "series" { found = found?.filling(from: current) }
             found?.event = event
             meta = found
             if let meta { TitleDetails.shared.remember(meta) }

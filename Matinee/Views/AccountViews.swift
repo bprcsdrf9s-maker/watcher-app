@@ -250,7 +250,7 @@ struct SettingsView: View {
             Section {
                 NavigationLink(value: Route.downloads) {
                     LabeledContent {
-                        let count = Downloads.shared.items.filter { $0.state == .done }.count
+                        let count = Downloads.shared.visibleItems(for: model.activeProfileId).filter { $0.state == .done }.count
                         if count > 0 { Text("\(count)") }
                     } label: {
                         Label("Downloads", systemImage: "arrow.down.circle")

@@ -8,21 +8,14 @@ import UIKit
 /// Picks the stream "Play Best Match" plays.
 ///
 /// When a file has been opened (`ProbedFile`), what it really contains decides: its frame size, codec and
-/// storage, Dolby Vision profile, HDR transfer, sound codec and channels, and size. Files that were opened
-/// and checked beat files that weren't; a dead link or a debrid "not cached yet" clip is never picked.
+/// storage, Dolby Vision profile, HDR transfer, sound codec and channels, and size. Prefer checked files
+/// within the same playback compatibility class. Callers exclude dead links and placeholder clips.
 /// The description only fills in what a header can't say (camera copies, the release source, Atmos,
 /// HDR10+), or everything for a file that couldn't be opened in time.
 ///
-/// Among streams that play right away (cached, with a direct link, not recently failed) it prefers, in order:
-/// 1. The target resolution: 4K on Apple TV and on Wi-Fi; 1080p on cellular or a phone hotspot.
-/// 2. Untouched picture: no cam/telesync/screener copies, nothing marked upscaled.
-/// 2b. Picture that shows on Apple devices: Dolby Vision Blu-ray remuxes (dual-layer profile 7) and
-///     Dolby Vision-only files (profile 5) often play with sound over a black screen, so anything
-///     else comes first, even at a lower resolution. They're still used when nothing else is available.
-/// 3. HDR: Dolby Vision with an HDR10 base, HDR10+, HDR10, then Dolby Vision only, then SDR.
-/// 4. Source: Remux, Blu-ray encode, WEB-DL, WEBRip, then HDTV/DVD.
-/// 5. Audio: TrueHD Atmos, DTS:X, TrueHD, DTS-HD MA, DD+ Atmos, DTS-HD, DD+, DTS, DD, AAC; more channels win ties.
-/// 6. Bigger file (more bitrate), then the addon's own order.
+/// Rank clean copies first, then decoder support and picture compatibility. Within a compatible
+/// group, prefer files that were checked. Next compare target resolution, HDR, source, sound,
+/// channels and size. Preserve provider order for ties.
 enum BestStream {
     /// A12-era Apple TVs and older iPhones/iPads decode AV1 in software, which stutters at 4K.
     static let hardwareAV1 = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
@@ -90,7 +83,7 @@ enum BestStream {
 
     struct Score: Comparable {
         let notJunk: Int
-        /// 1 when the file itself was opened and read; those beat files known only by their description.
+        /// 1 when the file itself was opened and read; used after picture and decoder compatibility.
         let verified: Int
         let decodable: Int
         let resolution: Int
@@ -102,7 +95,7 @@ enum BestStream {
         let bytes: Int64
 
         private var tuple: [Int64] {
-            [Int64(notJunk), Int64(verified), Int64(decodable), Int64(showsPicture), Int64(resolution), Int64(hdr), Int64(source), Int64(audio), Int64(channels), bytes]
+            [Int64(notJunk), Int64(decodable), Int64(showsPicture), Int64(verified), Int64(resolution), Int64(hdr), Int64(source), Int64(audio), Int64(channels), bytes]
         }
 
         static func < (a: Score, b: Score) -> Bool {
@@ -244,16 +237,7 @@ enum BestStream {
             else if layout("2\\.0") || has("stereo") { channels = 1 }
             else { channels = 0 }
 
-            if let m = text.range(of: #"(\d+(?:\.\d+)?)\s?(GB|GiB|MB|MiB)"#, options: .regularExpression) {
-                let match = String(text[m])
-                let number = Double(match.filter { $0.isNumber || $0 == "." }) ?? 0
-                let gb = match.uppercased().contains("G")
-                // A size too big for the score (or not a number) is ignored rather than crashing.
-                let value = (number * (gb ? 1_073_741_824 : 1_048_576)).rounded(.down)
-                bytes = value.isFinite && value >= 0 ? (Int64(exactly: value) ?? 0) : 0
-            } else {
-                bytes = 0
-            }
+            bytes = MediaRules.bytes(in: text) ?? 0
         }
     }
 }

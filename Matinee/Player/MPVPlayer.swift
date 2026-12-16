@@ -116,6 +116,16 @@ final class MPVPlayer: ObservableObject {
             errorMessage = "Something went wrong starting playback."
             return
         }
+        // Set peer verification explicitly for network playback and preview requests.
+        if !url.isFileURL {
+            guard let roots = Bundle.main.path(forResource: "WatcherRoots", ofType: "txt"),
+                  mpv_set_option_string(h, "tls-verify", "yes") >= 0,
+                  mpv_set_option_string(h, "tls-ca-file", roots) >= 0 else {
+                mpv_destroy(h)
+                errorMessage = "Could not configure secure playback."
+                return
+            }
+        }
         mpv = h
 
         layer.framebufferOnly = true

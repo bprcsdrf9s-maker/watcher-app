@@ -1,73 +1,6 @@
 import Foundation
 import Observation
 
-// MARK: - Filling in missing details
-
-extension Optional where Wrapped == String {
-    /// True when there's no text worth showing.
-    fileprivate var isMissingText: Bool {
-        (self ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-}
-
-extension MetaItem {
-    /// The summary, or nil if there's no real text.
-    var summary: String? {
-        guard let d = description?.trimmingCharacters(in: .whitespacesAndNewlines), !d.isEmpty else { return nil }
-        return d
-    }
-
-    /// True when the summary, or a released episode's summary, is still missing.
-    var needsDetails: Bool {
-        if description.isMissingText { return true }
-        return videos.contains { $0.overview.isMissingText && !$0.isUpcoming }
-    }
-
-    /// This item with anything it's missing taken from `other`, another addon's answer for the same title.
-    /// Nothing this item already has is replaced.
-    func filling(from other: MetaItem) -> MetaItem {
-        var m = self
-        if m.name.isEmpty { m.name = other.name }
-        if m.description.isMissingText { m.description = other.description }
-        if m.poster == nil { m.poster = other.poster }
-        if m.background == nil { m.background = other.background }
-        if m.logo == nil { m.logo = other.logo }
-        if m.releaseInfo.isMissingText { m.releaseInfo = other.releaseInfo }
-        if m.runtime.isMissingText { m.runtime = other.runtime }
-        if m.imdbRating.isMissingText { m.imdbRating = other.imdbRating }
-        if m.genres.isEmpty { m.genres = other.genres }
-        if m.directors.isEmpty { m.directors = other.directors }
-        if m.writers.isEmpty { m.writers = other.writers }
-        if m.cast.isEmpty { m.cast = other.cast }
-        if m.popularity == nil { m.popularity = other.popularity }
-        if m.defaultVideoId == nil { m.defaultVideoId = other.defaultVideoId }
-        if m.trailerIds.isEmpty { m.trailerIds = other.trailerIds }
-        m.event = WatcherEvent.merged(m.event, other.event)
-
-        if m.videos.isEmpty {
-            m.videos = other.videos
-        } else if !other.videos.isEmpty {
-            // Episode ids differ between addons, so fall back to matching season and episode numbers.
-            var byId: [String: Video] = [:]
-            var byNumber: [String: Video] = [:]
-            for v in other.videos {
-                if byId[v.id] == nil { byId[v.id] = v }
-                if let s = v.season, let e = v.episode, byNumber["\(s):\(e)"] == nil { byNumber["\(s):\(e)"] = v }
-            }
-            m.videos = m.videos.map { v in
-                let key = v.season.flatMap { s in v.episode.map { "\(s):\($0)" } }
-                guard let match = byId[v.id] ?? key.flatMap({ byNumber[$0] }) else { return v }
-                var filled = v
-                if filled.overview.isMissingText { filled.overview = match.overview }
-                if filled.thumbnail == nil { filled.thumbnail = match.thumbnail }
-                if filled.title.isEmpty { filled.title = match.title }
-                return filled
-            }
-        }
-        return m
-    }
-}
-
 // MARK: - Details looked up for posters
 
 /// Full details for titles that came from a catalog, Library or Continue Watching without a summary.
@@ -83,7 +16,7 @@ final class TitleDetails {
     private var inFlight: Set<String> = []
     /// Lookups that found nothing, and when. Tried again after `retryAfter`, so a title isn't stuck
     /// without its details (or a series without its episode list) for the rest of the session.
-    @ObservationIgnored private var missing: [String: Date] = [:]
+    private var missing: [String: Date] = [:]
     private let retryAfter: TimeInterval = 30
     @ObservationIgnored private var order: [String] = []
     private let limit = 300
@@ -161,16 +94,21 @@ final class TitleDetails {
         let recentlyFailed = missing[k].map { Date().timeIntervalSince($0) < retryAfter } ?? false
         guard summary(for: meta) == nil || needsEpisodes, !inFlight.contains(k), !recentlyFailed,
               !addons.isEmpty else { return }
+        guard !Task.isCancelled else { return }
         inFlight.insert(k)
+        defer { inFlight.remove(k) }
         let answer = await AddonClient.meta(addons: addons, type: meta.type, id: meta.id)
+        guard !Task.isCancelled else { return }
         if var found = answer {
             // A game's status is merged with the card once, as it arrives (the same rule as the details page).
             found.event = WatcherEvent.merged(found.event, meta.event)
+            if found.missingEpisodes, let existing = details[k], !existing.videos.isEmpty {
+                found = found.filling(from: existing)
+            }
             remember(found, as: k)
         } else {
             missing[k] = Date()
         }
-        inFlight.remove(k)
     }
 
     /// Keeps a title page's full answer so posters for the same title show its summary right away.
