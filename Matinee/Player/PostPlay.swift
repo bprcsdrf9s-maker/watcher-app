@@ -49,7 +49,7 @@ struct PostPlayView: View {
         #if os(tvOS)
         VStack(alignment: .leading, spacing: 40) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("More Like This").font(.system(size: 64, weight: .heavy))
+                Text("More Like This").font(.watcher(size: 64, .heavy))
                 Text("Because you watched \(finishedTitle)").font(.title3).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 80)
@@ -63,7 +63,7 @@ struct PostPlayView: View {
         VStack(alignment: .leading, spacing: 22) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("More Like This").font(.system(size: 34, weight: .heavy))
+                    Text("More Like This").font(.watcher(size: 34, .heavy))
                     Text("Because you watched \(finishedTitle)").font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer()

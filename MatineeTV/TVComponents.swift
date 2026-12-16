@@ -26,6 +26,7 @@ struct TVPosterArt: View {
 
     var body: some View {
         let watched = model.entry(for: meta.id)?.isWatched == true
+        let fresh = TitleDetails.shared.freshEpisodeLabel(for: meta)
         Color.clear
             .aspectRatio(1 / meta.posterAspect, contentMode: .fit)
             .frame(width: width)
@@ -38,7 +39,7 @@ struct TVPosterArt: View {
             .overlay(alignment: .bottom) {
                 if let progress, progress > 0 {
                     ProgressLine(value: progress).padding(10)
-                } else if let fresh = TitleDetails.shared.freshEpisodeLabel(for: meta) {
+                } else if let fresh {
                     NewEpisodeRibbon(text: fresh).padding(.bottom, 12).padding(.horizontal, 8)
                 }
             }
@@ -48,7 +49,7 @@ struct TVPosterArt: View {
                     onFocus?(meta)
                 }
             }
-            .accessibilityLabel(meta.name)
+            .accessibilityLabel(fresh.map { "\(meta.name), \($0)" } ?? meta.name)
     }
 }
 

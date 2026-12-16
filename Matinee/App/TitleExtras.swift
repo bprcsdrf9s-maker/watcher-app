@@ -138,18 +138,23 @@ final class ArtworkTint {
 final class Connectivity {
     static let shared = Connectivity()
     private(set) var offline = false
+    /// On cellular data (a phone's hotspot counts), where Wi-Fi-only downloads wait.
+    private(set) var cellular = false
     @ObservationIgnored private var observer: NSObjectProtocol?
 
     private init() {
         offline = !NetworkStatus.shared.isOnline
+        cellular = NetworkStatus.shared.isCellular
         observer = NotificationCenter.default.addObserver(forName: .watcherReachabilityChanged, object: nil,
                                                           queue: .main) { note in
             let online = note.userInfo?["online"] as? Bool ?? true
-            MainActor.assumeIsolated { Connectivity.shared.set(offline: !online) }
+            let cellular = note.userInfo?["cellular"] as? Bool ?? false
+            MainActor.assumeIsolated { Connectivity.shared.set(offline: !online, cellular: cellular) }
         }
     }
 
-    private func set(offline value: Bool) {
+    private func set(offline value: Bool, cellular onCellular: Bool) {
+        if onCellular != cellular { cellular = onCellular }
         guard value != offline else { return }
         withAnimation(.easeInOut(duration: 0.3)) { offline = value }
     }

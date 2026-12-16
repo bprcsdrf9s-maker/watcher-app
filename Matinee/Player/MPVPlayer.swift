@@ -67,6 +67,10 @@ final class MPVPlayer: ObservableObject {
     private var hardwareDecoding = true
     private var pictureTimer: DispatchSourceTimer?
     private var pictureWatch = PictureWatch()
+    /// `started` and "failed" as eventQueue sees them. The watchdog runs there and must not read the
+    /// main thread's published values.
+    private var queueStarted = false
+    private var queueFailed = false
 
     struct Options {
         var hardwareDecoding = true
@@ -77,6 +81,12 @@ final class MPVPlayer: ObservableObject {
 
     deinit {
         pictureTimer?.cancel()
+        #if os(iOS)
+        // The PiP renderer's two option strings: freed last, on the renderer's own queue, after anything
+        // drawn there (async: the last reference can be dropped on that queue).
+        let api = pipAPI, swFormat = pipFormat, queue = pipQueue
+        defer { queue.async { free(api); free(swFormat) } }
+        #endif
         guard let h = mpv else { return }
         #if os(iOS)
         freePipRender()
@@ -110,7 +120,8 @@ final class MPVPlayer: ObservableObject {
 
         layer.framebufferOnly = true
         layer.backgroundColor = UIColor.black.cgColor
-        var layerRef = layer
+        // mpv takes the layer's address as a number (the layer stays alive in `layer`).
+        var layerRef = Int64(Int(bitPattern: Unmanaged.passUnretained(layer).toOpaque()))
         mpv_set_option(h, "wid", MPV_FORMAT_INT64, &layerRef)
 
         set("vo", "gpu-next")
@@ -608,6 +619,7 @@ final class MPVPlayer: ObservableObject {
             refreshTracks(h)
             onMain { self.onFileLoaded?() }
         case MPV_EVENT_PLAYBACK_RESTART:
+            queueStarted = true
             onMain {
                 self.buffering = false
                 self.started = true
@@ -616,6 +628,7 @@ final class MPVPlayer: ObservableObject {
             guard let data = event.data else { return }
             let end = data.assumingMemoryBound(to: mpv_event_end_file.self).pointee
             if end.reason == MPV_END_FILE_REASON_ERROR {
+                queueFailed = true
                 onMain {
                     self.buffering = false
                     self.errorMessage = "This stream couldn't be played."
@@ -670,7 +683,7 @@ final class MPVPlayer: ObservableObject {
         // Not started after 20 seconds, or stuck loading for 20 seconds while playing: the players
         // switch to a backup when there is one, at the same spot. Reported again after each recovery.
         let userPaused = getFlag(h, "pause"), seeking = getFlag(h, "seeking")
-        let notStarted = !started && errorMessage == nil
+        let notStarted = !queueStarted && !queueFailed
         if !userPaused, !seeking, notStarted || getFlag(h, "paused-for-cache") {
             pictureWatch.stuckTicks += 1
             if pictureWatch.stuckTicks >= 10, !pictureWatch.stallReported {
@@ -706,6 +719,7 @@ final class MPVPlayer: ObservableObject {
         // A movie file with no sound track at all.
         if !hasTrack(h, type: "audio") {
             pictureWatch.done = true
+            queueFailed = true
             mpv_set_property_string(h, "pause", "yes")
             onMain { if self.errorMessage == nil { self.errorMessage = "This stream has no sound on this device." } }
             return
@@ -717,6 +731,7 @@ final class MPVPlayer: ObservableObject {
         pictureWatch.strikes = (noOutput || shownTooFew || droppingMost) ? pictureWatch.strikes + 1 : 0
         guard pictureWatch.strikes >= 2 else { return }
         pictureWatch.done = true
+        queueFailed = true
         mpv_set_property_string(h, "pause", "yes")
         onMain {
             if self.errorMessage == nil {

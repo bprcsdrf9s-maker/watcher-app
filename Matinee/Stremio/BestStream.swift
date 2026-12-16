@@ -41,9 +41,8 @@ enum BestStream {
     /// devices show. Unlabeled, mono or stereo audio waits for the 5-second window instead.
     static func isStrong(_ stream: StreamItem, target: Int, probe: ProbedFile? = nil) -> Bool {
         let score = Score(stream, target: target, probe: probe)
-        let text = [stream.name ?? "", stream.details, stream.filename ?? ""].joined(separator: "\n").lowercased()
         return score.notJunk == 1 && score.decodable == 1 && score.showsPicture == 1
-            && (probe?.heightClass ?? height(text)) == target && score.source >= 4 && score.channels >= 2
+            && (probe?.heightClass ?? Labels.of(stream).height) == target && score.source >= 4 && score.channels >= 2
     }
 
     /// The picture height a stream's text names, for ranking, badges and when to start. Explicit
@@ -112,6 +111,75 @@ enum BestStream {
         }
 
         init(_ stream: StreamItem, target: Int, probe: ProbedFile? = nil) {
+            let labels = Labels.of(stream)
+            notJunk = labels.notJunk
+
+            // Streams this device can't hardware-decode lose to any that it can.
+            verified = probe == nil ? 0 : 1
+            if let probe, probe.video != nil {
+                decodable = probe.decodable(hardwareAV1: BestStream.hardwareAV1) ? 1 : 0
+            } else {
+                decodable = (labels.saysAV1 && !BestStream.hardwareAV1) ? 0 : 1
+            }
+
+            let height = probe?.heightClass ?? labels.height
+            let order: [Int] = target >= 2160 ? [2160, 1440, 1080, 720, 480] : (target == 720 ? [720, 480, 1080, 1440, 2160] : [1080, 720, 1440, 480, 2160])
+            if let height, let i = order.firstIndex(of: height) { resolution = order.count - i } else { resolution = 0 }
+
+            hdr = probe?.hdrRank(saysHDR10Plus: labels.saysHDR10Plus) ?? labels.hdr
+
+            if let probe, probe.video != nil {
+                // The real Dolby Vision profile and storage, and the player that will open it.
+                showsPicture = probe.showsPicture(hardwareAV1: BestStream.hardwareAV1) ? 1 : 0
+            } else {
+                showsPicture = labels.showsPicture
+            }
+
+            source = labels.source
+            audio = probe?.audioRank(labelRank: labels.audio) ?? labels.audio
+            channels = probe?.channelsRank ?? labels.channels
+
+            if let probe, probe.size > 0 {
+                bytes = probe.size
+            } else if let size = stream.videoSize, size > 0 {
+                bytes = size
+            } else {
+                bytes = labels.bytes
+            }
+        }
+    }
+
+    /// Everything a stream's name, description and filename say, read once per stream: Instant Play ranks the
+    /// same list many times a second while providers answer, and these take about fifteen text searches.
+    struct Labels {
+        let notJunk: Int
+        let saysAV1: Bool
+        let height: Int?
+        let saysHDR10Plus: Bool
+        let hdr: Int
+        /// For a file that hasn't been opened.
+        let showsPicture: Int
+        let source: Int
+        let audio: Int
+        let channels: Int
+        /// A size written in the text ("4.2 GB"), 0 when there's none.
+        let bytes: Int64
+
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var cache: [UUID: Labels] = [:]
+
+        static func of(_ stream: StreamItem) -> Labels {
+            if let hit = lock.withLock({ cache[stream.id] }) { return hit }
+            let labels = Labels(stream)
+            lock.withLock {
+                // Stream lists come and go: keep a few thousand.
+                if cache.count > 3000 { cache.removeAll(keepingCapacity: true) }
+                cache[stream.id] = labels
+            }
+            return labels
+        }
+
+        private init(_ stream: StreamItem) {
             let text = [stream.name ?? "", stream.details, stream.filename ?? ""].joined(separator: "\n")
             let lower = text.lowercased()
             func has(_ needles: String...) -> Bool { needles.contains { lower.contains($0) } }
@@ -128,38 +196,23 @@ enum BestStream {
                 || has("upscale", "upscaling", "ai-enhanced", "ai enhanced")
             notJunk = junk ? 0 : 1
 
-            // Streams this device can't hardware-decode lose to any that it can.
-            verified = probe == nil ? 0 : 1
-            if let probe, probe.video != nil {
-                decodable = probe.decodable(hardwareAV1: BestStream.hardwareAV1) ? 1 : 0
-            } else {
-                decodable = (word("av1") && !BestStream.hardwareAV1) ? 0 : 1
-            }
-
-            let height = probe?.heightClass ?? BestStream.height(lower)
-            let order: [Int] = target >= 2160 ? [2160, 1440, 1080, 720, 480] : (target == 720 ? [720, 480, 1080, 1440, 2160] : [1080, 720, 1440, 480, 2160])
-            if let height, let i = order.firstIndex(of: height) { resolution = order.count - i } else { resolution = 0 }
+            saysAV1 = word("av1")
+            height = BestStream.height(lower)
 
             let dv = has("dolby vision", "dovi") || word("dv")
             let hdr10plus = has("hdr10+", "hdr10plus", "hdr10 plus")
             // "HDRip"/"HDRRip" is a low-quality rip, not HDR.
             let hdr10 = lower.range(of: "hdr(?!-?r?ip)", options: .regularExpression) != nil
-            let labelHDR: Int
-            if dv && (hdr10plus || hdr10) { labelHDR = 5 }   // DV with an HDR10 base layer
-            else if hdr10plus { labelHDR = 4 }
-            else if hdr10 { labelHDR = 3 }
-            else if dv { labelHDR = 2 }                      // DV only: no HDR10 fallback
-            else { labelHDR = 1 }
-            hdr = probe?.hdrRank(saysHDR10Plus: hdr10plus) ?? labelHDR
+            saysHDR10Plus = hdr10plus
+            if dv && (hdr10plus || hdr10) { hdr = 5 }   // DV with an HDR10 base layer
+            else if hdr10plus { hdr = 4 }
+            else if hdr10 { hdr = 3 }
+            else if dv { hdr = 2 }                      // DV only: no HDR10 fallback
+            else { hdr = 1 }
 
-            if let probe, probe.video != nil {
-                // The real Dolby Vision profile and storage, and the player that will open it.
-                showsPicture = probe.showsPicture(hardwareAV1: BestStream.hardwareAV1) ? 1 : 0
-            } else {
-                let discDV = dv && (has("remux", "bluray", "blu-ray", "bdremux", "bdrip") || word("bd|p7|fel|mel"))
-                    && !(has("hybrid") || word("p8"))
-                showsPicture = (discDV || (dv && !(hdr10plus || hdr10))) ? 0 : 1
-            }
+            let discDV = dv && (has("remux", "bluray", "blu-ray", "bdremux", "bdrip") || word("bd|p7|fel|mel"))
+                && !(has("hybrid") || word("p8"))
+            showsPicture = (discDV || (dv && !(hdr10plus || hdr10))) ? 0 : 1
 
             if has("remux") { source = 6 }
             else if has("bluray", "blu-ray", "bdrip", "brrip") || word("bd") { source = 5 }
@@ -169,37 +222,29 @@ enum BestStream {
             else { source = 2 }
 
             let atmos = has("atmos")
-            let labelAudio: Int
-            if has("truehd", "true-hd") && atmos { labelAudio = 10 }
-            else if has("dts:x", "dts-x", "dtsx") { labelAudio = 9 }
-            else if has("truehd", "true-hd") { labelAudio = 8 }
-            else if has("dts-hd ma", "dts-hd.ma", "dts-hd-ma", "dtshd-ma", "dts-hdma", "dts hd ma") { labelAudio = 7 }
-            else if has("ddp", "dd+", "eac3", "e-ac-3", "e-ac3") && atmos { labelAudio = 6 }
-            else if has("dts-hd", "dtshd") { labelAudio = 5 }
-            else if atmos { labelAudio = 6 }
-            else if has("ddp", "dd+", "eac3", "e-ac-3", "e-ac3") { labelAudio = 4 }
-            else if word("dts") { labelAudio = 3 }
-            else if has("ac3", "dd5", "dd 5", "dd2", "dd 2") || word("dd") { labelAudio = 2 }
-            else if word("aac|opus|flac") { labelAudio = has("flac") ? 3 : 1 }
-            else { labelAudio = 0 }
-            audio = probe?.audioRank(labelRank: labelAudio) ?? labelAudio
+            if has("truehd", "true-hd") && atmos { audio = 10 }
+            else if has("dts:x", "dts-x", "dtsx") { audio = 9 }
+            else if has("truehd", "true-hd") { audio = 8 }
+            else if has("dts-hd ma", "dts-hd.ma", "dts-hd-ma", "dtshd-ma", "dts-hdma", "dts hd ma") { audio = 7 }
+            else if has("ddp", "dd+", "eac3", "e-ac-3", "e-ac3") && atmos { audio = 6 }
+            else if has("dts-hd", "dtshd") { audio = 5 }
+            else if atmos { audio = 6 }
+            else if has("ddp", "dd+", "eac3", "e-ac-3", "e-ac3") { audio = 4 }
+            else if word("dts") { audio = 3 }
+            else if has("ac3", "dd5", "dd 5", "dd2", "dd 2") || word("dd") { audio = 2 }
+            else if word("aac|opus|flac") { audio = has("flac") ? 3 : 1 }
+            else { audio = 0 }
 
             // Channel counts like "DDP5.1", but not file sizes like "5.1 GB" or "17.1 GB".
             func layout(_ n: String) -> Bool {
                 lower.range(of: "(?<![0-9])\(n)(?![0-9]|\\s?(gb|gib|mb|mib))", options: .regularExpression) != nil
             }
-            let labelChannels: Int
-            if layout("7\\.1") { labelChannels = 3 }
-            else if layout("5\\.1") { labelChannels = 2 }
-            else if layout("2\\.0") || has("stereo") { labelChannels = 1 }
-            else { labelChannels = 0 }
-            channels = probe?.channelsRank ?? labelChannels
+            if layout("7\\.1") { channels = 3 }
+            else if layout("5\\.1") { channels = 2 }
+            else if layout("2\\.0") || has("stereo") { channels = 1 }
+            else { channels = 0 }
 
-            if let probe, probe.size > 0 {
-                bytes = probe.size
-            } else if let size = stream.videoSize, size > 0 {
-                bytes = size
-            } else if let m = text.range(of: #"(\d+(?:\.\d+)?)\s?(GB|GiB|MB|MiB)"#, options: .regularExpression) {
+            if let m = text.range(of: #"(\d+(?:\.\d+)?)\s?(GB|GiB|MB|MiB)"#, options: .regularExpression) {
                 let match = String(text[m])
                 let number = Double(match.filter { $0.isNumber || $0 == "." }) ?? 0
                 let gb = match.uppercased().contains("G")
@@ -233,14 +278,14 @@ final class NetworkStatus: @unchecked Sendable {
                                      : path.usesInterfaceType(.cellular)
             let reachable = path.status == .satisfied
             self.lock.lock()
+            let changed = self.online != reachable || self.cellular != onCellular
             self.cellular = onCellular
-            let changed = self.online != reachable
             self.online = reachable
             self.constrained = path.isConstrained
             self.lock.unlock()
             if changed {
                 NotificationCenter.default.post(name: .watcherReachabilityChanged, object: nil,
-                                                userInfo: ["online": reachable])
+                                                userInfo: ["online": reachable, "cellular": onCellular])
             }
         }
         monitor.start(queue: DispatchQueue(label: "matinee.network"))

@@ -89,7 +89,12 @@ struct WatchHistory: View {
 struct LiveSportsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.sizing) private var sizing
+    @Environment(\.scenePhase) private var phase
     @State private var sports = HomeModel()
+    @State private var lastRefresh = Date()
+
+    /// Listings refresh only while someone can see them: not under a playing video or in the background.
+    private var refreshing: Bool { phase == .active && !PlaybackActivity.shared.playing }
 
     var body: some View {
         ScrollView {
@@ -126,11 +131,14 @@ struct LiveSportsView: View {
         .background(Theme.background)
         .navigationTitle("Live Sports")
         .refreshable { await sports.load(model.sportsCatalogs, force: true) }
-        .task(id: model.addons.map(\.transportUrl)) {
+        .task(id: "\(model.addons.map(\.transportUrl))|\(refreshing)") {
             await sports.load(model.sportsCatalogs)
-            // Live listings change through the day.
+            guard refreshing else { return }
+            // Live listings change through the day: every minute, and at once after a game that ran longer.
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                let wait = lastRefresh.addingTimeInterval(60).timeIntervalSinceNow
+                if wait > 0 { do { try await Task.sleep(for: .seconds(wait)) } catch { return } }
+                lastRefresh = Date()
                 await sports.load(model.sportsCatalogs, force: true)
             }
         }
@@ -143,8 +151,12 @@ struct LiveSportsRow: View {
     var onArt: (URL?) -> Void = { _ in }
     @Environment(AppModel.self) private var model
     @Environment(\.sizing) private var sizing
-    @Environment(\.watcherTabVisible) private var visible
+    @Environment(\.watcherTabVisible) private var tabVisible
+    @Environment(\.scenePhase) private var phase
     @State private var live = HomeModel()
+
+    /// Home is showing, in the foreground, with no video playing over it.
+    private var visible: Bool { tabVisible && phase == .active && !PlaybackActivity.shared.playing }
 
     var body: some View {
         // The first sports list that has games, however far down: an empty or offline list falls through

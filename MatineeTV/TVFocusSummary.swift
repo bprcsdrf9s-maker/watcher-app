@@ -28,8 +28,9 @@ struct TVFocusSummaryBar: View {
                     if !line.isEmpty {
                         Text(line).font(.callout.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
                     }
-                    if !meta.genres.isEmpty {
-                        Text(meta.genres.prefix(3).joined(separator: "  ·  "))
+                    // The meta line already names the first genre.
+                    if meta.genres.count > 1 {
+                        Text(meta.genres.dropFirst().prefix(2).joined(separator: "  ·  "))
                             .font(.callout).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }

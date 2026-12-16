@@ -179,11 +179,16 @@ final class TitleDetails {
     private func remember(_ meta: MetaItem, as k: String) {
         if details[k] == nil { order.append(k) }
         details[k] = meta
-        freshLabels[k] = meta.freshEpisodeLabel()
+        // Every poster reads these labels: only a real change redraws them.
+        let label = meta.freshEpisodeLabel()
+        if freshLabels[k] != label { freshLabels[k] = label }
         missing[k] = nil
         if order.count > limit {
             let drop = order.prefix(order.count - limit)
-            for old in drop { details[old] = nil; freshLabels[old] = nil }
+            for old in drop {
+                details[old] = nil
+                if freshLabels[old] != nil { freshLabels[old] = nil }
+            }
             order.removeFirst(drop.count)
         }
     }

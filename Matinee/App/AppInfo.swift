@@ -28,6 +28,22 @@ enum AppInfo {
     /// The release these notes describe; What's New shows once for it.
     static let notesVersion = "1.2"
 
+    #if os(tvOS)
+    static let notes: [Note] = [
+        Note(symbol: "paintpalette",
+             title: "Pages that match the art",
+             detail: "Each title page takes its color from the artwork, shows its age rating, and headings use Watcher's own typeface."),
+        Note(symbol: "sparkles.tv",
+             title: "New episodes stand out",
+             detail: "Shows in My List and Continue Watching are marked New Episode for a week after one comes out."),
+        Note(symbol: "bolt",
+             title: "Faster browsing",
+             detail: "Artwork is kept ready as you move around, so rows fill in at once and pages open faster."),
+        Note(symbol: "wifi.exclamationmark",
+             title: "Clear when you're offline",
+             detail: "If the Apple TV loses its connection, Watcher says so at the top instead of showing empty rows."),
+    ]
+    #else
     static let notes: [Note] = [
         Note(symbol: "arrow.down.circle",
              title: "Downloads",
@@ -45,6 +61,7 @@ enum AppInfo {
              title: "See where you're going",
              detail: "Scrubbing on iPhone and iPad now shows a preview of the frame, like on Apple TV."),
     ]
+    #endif
 
     private static let seenKey = "watcher.whatsNewSeen"
 
@@ -59,14 +76,21 @@ enum AppInfo {
 
     // MARK: About
 
-    static let credits: [(title: String, detail: String)] = [
-        ("Your add-ons", "Catalogs, streams and subtitles come from the Stremio add-ons on your account."),
-        ("TMDB", "Movie and TV details, artwork and recommendations."),
-        ("mpv and FFmpeg", "The Universal Engine plays files with mpv and FFmpeg, used under the LGPL."),
-        ("TheIntroDB", "Community-submitted intro and recap times for Skip Intro."),
-        ("Inter", "Watcher's typeface is Inter Display by Rasmus Andersson, used under the SIL Open Font License."),
-        ("YouTube", "Trailer previews play from YouTube."),
-    ]
+    static let credits: [(title: String, detail: String)] = {
+        let shared: [(title: String, detail: String)] = [
+            ("Your add-ons", "Catalogs, streams and subtitles come from the Stremio add-ons on your account."),
+            ("TMDB", "Movie and TV details, artwork and recommendations."),
+            ("mpv and FFmpeg", "The Universal Engine plays files with mpv and FFmpeg, used under the LGPL."),
+            ("TheIntroDB", "Community-submitted intro and recap times for Skip Intro."),
+            ("Inter", "Watcher's typeface is Inter Display by Rasmus Andersson, used under the SIL Open Font License."),
+        ]
+        #if os(iOS)
+        // Trailer previews are on iPhone and iPad only.
+        return shared + [(title: "YouTube", detail: "Trailer previews play from YouTube.")]
+        #else
+        return shared
+        #endif
+    }()
 
     static let privacy = "Watcher has no ads and no tracking. Your library, Continue Watching and progress sync through your Stremio or Watcher account; your profiles stay on this device."
 }

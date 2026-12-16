@@ -90,32 +90,75 @@ struct RemoteImage: View {
     }
 }
 
+/// A small image (a logo, a headshot, a team badge) through ImagePipeline: shown at once when it's already
+/// in memory, `placeholder` until it arrives. `content` styles the loaded image.
+struct CachedImage<Content: View, Placeholder: View>: View {
+    let url: URL
+    let maxPixel: Int
+    @ViewBuilder let content: (Image) -> Content
+    @ViewBuilder let placeholder: () -> Placeholder
+
+    /// The image and the address it came from, so a reused view never shows the last one's image.
+    @State private var loaded: UIImage?
+    @State private var loadedURL: URL?
+
+    var body: some View {
+        let ready = loadedURL == url ? loaded : nil
+        Group {
+            if let image = ready ?? ImagePipeline.shared.cached(url, maxPixel: maxPixel) {
+                content(Image(uiImage: image))
+            } else {
+                placeholder()
+            }
+        }
+        .task(id: url) {
+            if let hit = ImagePipeline.shared.cached(url, maxPixel: maxPixel) {
+                loaded = hit
+                loadedURL = url
+                return
+            }
+            let image = await ImagePipeline.shared.image(url, maxPixel: maxPixel)
+            guard !Task.isCancelled, let image else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                loaded = image
+                loadedURL = url
+            }
+        }
+    }
+}
+
 // MARK: - Loading
 
-/// A dark block with a soft light sweeping across it, for anything still loading. Every shimmer on screen
-/// moves in step (they share one clock). With Reduce Motion it's a still block.
+/// A dark block with a soft light sweeping across it, for anything still loading. Placeholders that appear
+/// together sweep together. With Reduce Motion it's a still block.
 struct Shimmer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 0 to 1 across the card. One repeating animation moves it, so the view is built once rather than
+    /// redrawn every frame (a loading screen can show dozens of these).
+    @State private var phase: CGFloat = 0
     private static let period = 1.6
 
     var body: some View {
         if reduceMotion {
             Theme.card
         } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
-                let t = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Self.period) / Self.period
-                GeometryReader { geo in
-                    let w = max(geo.size.width, 1)
-                    let band = max(80, w * 0.65)
-                    ZStack(alignment: .leading) {
-                        Theme.card
+            Theme.card
+                .overlay(alignment: .leading) {
+                    GeometryReader { geo in
+                        let w = max(geo.size.width, 1)
+                        let band = max(80, w * 0.65)
                         LinearGradient(colors: [.white.opacity(0), .white.opacity(0.075), .white.opacity(0)],
                                        startPoint: .leading, endPoint: .trailing)
-                            .frame(width: band)
-                            .offset(x: -band + CGFloat(t) * (w + band))
+                            .frame(width: band, height: geo.size.height)
+                            .offset(x: -band + phase * (w + band))
                     }
                 }
-            }
+                .clipped()
+                .onAppear {
+                    withAnimation(.linear(duration: Self.period).repeatForever(autoreverses: false)) { phase = 1 }
+                }
+                // Starts again from the left if the same placeholder comes back on screen.
+                .onDisappear { phase = 0 }
         }
     }
 }
@@ -580,12 +623,9 @@ struct WatcherTitle: View {
     var body: some View {
         Group {
             if let logo = meta.logo {
-                AsyncImage(url: logo) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFit()
-                    } else { name }
-                }
-                .frame(height: logoHeight, alignment: centered ? .bottom : .bottomLeading)
+                // Through the image cache: a logo seen before is there at once, without the name flashing first.
+                CachedImage(url: logo, maxPixel: 1280) { $0.resizable().scaledToFit() } placeholder: { name }
+                    .frame(height: logoHeight, alignment: centered ? .bottom : .bottomLeading)
             } else { name }
         }
         .shadow(color: .black.opacity(0.5), radius: 8, y: 3)
@@ -735,13 +775,14 @@ struct WatcherEventArt: View {
     }
 
     private func badge(_ url: URL) -> some View {
-        AsyncImage(url: url) { phase in
-            if let image = phase.image {
-                image.resizable().scaledToFit().padding(4)
-                    .frame(width: width * 0.15, height: width * 0.15)
-                    .background(.black.opacity(0.5), in: Circle())
-            }
-        }.accessibilityHidden(true)
+        CachedImage(url: url, maxPixel: 200) { image in
+            image.resizable().scaledToFit().padding(4)
+                .frame(width: width * 0.15, height: width * 0.15)
+                .background(.black.opacity(0.5), in: Circle())
+        } placeholder: {
+            EmptyView()
+        }
+        .accessibilityHidden(true)
     }
 }
 

@@ -67,13 +67,11 @@ struct PersonPhoto: View {
             }
             .overlay {
                 if let url {
-                    AsyncImage(url: url, transaction: Transaction(animation: .easeOut(duration: 0.2))) { phase in
-                        if case let .success(image) = phase {
-                            // Headshots are framed from the top so faces aren't cut off.
-                            image.resizable().aspectRatio(contentMode: .fill)
-                        } else {
-                            Color.clear
-                        }
+                    // Headshots are framed from the top so faces aren't cut off.
+                    CachedImage(url: url, maxPixel: 480) {
+                        $0.resizable().aspectRatio(contentMode: .fill)
+                    } placeholder: {
+                        Color.clear
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }

@@ -123,7 +123,7 @@ final class PlaybackSession {
         isMovie = PostPlay.eligible(request)
         if isMovie, let seed = request.seed {
             let known = Set(model?.library.filter { $0.isWatched || $0.isInLibrary }.map(\.id) ?? [])
-                .union(NotInterested.ids(profile: model?.activeProfileId))
+                .union(NotInterested.ids(profile: account?.profileId ?? model?.activeProfileId))
             let meta = MetaItem(id: seed.id, type: seed.type, name: seed.name, poster: seed.poster)
             similarTask = Task { await TasteRecommender.similar(to: meta, known: known) }
         }
@@ -531,7 +531,8 @@ final class PlayerPresenter {
             }
         }
         vc.onClose = { [weak self] in self?.end(session) }
-        present(vc)
+        // Nothing to show it on (no window yet): end the session, so nothing waits on a player that never opened.
+        if !present(vc) { end(session) }
     }
 
     // MARK: mpv
@@ -544,7 +545,7 @@ final class PlayerPresenter {
         #endif
         let vc = MPVPlayerViewController(session: session, startAt: startAt, notice: notice)
         vc.onClose = { [weak self] in self?.end(session) }
-        present(vc)
+        if !present(vc) { end(session) }
     }
 
     // MARK: Helpers
@@ -599,10 +600,13 @@ final class PlayerPresenter {
         scopedURL = nil
     }
 
-    private func present(_ vc: UIViewController) {
+    /// False when there's no screen to show it on.
+    @discardableResult
+    private func present(_ vc: UIViewController) -> Bool {
         vc.modalPresentationStyle = .fullScreen
-        guard let top = Self.topViewController() else { return }
+        guard let top = Self.topViewController() else { return false }
         top.present(vc, animated: true)
+        return true
     }
 
     static func topViewController() -> UIViewController? {
@@ -912,7 +916,11 @@ final class ApplePlayerViewController: ApplePlayerBase {
         // A file AVPlayer can only half decode (HEVC tagged hev1, AV1 without hardware support,
         // some Dolby Vision layouts) plays its sound over a black screen without failing.
         // After a few seconds of playback with no picture size, hand it to mpv instead.
-        if !pictureChecked, player.rate > 0, pos.isFinite {
+        if player.isExternalPlaybackActive {
+            // AirPlay: the picture is on the other screen, so this device decodes no frames of its own.
+            // The check starts over if playback comes back here.
+            pictureFrom = nil
+        } else if !pictureChecked, player.rate > 0, pos.isFinite {
             // Two seconds of sound with no picture size at all is already the audio-only screen.
             if let from = pictureFrom, pos - from >= 2, pos - from < 5, item.presentationSize == .zero {
                 pictureChecked = true

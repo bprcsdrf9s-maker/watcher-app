@@ -57,6 +57,12 @@ enum Avatar {
     ]
 
     static func style(_ index: Int) -> Style { all[((index % all.count) + all.count) % all.count] }
+
+    /// For a new profile: the first avatar no profile uses yet (they wrap around once all are taken).
+    static func firstUnused(_ used: [Int]) -> Int {
+        let taken = Set(used.map { (($0 % all.count) + all.count) % all.count })
+        return all.indices.first { !taken.contains($0) } ?? used.count % all.count
+    }
 }
 
 /// A profile's square tile: the avatar symbol on its gradient.

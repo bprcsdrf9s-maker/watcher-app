@@ -57,6 +57,7 @@ struct PosterCard: View {
 
     var body: some View {
         let watched = model.entry(for: meta.id)?.isWatched == true
+        let fresh = TitleDetails.shared.freshEpisodeLabel(for: meta)
         Color.clear
             .aspectRatio(1 / meta.posterAspect, contentMode: .fit)
             .frame(width: width)
@@ -70,13 +71,13 @@ struct PosterCard: View {
                     ProgressLine(value: progress)
                         .padding(.horizontal, 6)
                         .padding(.bottom, 6)
-                } else if let fresh = TitleDetails.shared.freshEpisodeLabel(for: meta) {
+                } else if let fresh {
                     NewEpisodeRibbon(text: fresh).padding(.bottom, 6).padding(.horizontal, 4)
                 }
             }
             .contentShape(Rectangle())
             .accessibilityElement()
-            .accessibilityLabel(TitleDetails.shared.freshEpisodeLabel(for: meta).map { "\(meta.name), \($0)" } ?? meta.name)
+            .accessibilityLabel(fresh.map { "\(meta.name), \($0)" } ?? meta.name)
     }
 }
 

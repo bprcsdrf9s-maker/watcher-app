@@ -32,33 +32,63 @@ enum Cinemeta {
         let cast: [String]
     }
 
-    private static let featuresKey = "cinemeta.features.v1"
+    private static let cache = FeatureCache()
 
     static func features(type: String, id: String) async -> Features? {
         let base = String(id.split(separator: ":").first ?? Substring(id))
         guard base.hasPrefix("tt") else { return nil }
-        if let hit = cachedFeatures()[base] { return hit }
+        if let hit = cache[base] { return hit }
         guard let url = URL(string: "\(Cinemeta.base)/meta/\(type)/\(base).json") else { return nil }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
         guard let (data, _) = try? await URLSession.shared.data(for: request),
               let meta = (try? JSONDecoder().decode(MetaResponse.self, from: data))?.meta else { return nil }
         let f = Features(meta)
-        store(f, for: base)
+        cache.set(f, for: base)
         return f
     }
 
-    private static func cachedFeatures() -> [String: Features] {
-        guard let data = UserDefaults.standard.data(forKey: featuresKey) else { return [:] }
-        return (try? JSONDecoder().decode([String: Features].self, from: data)) ?? [:]
-    }
+    /// Read from disk once, then kept in memory; a burst of new titles (Home asks for dozens) is saved once,
+    /// a moment later and off the main thread.
+    private final class FeatureCache: @unchecked Sendable {
+        private let key = "cinemeta.features.v1"
+        private let lock = NSLock()
+        private var all: [String: Features]?
+        private var savePending = false
 
-    private static func store(_ f: Features, for id: String) {
-        Task { @MainActor in
-            var all = cachedFeatures()
-            all[id] = f
-            if all.count > 600 { all = Dictionary(uniqueKeysWithValues: all.prefix(400).map { ($0.key, $0.value) }) }
-            if let data = try? JSONEncoder().encode(all) { UserDefaults.standard.set(data, forKey: featuresKey) }
+        subscript(id: String) -> Features? {
+            lock.withLock { loaded()[id] }
+        }
+
+        func set(_ f: Features, for id: String) {
+            let scheduleSave: Bool = lock.withLock {
+                var current = loaded()
+                current[id] = f
+                if current.count > 600 { current = Dictionary(uniqueKeysWithValues: current.prefix(400).map { ($0.key, $0.value) }) }
+                all = current
+                guard !savePending else { return false }
+                savePending = true
+                return true
+            }
+            guard scheduleSave else { return }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) { self.save() }
+        }
+
+        /// Call with the lock held.
+        private func loaded() -> [String: Features] {
+            if let all { return all }
+            let stored = UserDefaults.standard.data(forKey: key)
+                .flatMap { try? JSONDecoder().decode([String: Features].self, from: $0) } ?? [:]
+            all = stored
+            return stored
+        }
+
+        private func save() {
+            let snapshot: [String: Features] = lock.withLock {
+                savePending = false
+                return all ?? [:]
+            }
+            if let data = try? JSONEncoder().encode(snapshot) { UserDefaults.standard.set(data, forKey: key) }
         }
     }
 }
@@ -107,16 +137,18 @@ struct Taste {
     /// 0…1 for how well a title fits: genre 50%, people 25%, IMDb rating 15%, popularity 10%.
     func score(_ m: MetaItem, maxPopularity: Double) -> Double {
         let gw = genreWeights(for: m.type)
-        let topG = gw.values.max() ?? 1
-        let matched = m.genres.map { (gw[$0] ?? 0) / topG }.sorted(by: >)
+        // Not Interested can push every weight to zero or below: the divisors stay positive and each share
+        // stays within -1…1, so the ranking never turns into infinities or NaN.
+        let topG = max(gw.values.max() ?? 1, 1e-6)
+        let matched = m.genres.map { min(1, max(-1, (gw[$0] ?? 0) / topG)) }.sorted(by: >)
         let genre = matched.isEmpty ? 0 : (matched[0] + 0.5 * (matched.count > 1 ? matched[1] : 0)) / 1.5
 
-        let topP = people.values.max() ?? 1
+        let topP = max(people.values.max() ?? 1, 1e-6)
         var p = 0.0
         for d in m.directors { p += (people["d:" + d] ?? 0) / topP }
         for x in m.writers.prefix(3) { p += 0.7 * (people["w:" + x] ?? 0) / topP }
         for c in m.cast.prefix(4) { p += 0.4 * (people["c:" + c] ?? 0) / topP }
-        let person = min(1, p)
+        let person = min(1, max(-1, p))
 
         let rating = Taste.rating(m).map { min(1, max(0, ($0 - 5) / 4)) } ?? 0.4
         let pop = maxPopularity > 0 ? log1p(m.popularity ?? 0) / log1p(maxPopularity) : 0

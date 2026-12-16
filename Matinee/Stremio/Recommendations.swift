@@ -47,10 +47,12 @@ enum TMDB {
     enum Failure: Error { case http(Int) }
 
     private static func get<T: Decodable>(_ path: String, _ query: [String: String] = [:]) async throws -> T {
-        var parts = URLComponents(string: proxyBase + path)!
+        // An id with a character a URL can't hold fails this lookup instead of the app.
+        guard var parts = URLComponents(string: proxyBase + path) else { throw URLError(.badURL) }
         let items = query.map { URLQueryItem(name: $0.key, value: $0.value) }
         parts.queryItems = items.isEmpty ? nil : items
-        var request = URLRequest(url: parts.url!)
+        guard let url = parts.url else { throw URLError(.badURL) }
+        var request = URLRequest(url: url)
         request.timeoutInterval = 15
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -61,22 +63,61 @@ enum TMDB {
 
     // MARK: IMDb ↔ TMDB ids, cached for good since they never change
 
-    private static let tmdbForImdbKey = "tmdb.byImdb"
-    private static let imdbForTmdbKey = "tmdb.toImdb"
+    private static let tmdbForImdb = IdMap("tmdb.byImdb")
+    private static let imdbForTmdb = IdMap("tmdb.toImdb")
 
-    private static func cached(_ key: String, _ id: String) -> String? {
-        (UserDefaults.standard.dictionary(forKey: key) as? [String: String])?[id]
-    }
+    /// One direction of the id cache: read from disk once and kept in memory (Home looks up dozens at a time),
+    /// saved a moment after a burst of new ids, and kept to a few thousand entries.
+    private final class IdMap: @unchecked Sendable {
+        private let key: String
+        private let lock = NSLock()
+        private var map: [String: String]?
+        private var savePending = false
+        private static let limit = 4000
 
-    private static func cache(_ key: String, _ id: String, _ value: String) {
-        var map = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
-        map[id] = value
-        UserDefaults.standard.set(map, forKey: key)
+        init(_ key: String) { self.key = key }
+
+        subscript(id: String) -> String? {
+            lock.withLock { loaded()[id] }
+        }
+
+        func set(_ id: String, _ value: String) {
+            let scheduleSave: Bool = lock.withLock {
+                var current = loaded()
+                if current.count >= Self.limit {
+                    // Ids never change, so any of them can go; a dropped one is just looked up again.
+                    for old in Array(current.keys.prefix(current.count / 4)) { current.removeValue(forKey: old) }
+                }
+                current[id] = value
+                map = current
+                guard !savePending else { return false }
+                savePending = true
+                return true
+            }
+            guard scheduleSave else { return }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) { self.save() }
+        }
+
+        /// Call with the lock held.
+        private func loaded() -> [String: String] {
+            if let map { return map }
+            let stored = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+            map = stored
+            return stored
+        }
+
+        private func save() {
+            let snapshot: [String: String] = lock.withLock {
+                savePending = false
+                return map ?? [:]
+            }
+            UserDefaults.standard.set(snapshot, forKey: key)
+        }
     }
 
     /// "movie:603" or "tv:1396" for an IMDb id.
     static func tmdbId(imdb: String, type: String) async -> (kind: String, id: Int)? {
-        if let hit = cached(tmdbForImdbKey, imdb) {
+        if let hit = tmdbForImdb[imdb] {
             let parts = hit.split(separator: ":")
             if parts.count == 2, let n = Int(parts[1]) { return (String(parts[0]), n) }
             return nil
@@ -89,19 +130,19 @@ enum TMDB {
             pick = found.movieResults.first.map { ("movie", $0) } ?? found.tvResults.first.map { ("tv", $0) }
         }
         guard let (kind, item) = pick else {
-            cache(tmdbForImdbKey, imdb, "none")
+            tmdbForImdb.set(imdb, "none")
             return nil
         }
-        cache(tmdbForImdbKey, imdb, "\(kind):\(item.id)")
+        tmdbForImdb.set(imdb, "\(kind):\(item.id)")
         return (kind, item.id)
     }
 
     static func imdbId(kind: String, id: Int) async -> String? {
         let key = "\(kind):\(id)"
-        if let hit = cached(imdbForTmdbKey, key) { return hit == "none" ? nil : hit }
+        if let hit = imdbForTmdb[key] { return hit == "none" ? nil : hit }
         guard let ids: ExternalIds = try? await get("/\(kind)/\(id)/external_ids") else { return nil }
         let imdb = ids.imdbId.flatMap { $0.hasPrefix("tt") ? $0 : nil }
-        cache(imdbForTmdbKey, key, imdb ?? "none")
+        imdbForTmdb.set(key, imdb ?? "none")
         return imdb
     }
 

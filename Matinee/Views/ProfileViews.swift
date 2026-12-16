@@ -133,7 +133,7 @@ struct ProfileEditorView: View {
 
                 if existing == nil {
                     Section {
-                        Text("Each profile signs in to its own Stremio account, so watch history, Continue Watching and recommendations stay separate. You can make a free account at stremio.com.")
+                        Text("Each profile signs in to its own account (a free Watcher account, or Stremio), so watch history, Continue Watching and recommendations stay separate.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -183,7 +183,7 @@ struct ProfileEditorView: View {
                 name = existing.name
                 avatar = existing.avatar
             } else {
-                avatar = (model.profiles.map(\.avatar).max() ?? 0) + 1
+                avatar = Avatar.firstUnused(model.profiles.map(\.avatar))
             }
         }
     }

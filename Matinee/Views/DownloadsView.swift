@@ -48,7 +48,7 @@ struct DownloadsView: View {
             Section {
                 Toggle("Download on Wi-Fi Only", isOn: $wifiOnly)
             } footer: {
-                Text("Watcher picks a 1080p-or-smaller file under 8 GB when your addons list sizes. Downloads keep going when you leave the app.")
+                Text("Watcher picks a 1080p-or-smaller file under 8 GB when your addons list sizes. Downloads keep going when you leave the app. Changing Wi-Fi Only applies to downloads you start afterward.")
             }
         }
         .listStyle(.insetGrouped)
@@ -74,6 +74,12 @@ struct DownloadsView: View {
 
 private struct DownloadRow: View {
     let item: DownloadItem
+    @AppStorage(Downloads.wifiOnlyKey) private var wifiOnly = true
+
+    /// Not started, Wi-Fi only, and on cellular: it's waiting, not stuck.
+    private var waitingForWiFi: Bool {
+        item.receivedBytes == 0 && wifiOnly && Connectivity.shared.cellular
+    }
 
     var body: some View {
         HStack(spacing: 14) {
@@ -96,6 +102,9 @@ private struct DownloadRow: View {
 
     @ViewBuilder private var status: some View {
         switch item.state {
+        case .downloading where waitingForWiFi:
+            Label("Waiting for Wi-Fi", systemImage: "wifi")
+                .font(.caption).foregroundStyle(.secondary)
         case .downloading:
             VStack(alignment: .leading, spacing: 4) {
                 ProgressLine(value: max(0.02, item.progress))
@@ -125,6 +134,8 @@ private struct DownloadRow: View {
                 .font(.footnote.weight(.bold))
                 .frame(width: 36, height: 36)
                 .background(Color.white.opacity(0.12), in: Circle())
+        case .downloading where waitingForWiFi:
+            Image(systemName: "pause.circle").foregroundStyle(.secondary)
         case .downloading:
             ProgressView().tint(Theme.accent)
         case .failed:

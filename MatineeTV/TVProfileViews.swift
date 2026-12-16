@@ -99,7 +99,7 @@ struct TVProfileEditorView: View {
                 if existing != nil {
                     Button("Delete Profile", role: .destructive) { confirmDelete = true }
                 } else {
-                    Text("Each profile signs in to its own Stremio account so history and recommendations stay separate.")
+                    Text("Each profile signs in to its own account (Watcher or Stremio), so history and recommendations stay separate.")
                         .font(.caption).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .frame(width: 440)
@@ -134,7 +134,7 @@ struct TVProfileEditorView: View {
                 name = existing.name
                 avatar = existing.avatar
             } else {
-                avatar = (model.profiles.map(\.avatar).max() ?? 0) + 1
+                avatar = Avatar.firstUnused(model.profiles.map(\.avatar))
             }
         }
         .confirmationDialog("Delete \(existing?.name ?? "this profile")?", isPresented: $confirmDelete, titleVisibility: .visible) {

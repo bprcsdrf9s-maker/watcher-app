@@ -223,7 +223,18 @@ final class Downloads {
         begin(item, url: url, headers: stream.requestHeaders)
         Haptics.tap()
         let size = expected > 0 ? " (\(ByteCountFormatter.string(fromByteCount: expected, countStyle: .file)))" : ""
-        model.notice = "Downloading \(item.episodeLine.map { "\(item.name) \($0)" } ?? item.name)\(size)"
+        let what = item.episodeLine.map { "\(item.name) \($0)" } ?? item.name
+        if Self.waitsForWiFi {
+            // Wi-Fi only, and on cellular now: it starts by itself on Wi-Fi.
+            model.notice = "\(what)\(size) will download when you're on Wi-Fi."
+        } else {
+            model.notice = "Downloading \(what)\(size)"
+        }
+    }
+
+    /// "Download on Wi-Fi Only" is on and the device is on cellular data: new downloads wait for Wi-Fi.
+    static var waitsForWiFi: Bool {
+        UserDefaults.standard.bool(forKey: wifiOnlyKey) && NetworkStatus.shared.isCellular
     }
 
     private func begin(_ item: DownloadItem, url: URL, headers: [String: String]) {

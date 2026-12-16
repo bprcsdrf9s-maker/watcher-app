@@ -11,6 +11,11 @@ struct TVHomeView: View {
     @Namespace private var homeScope
     @State private var lastCard: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.watcherTabVisible) private var tabVisible
+    @Environment(\.scenePhase) private var phase
+
+    /// Live Sports refreshes while Home is the tab in front, in the foreground, with no video over it.
+    private var liveRefresh: Bool { tabVisible && phase == .active && !PlaybackActivity.shared.playing }
 
     /// The first title this profile hasn't marked Not Interested.
     private func firstShown(_ items: [MetaItem]) -> MetaItem? {
@@ -92,11 +97,11 @@ struct TVHomeView: View {
         .focusScope(homeScope)
         .background { TVBackdrop(meta: hero, drifts: true) }
         .task(id: model.activeProfileId) { await recs.loadCharts(profile: model.activeProfileId) }
-        .task(id: model.sportsCatalogs.map { $0.addon.transportUrl + $0.catalog.id }.joined()) {
-            // "Live Now" from your sports addons, refreshed every two minutes. Empty or offline lists fall
-            // through to the next one that has games, a few at a time, however many there are.
+        .task(id: model.sportsCatalogs.map { $0.addon.transportUrl + $0.catalog.id }.joined() + "\(liveRefresh)") {
+            // "Live Now" from your sports addons, refreshed every two minutes while Home can be seen. Empty
+            // or offline lists fall through to the next one that has games, a few at a time.
             let catalogs = model.sportsCatalogs
-            guard !catalogs.isEmpty else { return }
+            guard !catalogs.isEmpty, liveRefresh else { return }
             while !Task.isCancelled {
                 await live.loadFirstWithItems(catalogs)
                 do { try await Task.sleep(for: .seconds(120)) } catch { return }

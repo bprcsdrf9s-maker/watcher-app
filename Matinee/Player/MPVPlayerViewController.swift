@@ -583,8 +583,10 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
 
     private func skip(_ seconds: Double) {
         Haptics.tap()
+        // Worked out first: the Apple engine moves its position the moment it seeks.
+        let target = max(0, player.position + seconds)
         player.skip(seconds)
-        onSeek(max(0, player.position + seconds))
+        onSeek(target)
         withAnimation { flash = seconds > 0 ? "+\(Int(seconds))s" : "−\(Int(-seconds))s" }
         Task {
             try? await Task.sleep(for: .milliseconds(700))
@@ -793,7 +795,13 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
     private weak var player: MPVPlayer?
     private var controller: AVPictureInPictureController?
     private let timebase: CMTimebase
-    private var format: CMVideoFormatDescription?
+    /// Set on mpv's PiP frame queue and cleared on the main thread, so it sits behind a lock.
+    private let formatLock = NSLock()
+    private var lockedFormat: CMVideoFormatDescription?
+    private var format: CMVideoFormatDescription? {
+        get { formatLock.withLock { lockedFormat } }
+        set { formatLock.withLock { lockedFormat = newValue } }
+    }
     private var waitingToStart = false
     private var restoring = false
     private var nextPreview = Date.distantPast
@@ -867,15 +875,18 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
     }
 
     private func enqueue(_ buffer: CVPixelBuffer) {
-        if format == nil || !CMVideoFormatDescriptionMatchesImageBuffer(format!, imageBuffer: buffer) {
+        // One read into a local: PiP closing on the main thread can clear `format` mid-frame.
+        var current = format
+        if current.map({ !CMVideoFormatDescriptionMatchesImageBuffer($0, imageBuffer: buffer) }) ?? true {
             var fd: CMVideoFormatDescription?
             CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buffer, formatDescriptionOut: &fd)
+            current = fd
             format = fd
         }
-        guard let format else { return }
+        guard let current else { return }
         var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMTimebaseGetTime(timebase), decodeTimeStamp: .invalid)
         var sample: CMSampleBuffer?
-        CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buffer, formatDescription: format,
+        CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buffer, formatDescription: current,
                                                  sampleTiming: &timing, sampleBufferOut: &sample)
         guard let sample else { return }
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true), CFArrayGetCount(attachments) > 0 {

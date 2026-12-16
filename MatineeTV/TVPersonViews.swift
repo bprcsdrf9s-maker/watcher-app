@@ -76,12 +76,10 @@ struct TVPersonPhoto: View {
             }
             .overlay {
                 if let url {
-                    AsyncImage(url: url, transaction: Transaction(animation: .easeOut(duration: 0.2))) { phase in
-                        if case let .success(image) = phase {
-                            image.resizable().aspectRatio(contentMode: .fill)
-                        } else {
-                            Color.clear
-                        }
+                    CachedImage(url: url, maxPixel: 320) {
+                        $0.resizable().aspectRatio(contentMode: .fill)
+                    } placeholder: {
+                        Color.clear
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }

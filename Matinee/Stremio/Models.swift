@@ -444,6 +444,8 @@ struct Video: Decodable, Identifiable, Hashable {
     let season: Int?
     let episode: Int?
     let released: String?
+    /// `released` read once here: episode lists sort and filter by it many times per draw.
+    let releasedDate: Date?
     var thumbnail: URL?
     var overview: String?
 
@@ -456,6 +458,7 @@ struct Video: Decodable, Identifiable, Hashable {
         season = c.flexibleInt(.season)
         episode = c.flexibleInt(.episode) ?? c.flexibleInt(.number)
         released = c.flexibleString(.released)
+        releasedDate = released.flatMap(ISODate.parse)
         thumbnail = c.url(.thumbnail)
         overview = c.flexibleString(.overview) ?? c.flexibleString(.description)
     }
@@ -463,10 +466,9 @@ struct Video: Decodable, Identifiable, Hashable {
     /// An episode known only by its id and numbers (a download played offline).
     init(id: String, title: String, season: Int?, episode: Int?, released: String? = nil) {
         self.id = id; self.title = title; self.season = season; self.episode = episode; self.released = released
+        releasedDate = released.flatMap(ISODate.parse)
         thumbnail = nil; overview = nil
     }
-
-    var releasedDate: Date? { released.flatMap(ISODate.parse) }
 
     var episodeLabel: String {
         switch (season, episode) {

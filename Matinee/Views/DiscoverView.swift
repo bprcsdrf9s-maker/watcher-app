@@ -207,14 +207,15 @@ struct DiscoverView: View {
     private func loadMore() async {
         guard !loading, !reachedEnd, let source = currentSource else { return }
         loading = true
-        defer { loading = false }
+        let gen = generation
+        // A page for an older filter choice doesn't clear the spinner of the one loading now.
+        defer { if gen == generation { loading = false } }
         var extra: [(String, String)] = []
         if let g = currentGenre { extra.append(("genre", g)) }
         if !items.isEmpty {
             guard source.catalog.supportsSkip else { reachedEnd = true; return }
             extra.append(("skip", String(items.count)))
         }
-        let gen = generation
         let page = (try? await AddonClient.catalog(source.addon, source.catalog, extra: extra)) ?? []
         // Drop the page if the filters changed while it loaded.
         guard gen == generation else { return }

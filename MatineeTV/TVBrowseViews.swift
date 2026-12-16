@@ -212,14 +212,15 @@ struct TVDiscoverView: View {
     private func loadMore() async {
         guard !loading, !reachedEnd, let source = currentSource else { return }
         loading = true
-        defer { loading = false }
+        let gen = generation
+        // A page for an older filter choice doesn't clear the spinner of the one loading now.
+        defer { if gen == generation { loading = false } }
         var extra: [(String, String)] = []
         if let g = currentGenre { extra.append(("genre", g)) }
         if !items.isEmpty {
             guard source.catalog.supportsSkip else { reachedEnd = true; return }
             extra.append(("skip", String(items.count)))
         }
-        let gen = generation
         let page = (try? await AddonClient.catalog(source.addon, source.catalog, extra: extra)) ?? []
         guard gen == generation else { return }
         // Left the page mid-load: not "the end" of the catalog. It loads again when the page comes back.
@@ -258,6 +259,7 @@ struct TVLibraryView: View {
     @Environment(AppModel.self) private var model
     @State private var filter = "all"
     @State private var sort = "Last Watched"
+    @State private var libraryLoaded: Date?
 
     private let sorts = ["Last Watched", "Recently Added", "A–Z"]
 
@@ -328,7 +330,13 @@ struct TVLibraryView: View {
         }
         .background(Theme.background.ignoresSafeArea())
         .tvFocusSummary()
-        .task { await model.refreshLibrary() }
+        .task {
+            // Coming back to the tab (or Back from a title) reuses a load from the last minute instead of
+            // downloading the whole library again.
+            if let libraryLoaded, Date().timeIntervalSince(libraryLoaded) < 60 { return }
+            await model.refreshLibrary()
+            if !Task.isCancelled { libraryLoaded = Date() }
+        }
     }
 }
 
@@ -346,6 +354,8 @@ struct TVCatalogGridView: View {
     @State private var reachedEnd = false
     @State private var loadedKey: String?
     @State private var genre: String?
+    /// Bumped on every reload so pages from an earlier genre choice are dropped.
+    @State private var generation = 0
 
     private let allGenres = "All Genres"
 
@@ -390,6 +400,7 @@ struct TVCatalogGridView: View {
             let key = genre ?? ""
             guard key != loadedKey || items.isEmpty else { return }
             loadedKey = key
+            generation += 1
             items = []
             reachedEnd = false
             loadingMore = false
@@ -400,16 +411,17 @@ struct TVCatalogGridView: View {
     private func loadMore() async {
         guard !loadingMore, !reachedEnd, case let (addon, cat)? = source else { return }
         loadingMore = true
-        defer { loadingMore = false }
+        let gen = generation
+        // A page for an earlier genre choice doesn't clear the spinner of the one loading now.
+        defer { if gen == generation { loadingMore = false } }
         var extra: [(String, String)] = []
         if let genre { extra.append(("genre", genre)) }
         if !items.isEmpty {
             guard cat.supportsSkip else { reachedEnd = true; return }
             extra.append(("skip", String(items.count)))
         }
-        let requested = genre
         let page = (try? await AddonClient.catalog(addon, cat, extra: extra)) ?? []
-        guard requested == genre else { return }
+        guard gen == generation else { return }
         // Left the page mid-load: not "the end" of the catalog.
         if Task.isCancelled { if items.isEmpty { loadedKey = nil }; return }
         let known = Set(items.map(\.id))
@@ -422,8 +434,13 @@ struct TVCatalogGridView: View {
 /// Live Sports: every sports list from your addons ("Live Now" first), refreshed every minute while open.
 struct TVLiveSportsView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var phase
     @State private var sports = HomeModel()
     @State private var focused: MetaItem?
+    @State private var lastRefresh = Date()
+
+    /// Listings refresh only while someone can see them: not under a playing video or in the background.
+    private var refreshing: Bool { phase == .active && !PlaybackActivity.shared.playing }
 
     var body: some View {
         ScrollView {
@@ -462,10 +479,14 @@ struct TVLiveSportsView: View {
             .padding(.bottom, 60)
         }
         .background { TVBackdrop(meta: focused) }
-        .task(id: model.addons.map(\.transportUrl)) {
+        .task(id: "\(model.addons.map(\.transportUrl))|\(refreshing)") {
             await sports.load(model.sportsCatalogs)
+            guard refreshing else { return }
+            // Every minute, and at once after a game that ran longer.
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                let wait = lastRefresh.addingTimeInterval(60).timeIntervalSinceNow
+                if wait > 0 { do { try await Task.sleep(for: .seconds(wait)) } catch { return } }
+                lastRefresh = Date()
                 await sports.load(model.sportsCatalogs, force: true)
             }
         }

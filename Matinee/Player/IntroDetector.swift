@@ -209,10 +209,11 @@ enum AudioDecoder {
         av_channel_layout_default(&outLayout, 1)
         defer { av_channel_layout_uninit(&outLayout) }
         var resampler: OpaquePointer?
+        // Freed on every way out, including when it was made but couldn't start.
+        defer { swr_free(&resampler) }
         guard swr_alloc_set_opts2(&resampler, &outLayout, AV_SAMPLE_FMT_FLT, Int32(AudioFingerprint.sampleRate),
                                   &ctx.pointee.ch_layout, ctx.pointee.sample_fmt, ctx.pointee.sample_rate, 0, nil) >= 0,
               let swr = resampler, swr_init(swr) >= 0 else { return nil }
-        defer { swr_free(&resampler) }
 
         var packet = av_packet_alloc()
         var frame = av_frame_alloc()
