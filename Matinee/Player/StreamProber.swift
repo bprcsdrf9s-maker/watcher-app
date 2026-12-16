@@ -50,6 +50,10 @@ enum StreamProber {
         av_dict_set(&options, "timeout", microseconds, 0)
         av_dict_set(&options, "user_agent", "libmpv", 0)   // what mpv sends when it plays the same link
         av_dict_set(&options, "reconnect", "0", 0)
+        // As mpv opens the same link (its tls-verify is off by default). On iPhone, iPad and Apple TV, FFmpeg has
+        // no certificate store to check against, so with checking on every https link failed at once and no
+        // file was ever read: no quality badges, and Best Match fell back to the descriptions.
+        av_dict_set(&options, "tls_verify", "0", 0)
         if !headers.isEmpty {
             let lines = headers.map { "\($0.key): \($0.value)\r\n" }.joined()
             av_dict_set(&options, "headers", lines, 0)
