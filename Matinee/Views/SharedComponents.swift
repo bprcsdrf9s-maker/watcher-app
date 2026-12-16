@@ -464,22 +464,25 @@ struct BasicWatchOptions: View {
 /// Everything else about starting playback, under Advanced.
 struct AdvancedWatchOptions: View {
     @AppStorage(Pref.playMode) private var mode = "instant"
+    @AppStorage(Pref.posterPlays) private var posterPlays = false
     @AppStorage(Pref.recover) private var retry = true
     @AppStorage(Pref.remember) private var remember = false
     var body: some View {
         Section {
-            Picker("Opening a Movie", selection: $mode) {
+            Picker("Pressing Play", selection: $mode) {
                 Text("Instant Play").tag("instant")
-                Text("Show Details First").tag("details")
                 Text("Choose Stream Manually").tag("manual")
             }
+            Toggle("Tap a Poster to Play", isOn: $posterPlays)
             Toggle("Try Another Stream on Failure", isOn: $retry).disabled(mode == "manual")
             Toggle("Remember Last Profile", isOn: $remember)
         } header: {
             Text("Starting Playback")
         } footer: {
-            Text("Manual selection pauses automatic retries and next episodes.")
+            Text("With Tap a Poster to Play off, a poster opens the title's page and Play starts the stream. Manual selection pauses automatic retries and next episodes.")
         }
+        // "Show Details First" was a choice here before; posters now do that unless the toggle is on.
+        .onAppear { if mode == "details" { mode = "instant" } }
     }
 }
 

@@ -29,10 +29,12 @@ enum Pref {
     static let quality = "watcher.quality"
     static let recover = "watcher.recover"
     static let remember = "watcher.remember"
+    /// Off by default: tapping a poster opens its page, and only Play starts a stream.
+    static let posterPlays = "watcher.posterPlays"
     static var manual: Bool { UserDefaults.standard.string(forKey: playMode) == "manual" }
     static func playID(_ meta: MetaItem) -> String? {
         // A game with a future start time isn't live yet: open its details instead of looking for streams.
-        (meta.type == "movie" || meta.isLive) && !meta.startsLater && UserDefaults.standard.string(forKey: playMode) != "details"
+        (meta.type == "movie" || meta.isLive) && !meta.startsLater && UserDefaults.standard.bool(forKey: posterPlays)
             ? meta.playableVideoId : nil
     }
     static let engine = "player.engine"
@@ -48,7 +50,7 @@ enum Pref {
 
     static func register() {
         UserDefaults.standard.register(defaults: [
-            playMode: "instant", autoplayNext: true, recover: true, quality: 0,
+            playMode: "instant", posterPlays: false, autoplayNext: true, recover: true, quality: 0,
             engine: PlayerEngine.automatic.rawValue,
             hardwareDecoding: true,
             autoSkipIntros: false,
