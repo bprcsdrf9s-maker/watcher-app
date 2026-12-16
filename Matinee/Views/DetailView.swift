@@ -268,6 +268,11 @@ struct DetailView: View {
 
     private func loadBadges() async {
         guard badgeKey != nil else { badges = []; return }
+        // Seen before: at once.
+        if let hit = TitleQuality.shared.remembered(for: primaryTarget) {
+            badges = hit
+            return
+        }
         // After the page itself has settled.
         try? await Task.sleep(for: .milliseconds(600))
         guard !Task.isCancelled else { return }

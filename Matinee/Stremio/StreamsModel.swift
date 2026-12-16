@@ -37,22 +37,34 @@ final class StreamsModel {
         showAll ? 0 : groups.reduce(0) { $0 + $1.streams.count - $1.streams.filter(\.isWorking).count }
     }
 
+    /// The one lookup for this video. Everyone sharing this model (the page's quality badges, Play, the stream
+    /// list) waits on it, instead of a second caller reading a half-filled list and moving on.
+    @ObservationIgnored private var lookup: Task<Void, Never>?
+
     func load(addons: [AddonDescriptor], type: String, videoId: String) async {
-        guard !started else { return }
+        if let lookup {
+            await lookup.value
+            return
+        }
         started = true
         let targets = AddonClient.streamAddons(addons, type: type, videoId: videoId)
         groups = targets.map { AddonStreams(addon: $0) }
-        await withTaskGroup(of: (Int, [StreamItem]?).self) { group in
-            for (i, addon) in targets.enumerated() {
-                group.addTask {
-                    (i, try? await AddonClient.streams(addon, type: type, videoId: videoId))
+        let task = Task { @MainActor [weak self] in
+            await withTaskGroup(of: (Int, [StreamItem]?).self) { group in
+                for (i, addon) in targets.enumerated() {
+                    group.addTask {
+                        (i, try? await AddonClient.streams(addon, type: type, videoId: videoId))
+                    }
+                }
+                for await (i, result) in group {
+                    guard let self else { continue }
+                    self.groups[i].loading = false
+                    if let result { self.groups[i].streams = result } else { self.groups[i].failed = true }
                 }
             }
-            for await (i, result) in group {
-                groups[i].loading = false
-                if let result { groups[i].streams = result } else { groups[i].failed = true }
-            }
         }
+        lookup = task
+        await task.value
     }
 }
 

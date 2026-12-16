@@ -160,6 +160,25 @@ final class ProbeCache {
         stream.playURL.map { outcomes[$0] != nil } ?? true
     }
 
+    private var retried: Set<URL> = []
+
+    /// Reads that ran out of time (a debrid link still being fetched on the service's side) are tried once
+    /// more, with longer to answer. Waits up to `timeout`.
+    func recheckSlow(_ streams: [StreamItem], timeout: TimeInterval) async {
+        let slow = streams.filter { stream in
+            guard let url = stream.playURL else { return false }
+            return outcomes[url] == .unknown && running[url] == nil && !retried.contains(url)
+        }
+        guard !slow.isEmpty else { return }
+        for stream in slow {
+            guard let url = stream.playURL else { continue }
+            retried.insert(url)
+            outcomes[url] = nil
+        }
+        start(slow, timeout: timeout)
+        await check(slow, upTo: timeout + 1)
+    }
+
     /// Starts reading the files not read yet (no waiting).
     func start(_ streams: [StreamItem], timeout: TimeInterval = 6) {
         for stream in streams {
@@ -195,7 +214,8 @@ final class ProbeCache {
 }
 
 /// The quality badges a title page shows next to Play: read from the file Play would choose (its top stream,
-/// opened the same way Best Match opens files), never from descriptions alone. Once per video per session.
+/// opened the same way Best Match opens files), never from descriptions alone. Remembered on the device for a
+/// few days, so a page seen before shows them at once.
 @MainActor
 final class TitleQuality {
     static let shared = TitleQuality()
@@ -203,30 +223,96 @@ final class TitleQuality {
     private var known: [String: [String]] = [:]
     private var running: [String: Task<[String], Never>] = [:]
 
+    private static let storeKey = "watcher.qualityBadges"
+    private static let keepFor: TimeInterval = 3 * 86_400
+
+    /// The same video can pick a 4K file on Wi-Fi and a 1080p one on cellular data.
+    private func key(_ target: StreamTarget) -> String { "\(target.videoId)|\(BestStream.targetHeight)" }
+
+    /// Badges already worked out for this video (this session or the last few days), without looking anything up.
+    func remembered(for target: StreamTarget) -> [String]? {
+        let key = key(target)
+        if let done = known[key] { return done }
+        guard let line = (UserDefaults.standard.dictionary(forKey: Self.storeKey) as? [String: String])?[key],
+              let bar = line.firstIndex(of: "|"), let at = Double(line[..<bar]),
+              Date().timeIntervalSince1970 - at < Self.keepFor else { return nil }
+        let badges = line[line.index(after: bar)...].split(separator: ",").map(String.init)
+        guard !badges.isEmpty else { return nil }
+        known[key] = badges
+        return badges
+    }
+
+    private func remember(_ badges: [String], key: String) {
+        known[key] = badges
+        let now = Date().timeIntervalSince1970
+        var all = UserDefaults.standard.dictionary(forKey: Self.storeKey) as? [String: String] ?? [:]
+        all = all.filter { _, line in
+            guard let bar = line.firstIndex(of: "|"), let at = Double(line[..<bar]) else { return false }
+            return now - at < Self.keepFor
+        }
+        if all.count > 400 { all = Dictionary(uniqueKeysWithValues: all.prefix(300).map { ($0.key, $0.value) }) }
+        all[key] = "\(Int(now))|\(badges.joined(separator: ","))"
+        UserDefaults.standard.set(all, forKey: Self.storeKey)
+    }
+
     func badges(for target: StreamTarget, addons: [AddonDescriptor]) async -> [String] {
         guard !target.meta.isLive, !addons.isEmpty else { return [] }
-        let key = target.videoId
-        if let done = known[key] { return done }
+        if let done = remembered(for: target) { return done }
+        let key = key(target)
         if let task = running[key] { return await task.value }
         let task = Task { () -> [String] in
-            // Shared with Play: the streams looked up here are the ones Play starts from.
+            // Shared with Play: the streams looked up here are the ones Play starts from. If Play or the stream
+            // list already asked, this waits for that same answer.
             let streams = StreamPrefetch.shared.model(for: target, addons: addons)
             await streams.load(addons: addons, type: target.meta.type, videoId: target.videoId)
-            // Only the leading file (and the next one if it turns out dead): the one Play would choose.
-            await UpNext.checkFiles(target, streams: streams, upTo: 8, count: 1)
             let probes = ProbeCache.shared
-            let pool = streams.groups.flatMap(\.streams).filter {
-                $0.isWorking && !probes.isUnplayable($0, isTitle: true, isLive: false)
+            @MainActor func readBest() -> [String]? {
+                let pool = streams.groups.flatMap(\.streams).filter {
+                    $0.isWorking && !probes.isUnplayable($0, isTitle: true, isLive: false)
+                }
+                guard let best = BestStream.pick(pool, probe: { probes.file(for: $0) }),
+                      let file = probes.file(for: best) else { return nil }
+                let text = [best.name ?? "", best.details, best.filename ?? ""].joined(separator: " ")
+                return file.badges(description: text, hardwareAV1: BestStream.hardwareAV1)
             }
-            guard let best = BestStream.pick(pool, probe: { probes.file(for: $0) }),
-                  let file = probes.file(for: best) else { return [] }
-            let text = [best.name ?? "", best.details, best.filename ?? ""].joined(separator: " ")
-            return file.badges(description: text, hardwareAV1: BestStream.hardwareAV1)
+            let began = Date()
+            @MainActor func note(_ step: String, _ found: [String]?) {
+                let leaders = UpNext.contenders(target, streams: streams, count: 2)
+                let states = leaders.map { probes.file(for: $0) != nil ? "file" : (probes.isChecked($0) ? "no" : "unread") }
+                QualityLog.add("\(target.videoId) \(step) streams=\(streams.groups.reduce(0) { $0 + $1.streams.count }) "
+                    + "leaders=\(states.joined(separator: ",")) \(String(format: "%.1f", Date().timeIntervalSince(began)))s "
+                    + "-> \(found?.joined(separator: ",") ?? "none")")
+            }
+            // The two leading files (a dead or not-yet-ready first one falls to the next), as Play would.
+            await UpNext.checkFiles(target, streams: streams, upTo: 12, count: 2)
+            if let found = readBest() { note("first", found); return found }
+            note("first", nil)
+            // Debrid services can take a while to hand over a file the first time: one longer try.
+            await probes.recheckSlow(UpNext.contenders(target, streams: streams, count: 2), timeout: 15)
+            let found = readBest()
+            note("retry", found)
+            return found ?? []
         }
         running[key] = task
         let result = await task.value
         running[key] = nil
-        if !result.isEmpty { known[key] = result }
+        if !result.isEmpty { remember(result, key: key) }
         return result
+    }
+}
+
+/// A short record of how the quality badges were worked out (no links or account details), kept in the app's
+/// caches so a problem on a device can be looked at. The newest 200 lines.
+enum QualityLog {
+    private static let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("quality-log.txt")
+
+    static func add(_ line: String) {
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        DispatchQueue.global(qos: .utility).async {
+            var lines = ((try? String(contentsOf: url, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+            lines.append("\(stamp) \(line)")
+            try? lines.suffix(200).joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+        }
     }
 }

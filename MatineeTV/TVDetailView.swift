@@ -332,6 +332,11 @@ struct TVDetailView: View {
 
     private func loadBadges() async {
         guard badgeKey != nil else { badges = []; return }
+        // Seen before: at once.
+        if let hit = TitleQuality.shared.remembered(for: primaryTarget) {
+            badges = hit
+            return
+        }
         try? await Task.sleep(for: .milliseconds(600))
         guard !Task.isCancelled else { return }
         let found = await TitleQuality.shared.badges(for: primaryTarget, addons: model.addons)
