@@ -363,8 +363,10 @@ final class Downloads {
         PlayerPresenter.shared.play(request)
     }
 
+    /// `includeLocal: false` is Next Episode's rule, the same as streaming: start where the account says,
+    /// ignoring this device's own older resume points.
     func localRequest(_ item: DownloadItem, model: AppModel, restart: Bool,
-                      context: StreamTarget? = nil) -> PlaybackRequest? {
+                      context: StreamTarget? = nil, includeLocal: Bool = true) -> PlaybackRequest? {
         guard item.state == .done, item.profileId == model.activeProfileId, model.isSignedIn else { return nil }
         guard FileManager.default.fileExists(atPath: DownloadFiles.url(item.fileName).path) else {
             finished(item.id, bytes: nil, error: "File missing.")
@@ -380,7 +382,7 @@ final class Downloads {
         let filename = item.sourceFilename, size = item.expectedBytes
         var request = PlaybackRequest(url: DownloadFiles.url(item.fileName), title: item.name, subtitle: target.subtitle,
                                       filenameHint: item.sourceFilename ?? item.fileName,
-                                      startAt: model.startPosition(for: target, restart: restart),
+                                      startAt: model.startPosition(for: target, restart: restart, includeLocal: includeLocal),
                                       seed: LibrarySeed(meta), videoId: videoId)
         request.nextTarget = target.nextTarget
         request.nextVideoId = target.nextVideoId

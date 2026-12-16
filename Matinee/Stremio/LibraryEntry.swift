@@ -25,6 +25,8 @@ struct LibraryEntry: Identifiable {
 
     /// Where a saved game's start time is kept in the library item.
     static let kickoffKey = "watcherKickoff"
+    /// When the viewer last removed this title from Continue Watching (an older offline close can't undo it).
+    static let dismissedKey = "watcherDismissed"
 
     init?(_ raw: [String: Any]) {
         guard let id = raw["_id"] as? String else { return nil }
@@ -180,6 +182,11 @@ enum ProgressRules {
         ((raw["state"] as? [String: Any])?["lastWatched"] as? String).flatMap(ISODate.parse)
     }
 
+    /// When the viewer removed this title from Continue Watching, if they did.
+    static func dismissedAt(_ raw: [String: Any]) -> Date? {
+        (raw[LibraryEntry.dismissedKey] as? String).flatMap(ISODate.parse)
+    }
+
     /// A time in whole milliseconds, the precision the server keeps.
     static func milliseconds(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1000).rounded()) }
 
@@ -281,6 +288,7 @@ enum ProgressRules {
         var state = item["state"] as? [String: Any] ?? [:]
         state["timeOffset"] = 0
         item["state"] = state
+        item[LibraryEntry.dismissedKey] = ISODate.string(now)
         item["_mtime"] = ISODate.string(now)
         return item
     }

@@ -99,7 +99,8 @@ struct HomeView: View {
         .refreshable { await reload() }
         .onAppear { onScreen = true }
         .onDisappear { onScreen = false }
-        .task(id: model.savedLibrary.prefix(30).map(\.id) + model.continueWatching.prefix(20).map(\.id)) {
+        .task(id: model.savedLibrary.prefix(30).map(\.id) + model.continueWatching.prefix(20).map(\.id)
+                + [TitleDetails.shared.generation.uuidString]) {
             // Shows in My List and Continue Watching get their episode lists, for New Episode ribbons. After
             // Home's own rows have had a head start.
             try? await Task.sleep(for: .seconds(2))
@@ -273,7 +274,9 @@ struct HeroBanner: View {
         .padding(.horizontal, sizing.hPad + 6)
         .padding(.bottom, 4)
         // A series also needs its episode list, to know which episode Play starts.
-        .task(id: meta.id) { await TitleDetails.shared.ensure(meta, addons: model.addons, episodes: true) }
+        .task(id: "\(meta.id)|\(TitleDetails.shared.generation)") {
+            await TitleDetails.shared.ensure(meta, addons: model.addons, episodes: true)
+        }
         .task(id: meta.id) { await ContentRatings.shared.load(meta) }
     }
 

@@ -412,6 +412,7 @@ final class AppModel {
             change(&snapshot.items)
             do {
                 try await StremioAPI.setAddons(authKey: key, snapshot.items, stamp: snapshot.stamp)
+                providerEdits += 1
                 break
             } catch let error as StremioError where error.isConflict && attempt < 2 {
                 continue
@@ -478,7 +479,9 @@ final class AppModel {
         if isRefreshing {
             // A refresh for another profile is still running (a profile switch or sign-in):
             // load this profile as soon as it ends, instead of dropping the request.
-            if refreshingProfileId != activeProfileId || refreshingKey != authKey { refreshQueued = true }
+            // Or a provider edit landed after it started: read once more when it ends.
+            if refreshingProfileId != activeProfileId || refreshingKey != authKey
+                || refreshStartEdits != providerEdits { refreshQueued = true }
             return
         }
         isRefreshing = true
@@ -495,22 +498,30 @@ final class AppModel {
         } while refreshQueued && authKey != nil
     }
 
+    /// Counts provider edits that the server accepted. A refresh that started before one of them may carry
+    /// the old list: it's thrown away and read again, so an add or remove never looks undone.
+    @ObservationIgnored private var providerEdits = 0
+    @ObservationIgnored private var refreshStartEdits = 0
+
     private func refreshOnce() async {
         guard let key = authKey else { return }
         let profileId = activeProfileId
         refreshingProfileId = profileId
         refreshingKey = key
         lastRefresh = Date()
+        let editsAtStart = providerEdits
+        refreshStartEdits = editsAtStart
         do {
             async let addonsCall = StremioAPI.addonCollection(authKey: key)
             async let libraryCall = StremioAPI.libraryItems(authKey: key)
             let (collection, items) = try await (addonsCall, libraryCall)
             // The profile may have been switched while this was loading.
             guard activeProfileId == profileId, authKey == key else { return }
-            addons = collection.addons
+            let providersCurrent = editsAtStart == providerEdits
+            if providersCurrent { addons = collection.addons } else { refreshQueued = true }
             let merged = keepingNewer(items)
             setLibrary(merged.compactMap(LibraryEntry.init))
-            DiskCache.write(collection.raw, name: cacheName("addons"))
+            if providersCurrent { DiskCache.write(collection.raw, name: cacheName("addons")) }
             if let data = try? JSONSerialization.data(withJSONObject: merged) {
                 DiskCache.write(data, name: cacheName("library"))
             }
@@ -716,17 +727,34 @@ final class AppModel {
         }
     }
 
-    // Keep only the latest close for each title. Never store a login token here.
+    // The latest close for each title, plus earlier closes of the same title that never reached the
+    // account (two offline sessions in a row). Never store a login token here.
     private struct PendingClose: Codable {
+        /// An earlier close still waiting: its watched time and episode are applied first, in order.
+        struct Carried: Codable {
+            var video: String
+            let position, duration, watched: UInt64
+            let next: String?
+            let revision: Int
+            let date: Date
+            let reset: Bool
+            var expected: Data?
+        }
         let owner: String
         let seed: LibrarySeed
-        let video: String
+        var video: String
         let position, duration, watched: UInt64
         let next: String?
         let revision: Int
         let date: Date
         let reset: Bool
         var expected: Data? = nil
+        var carried: [Carried]? = nil
+
+        var asCarried: Carried {
+            Carried(video: video, position: position, duration: duration, watched: watched, next: next,
+                    revision: revision, date: date, reset: reset, expected: expected)
+        }
 
         static func fingerprint(_ key: String) -> String {
             Data(SHA256.hash(data: Data(key.utf8))).base64EncodedString()
@@ -745,9 +773,26 @@ final class AppModel {
         }
         func store(_ profile: String) {
             var items = Self.read(profile)
-            if let old = items[seed.id], old.revision > revision { return }
-            items[seed.id] = self
+            var entry = self
+            if let old = items[seed.id] {
+                if old.revision > revision { return }
+                // A newer close replaces an unsent one: the older one rides along instead of being lost.
+                entry.carried = old.revision < revision ? (old.carried ?? []) + [old.asCarried] : (carried ?? old.carried)
+            }
+            items[seed.id] = entry
             Self.write(items, profile)
+        }
+        /// An upload of `revision` reached the account: it and every close it carried are done.
+        static func acknowledge(_ profile: String, _ title: String, _ revision: Int) {
+            var items = read(profile)
+            guard var entry = items[title] else { return }
+            if entry.revision == revision {
+                items[title] = nil
+            } else if let carried = entry.carried, carried.contains(where: { $0.revision <= revision }) {
+                entry.carried = carried.filter { $0.revision > revision }
+                items[title] = entry
+            } else { return }
+            write(items, profile)
         }
         static func remove(_ profile: String, _ title: String, _ revision: Int) {
             var items = read(profile)
@@ -755,6 +800,28 @@ final class AppModel {
             items[title] = nil
             write(items, profile)
         }
+    }
+
+    /// An episode its addon renamed: closes still waiting under the old id follow the resume marker to the
+    /// new one (call after `LocalResume.move`). If the new id already had a newer save, the marker stayed
+    /// there and the old close is left to be dropped as superseded.
+    func movePendingCloses(from old: String, to new: String, profile: String?) {
+        guard let profile, old != new else { return }
+        var items = PendingClose.read(profile)
+        var changed = false
+        for (title, var entry) in items {
+            var touched = false
+            if entry.video == old, LocalResume.save(for: new, profile: profile)?.pendingRevision == entry.revision {
+                entry.video = new
+                touched = true
+            }
+            if let carried = entry.carried, carried.contains(where: { $0.video == old }) {
+                entry.carried = carried.map { var c = $0; if c.video == old { c.video = new }; return c }
+                touched = true
+            }
+            if touched { items[title] = entry; changed = true }
+        }
+        if changed { PendingClose.write(items, profile) }
     }
 
     @ObservationIgnored private var submittingCloses: Set<Int> = []
@@ -816,7 +883,12 @@ final class AppModel {
             defer { if closing { self.submittingCloses.remove(revision) } }
             func confirmed() {
                 LocalResume.confirm(videoId, profile: profileId, revision: revision)
-                if closing, let profileId { PendingClose.remove(profileId, seed.id, revision) }
+                if closing, let profileId {
+                    for c in PendingClose.read(profileId)[seed.id]?.carried ?? [] where c.revision < revision {
+                        LocalResume.confirm(c.video, profile: profileId, revision: c.revision)
+                    }
+                    PendingClose.acknowledge(profileId, seed.id, revision)
+                }
             }
             var attempt = 0
             // This progress's own watch time, in whole milliseconds as the server keeps it.
@@ -849,13 +921,37 @@ final class AppModel {
                     }
                     // Someone watched on another device after this progress was taken (a rewind, or the
                     // next episode): their episode and position stand. This device's older save gives way.
+                    // Removed from Continue Watching after this was watched: it stays removed. (Dismissing
+                    // leaves lastWatched alone, so it needs its own time.)
+                    let dismissed = ProgressRules.dismissedAt(latest).map(ProgressRules.milliseconds)
                     if let server = ProgressRules.lastWatched(latest).map(ProgressRules.milliseconds), server > mine {
                         self.replaceLocal(latest, profileId: profileId)
                         confirmed()
                         return
                     }
+                    if let dismissed, dismissed > mine {
+                        self.replaceLocal(latest, profileId: profileId)
+                        confirmed()
+                        return
+                    }
+                    // Earlier offline closes of this title go first, in order, each with its own episode, so
+                    // two sessions' watched time both count (and a series still advances episode by episode).
+                    // One that already landed (only its answer was lost) is never applied twice.
+                    var base = latest
+                    if closing, let profileId, let entry = PendingClose.read(profileId)[seed.id], entry.revision == revision {
+                        var carried = entry.carried ?? []
+                        if let landed = carried.lastIndex(where: { c in
+                            c.expected.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
+                                .map { ProgressRules.sameProgress(latest, as: $0) } ?? false
+                        }) { carried.removeFirst(landed + 1) }
+                        for c in carried where dismissed.map({ ProgressRules.milliseconds(c.date) > $0 }) ?? true {
+                            base = ProgressRules.apply(to: base, videoId: c.video, positionMs: c.position,
+                                                       durationMs: c.duration, watchedMs: c.watched, closing: true,
+                                                       nextVideoId: c.next, watchedAt: c.date, resetToStart: c.reset)
+                        }
+                    }
                     // Applied on top of the latest copy, so a My List change made elsewhere survives.
-                    let updated = ProgressRules.apply(to: latest, videoId: videoId, positionMs: positionMs,
+                    let updated = ProgressRules.apply(to: base, videoId: videoId, positionMs: positionMs,
                                                       durationMs: durationMs, watchedMs: watchedMs,
                                                       closing: closing, nextVideoId: nextVideoId,
                                                       watchedAt: sampledAt, resetToStart: resetToStart)

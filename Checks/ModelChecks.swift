@@ -498,5 +498,25 @@ do {
     check(StreamTarget(meta: show, video: first).nextVideoId == nil, "unreleased successor")
 }
 
+// Two offline sessions of one title, applied in order in one upload (review 188 #05), and dismissal (#06).
+do {
+    let base = LibraryEntry.newRaw(id: "tt9", type: "movie", name: "Film", poster: nil)
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    let first = ProgressRules.apply(to: base, videoId: "tt9", positionMs: 2_400_000, durationMs: 3_600_000,
+                                    watchedMs: 2_400_000, closing: true, nextVideoId: nil, watchedAt: t0, now: t0)
+    let both = ProgressRules.apply(to: first, videoId: "tt9", positionMs: 3_000_000, durationMs: 3_600_000,
+                                   watchedMs: 600_000, closing: true, nextVideoId: nil,
+                                   watchedAt: t0.addingTimeInterval(900), now: t0.addingTimeInterval(900))
+    let st = both["state"] as? [String: Any] ?? [:]
+    check((st["timeOffset"] as? NSNumber)?.uint64Value == 3_000_000, "two offline sessions: 50-minute offset")
+    check((st["timeWatched"] as? NSNumber)?.uint64Value == 3_000_000, "two offline sessions: 50 watched minutes")
+    check((st["flaggedWatched"] as? NSNumber)?.uint64Value == 1 && (st["timesWatched"] as? NSNumber)?.uint64Value == 1,
+          "two offline sessions: watched once")
+    let gone = ProgressRules.dismissFromContinueWatching(both, now: t0.addingTimeInterval(2000))
+    check(ProgressRules.dismissedAt(gone).map(ProgressRules.milliseconds) == ProgressRules.milliseconds(t0.addingTimeInterval(2000)),
+          "dismissal time is recorded")
+    check(ProgressRules.lastWatched(gone) == ProgressRules.lastWatched(both), "dismissal leaves the watch time alone")
+}
+
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

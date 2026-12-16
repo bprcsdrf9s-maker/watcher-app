@@ -118,7 +118,9 @@ final class PlaybackSession {
         // An episode its addon renamed: this device's save moves to the new id now, for the profile this
         // playback belongs to (never whichever profile happens to be active later).
         if let old = request.renamedFrom, let videoId = request.videoId {
-            LocalResume.move(from: old, to: videoId, profile: account?.profileId ?? model?.activeProfileId)
+            let profile = account?.profileId ?? model?.activeProfileId
+            LocalResume.move(from: old, to: videoId, profile: profile)
+            model?.movePendingCloses(from: old, to: videoId, profile: profile)
         }
         isMovie = PostPlay.eligible(request)
         if isMovie, let seed = request.seed {
@@ -1231,7 +1233,8 @@ enum UpNext {
         #if os(iOS)
         if let item = Downloads.shared.completed(forVideo: target.videoId, profile: model.activeProfileId),
            item.metaId == target.meta.id,
-           let request = Downloads.shared.localRequest(item, model: model, restart: true, context: target) {
+           let request = Downloads.shared.localRequest(item, model: model, restart: false, context: target,
+                                                       includeLocal: false) {
             return request
         }
         #endif
