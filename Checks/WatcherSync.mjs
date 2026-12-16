@@ -104,6 +104,15 @@ const rejected = await put({...beforeBad, name:'Uncommitted'},item('   '));
 check(rejected.error?.code===2 && (await get('show')).name===beforeBad.name,'Invalid batch cannot edit an existing title',rejected);
 const mixedProviders = await save([addon('valid'),{manifest:{id:'broken'}}],cleared.result?.lastModified);
 check(mixedProviders.error?.code===2 && (await read()).length===0,'Reject a mixed provider list',mixedProviders);
+// Build 185 and the web app send no stamp at all: they still edit providers (last write wins).
+const legacySave = addons => call('addonCollectionSet',{addons});
+await save([addon('base')],(await call('addonCollectionGet',{})).result.lastModified);
+const legacy = await legacySave([...(await read()),addon('legacy')]);
+check(legacy.result?.success && (await read()).map(e => e.manifest.id).join()==='base,legacy','Older apps without a stamp can still edit providers',legacy);
+const legacyBad = await legacySave([{manifest:{id:'broken'}}]);
+check(legacyBad.error?.code===2 && (await read()).length===2,'Older apps still cannot save an invalid provider list',legacyBad);
+const afterLegacy = await save([...(await read()),addon('new')],legacy.result?.lastModified);
+check(afterLegacy.result?.success && (await read()).length===3,'A stamp from an older-app save works for current apps',afterLegacy);
 const current = await get('show');
 const race = await Promise.all([put({...current,name:'Writer 1'}),put({...current,name:'Writer 2'})]);
 check(race.filter(x => x.result?.success).length===1 && race.filter(x => x.error?.code===10).length===1,

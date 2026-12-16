@@ -163,7 +163,16 @@ async function handle(method, body, env, ip) {
       const user = await userFor(db, body.authKey);
       if (!Array.isArray(body.addons) || body.addons.length > MAX_ADDONS) throw new ApiError(E.input);
       if (!body.addons.every(validAddon)) throw new ApiError(E.input);
-      const expected = body.lastModified ?? "";
+      // Apps from before revisions (Build 185 and the web app) send no stamp at all. They keep the old
+      // last-write-wins save so they can still edit providers; current apps always send one.
+      if (body.lastModified === undefined) {
+        const updated = new Date().toISOString();
+        await db.prepare("INSERT INTO addons (user_id, json, updated) VALUES (?, ?, ?) " +
+                         "ON CONFLICT (user_id) DO UPDATE SET json = excluded.json, updated = excluded.updated")
+          .bind(user.id, JSON.stringify(body.addons), updated).run();
+        return { success: true, lastModified: updated };
+      }
+      const expected = body.lastModified;
       if (typeof expected !== "string") throw new ApiError(E.input);
       // An ISO timestamp remains compatible with collection readers. Never reuse
       // a timestamp when two changes arrive during the same millisecond.
