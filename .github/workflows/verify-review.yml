@@ -22,6 +22,8 @@ jobs:
         with:
           node-version: '24'
       - run: node Checks/WatcherSync.mjs
+      - run: node Checks/WatcherSyncExtra.mjs
+      - run: node Checks/WatcherSyncStress.mjs
 
   verify:
     runs-on: macos-15

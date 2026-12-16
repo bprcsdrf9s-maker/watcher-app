@@ -97,9 +97,14 @@ async function handle(method, body, env, ip) {
     case "datastoreGet": {
       const user = await userFor(db, body.authKey);
       if (body.collection !== "libraryItem") throw new ApiError(E.input);
-      const ids = Array.isArray(body.ids) ? body.ids.filter((x) => typeof x === "string").slice(0, 500) : [];
+      // Never convert malformed filters into an unrestricted library read.
+      // Keep the legacy empty list convention. Clients can explicitly ask for all.
+      const ids = body.ids === undefined ? [] : body.ids;
+      if (!Array.isArray(ids) || ids.length > 500 ||
+          !ids.every(id => typeof id === "string" && id.trim()) ||
+          (body.all !== undefined && typeof body.all !== "boolean")) throw new ApiError(E.input);
       let rows = [];
-      if (body.all || ids.length === 0) {
+      if (body.all === true || ids.length === 0) {
         rows = (await db.prepare("SELECT json FROM library WHERE user_id = ?").bind(user.id).all()).results;
       } else {
         for (const part of chunks(ids, 90)) rows.push(...await rowsFor(db, user.id, part, "json"));
@@ -162,15 +167,24 @@ async function handle(method, body, env, ip) {
     case "addonCollectionSet": {
       const user = await userFor(db, body.authKey);
       if (!Array.isArray(body.addons) || body.addons.length > MAX_ADDONS) throw new ApiError(E.input);
-      if (!body.addons.every(validAddon)) throw new ApiError(E.input);
+      if (!body.addons.every(validAddon) ||
+          new Set(body.addons.map(a => a.transportUrl)).size !== body.addons.length) {
+        throw new ApiError(E.input);
+      }
       // Apps from before revisions (Build 185 and the web app) send no stamp at all. They keep the old
       // last-write-wins save so they can still edit providers; current apps always send one.
       if (body.lastModified === undefined) {
-        const updated = new Date().toISOString();
-        await db.prepare("INSERT INTO addons (user_id, json, updated) VALUES (?, ?, ?) " +
-                         "ON CONFLICT (user_id) DO UPDATE SET json = excluded.json, updated = excluded.updated")
-          .bind(user.id, JSON.stringify(body.addons), updated).run();
-        return { success: true, lastModified: updated };
+        // Make an unstamped edit invalidate every previous snapshot. Compare
+        // to the stored UTC stamp within the upsert, even if the clock moved back.
+        const result = await db.prepare(
+          "INSERT INTO addons (user_id, json, updated) VALUES (?, ?, ?) " +
+          "ON CONFLICT (user_id) DO UPDATE SET json = excluded.json, updated = " +
+          "CASE WHEN addons.updated >= excluded.updated THEN " +
+          "strftime('%Y-%m-%dT%H:%M:%fZ', addons.updated, '+0.001 seconds') " +
+          "ELSE excluded.updated END RETURNING updated"
+        ).bind(user.id, JSON.stringify(body.addons), new Date().toISOString()).first();
+        if (!result) throw new ApiError(E.conflict);
+        return { success: true, lastModified: result.updated };
       }
       const expected = body.lastModified;
       if (typeof expected !== "string") throw new ApiError(E.input);
