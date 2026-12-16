@@ -27,6 +27,20 @@ struct TVHomeView: View {
         WatcherTVMemory(scope: homeScope, key: $lastCard, row: row)
     }
 
+    /// My List and Continue Watching shows whose episode lists Home looks up, plus the title-details
+    /// generation, so a provider or profile change looks them up again. (Typed apart to keep the body quick
+    /// to compile.)
+    private var episodeLookupKey: [String] {
+        let saved: [String] = model.savedLibrary.prefix(30).map(\.id)
+        let watching: [String] = model.continueWatching.prefix(20).map(\.id)
+        return saved + watching + [TitleDetails.shared.generation.uuidString]
+    }
+
+    private var heroLookupKey: String {
+        let id: String = hero?.id ?? ""
+        return id + "|" + TitleDetails.shared.generation.uuidString
+    }
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: TVSize.rowSpacing) {
@@ -118,8 +132,7 @@ struct TVHomeView: View {
         .task(id: hero?.id) {
             if let hero { await ContentRatings.shared.load(hero) }
         }
-        .task(id: model.savedLibrary.prefix(30).map(\.id) + model.continueWatching.prefix(20).map(\.id)
-                + [TitleDetails.shared.generation.uuidString]) {
+        .task(id: episodeLookupKey) {
             // Shows in My List and Continue Watching get their episode lists, for New Episode ribbons. After
             // Home's own rows have had a head start.
             try? await Task.sleep(for: .seconds(2))
@@ -171,7 +184,7 @@ struct TVHomeView: View {
         }
         .frame(maxWidth: .infinity, minHeight: 330, alignment: .bottomLeading)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.27), value: hero?.id)
-        .task(id: "\(hero?.id ?? "")|\(TitleDetails.shared.generation)") {
+        .task(id: heroLookupKey) {
             // A series also needs its episode list, so the button knows what Select will start.
             if let hero { await TitleDetails.shared.ensure(hero, addons: model.addons, episodes: true) }
         }
