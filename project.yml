@@ -43,6 +43,7 @@ targets:
       path: Matinee/Info.plist
       properties:
         CFBundleDisplayName: Watcher
+        CFBundleName: Watcher
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSRequiresIPhoneOS: true
@@ -101,6 +102,7 @@ targets:
       path: MatineeTV/Info.plist
       properties:
         CFBundleDisplayName: Watcher
+        CFBundleName: Watcher
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UIRequiredDeviceCapabilities: [arm64]
