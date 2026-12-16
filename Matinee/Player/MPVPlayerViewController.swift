@@ -26,6 +26,7 @@ final class MPVPlayerViewController: UIViewController {
     private var headphones: HeadphoneControls?
     private let moreButton = PostPlayButton.make()
     private lazy var pip: MPVPictureInPicture? = MPVPictureInPicture(player: player)
+    private let keyEvents = PassthroughSubject<PlayerKey, Never>()
     private lazy var previews = ScrubPreviews(url: session.request.url, headers: session.request.headers,
                                               enabled: !session.request.isLive)
 
@@ -47,6 +48,20 @@ final class MPVPlayerViewController: UIViewController {
     }
     override var prefersStatusBarHidden: Bool { true }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
+
+    // Keyboard: Space, Left and Right (see PlayerKeys).
+    override var canBecomeFirstResponder: Bool { true }
+    override var keyCommands: [UIKeyCommand]? {
+        PlayerKeys.commands(pause: #selector(keyPause), back: #selector(keyBack), forward: #selector(keyForward))
+    }
+    @objc private func keyPause() { keyEvents.send(.togglePause) }
+    @objc private func keyBack() { keyEvents.send(.back) }
+    @objc private func keyForward() { keyEvents.send(.forward) }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        becomeFirstResponder()
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -78,7 +93,8 @@ final class MPVPlayerViewController: UIViewController {
             onDismissUpNext: { [weak self] in self?.session.dismissUpNext() },
             canPictureInPicture: pip != nil,
             onPictureInPicture: { [weak self] in self?.pip?.start() },
-            previews: previews
+            previews: previews,
+            keyEvents: keyEvents
         )
         let host = UIHostingController(rootView: controls)
         host.view.backgroundColor = .clear
@@ -351,6 +367,24 @@ protocol PlayerControlling: ObservableObject {
 
 extension MPVPlayer: PlayerControlling {}
 
+/// Keys from a hardware keyboard (a Mac, or an iPad keyboard). The player's view controller hears them and
+/// the controls act on them exactly as if their buttons were tapped.
+enum PlayerKey { case togglePause, back, forward }
+
+enum PlayerKeys {
+    /// Space plays and pauses; Left and Right skip back and forward by the Skip setting. They win over
+    /// keyboard focus moving between buttons.
+    static func commands(pause: Selector, back: Selector, forward: Selector) -> [UIKeyCommand] {
+        let keys = [
+            UIKeyCommand(title: "Play/Pause", action: pause, input: " "),
+            UIKeyCommand(title: "Skip Back", action: back, input: UIKeyCommand.inputLeftArrow),
+            UIKeyCommand(title: "Skip Forward", action: forward, input: UIKeyCommand.inputRightArrow),
+        ]
+        for key in keys { key.wantsPriorityOverSystemBehavior = true }
+        return keys
+    }
+}
+
 /// AirPlay, as a button in the player's top bar.
 struct AirPlayButton: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
@@ -442,6 +476,7 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
     let onPictureInPicture: () -> Void
     @ObservedObject var previews: ScrubPreviews
     var canAirPlay = false
+    var keyEvents: PassthroughSubject<PlayerKey, Never>? = nil
 
     @AppStorage(Pref.skipSeconds) private var skipSeconds = 10
     @State private var locked = false
@@ -575,6 +610,18 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
             try? await Task.sleep(for: .seconds(4))
             guard !Task.isCancelled, !player.paused, !scrubbing else { return }
             withAnimation(.easeOut(duration: 0.3)) { visible = false }
+        }
+        .onReceive(keyEvents?.eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()) { key in
+            guard !locked else { return }
+            switch key {
+            case .togglePause:
+                Haptics.tap()
+                player.togglePause()
+            case .back: skip(-Double(skipSeconds))
+            case .forward: skip(Double(skipSeconds))
+            }
+            withAnimation(.easeOut(duration: 0.2)) { visible = true }
+            poke()
         }
         .statusBarHidden()
     }

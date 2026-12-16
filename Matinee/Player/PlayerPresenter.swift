@@ -1,4 +1,5 @@
 import AVKit
+import Combine
 import CryptoKit
 import SwiftUI
 import UIKit
@@ -792,7 +793,8 @@ final class ApplePlayerViewController: ApplePlayerBase {
             canPictureInPicture: pip != nil,
             onPictureInPicture: { [weak self] in self?.pip?.startPictureInPicture() },
             previews: previews,
-            canAirPlay: true
+            canAirPlay: true,
+            keyEvents: keyEvents
         )
         let host = UIHostingController(rootView: controls)
         host.view.backgroundColor = .clear
@@ -861,8 +863,23 @@ final class ApplePlayerViewController: ApplePlayerBase {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         appeared = true
+        #if os(iOS)
+        becomeFirstResponder()
+        #endif
         if failedBeforeAppearing { handOffToMPV() }
     }
+
+    #if os(iOS)
+    // Keyboard: Space, Left and Right (see PlayerKeys).
+    private let keyEvents = PassthroughSubject<PlayerKey, Never>()
+    override var canBecomeFirstResponder: Bool { true }
+    override var keyCommands: [UIKeyCommand]? {
+        PlayerKeys.commands(pause: #selector(keyPause), back: #selector(keyBack), forward: #selector(keyForward))
+    }
+    @objc private func keyPause() { keyEvents.send(.togglePause) }
+    @objc private func keyBack() { keyEvents.send(.back) }
+    @objc private func keyForward() { keyEvents.send(.forward) }
+    #endif
 
     /// Some files open fine but Apple's player can't show their picture (HEVC stored as hev1, some Dolby Vision
     /// layouts, AV1 without a hardware decoder): it plays the sound over its audio-only screen. Asked as soon
