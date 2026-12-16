@@ -11,6 +11,8 @@ struct DetailView: View {
     @AppStorage(Pref.resumeAutomatically) private var resumeOn = true
 
     @State private var meta: MetaItem?
+
+    @State private var detailsGeneration: UUID?
     @State private var loaded = false
     @State private var season = 1
     /// "4K", "Dolby Vision", "Dolby Atmos": read from the file Play would choose.
@@ -29,7 +31,7 @@ struct DetailView: View {
         waitingForSchedule = false
         // Downloaded: plays from the device straight away, with or without internet.
         if let local = Downloads.shared.completed(forVideo: choice.videoId, profile: model.activeProfileId) {
-            Downloads.shared.play(local, model: model, restart: fromStart)
+            Downloads.shared.play(local, model: model, restart: fromStart, target: choice)
             return
         }
         Haptics.play()
@@ -188,7 +190,16 @@ struct DetailView: View {
                 }).id(choice.id)
             }
         }
-        .task { await load() }
+        .task(id: TitleDetails.shared.generation) {
+            // Start over only when the profile or its providers changed, not every time the page reappears.
+            let generation = TitleDetails.shared.generation
+            if let seen = detailsGeneration, seen != generation {
+                meta = nil
+                loaded = false
+            }
+            detailsGeneration = generation
+            await load()
+        }
         .task(id: tintSource) { await ArtworkTint.shared.load(tintSource) }
         .task(id: current.id) { await ContentRatings.shared.load(current) }
         .task(id: trailerKey) {
@@ -263,6 +274,9 @@ struct DetailView: View {
     private var badgeKey: String? {
         guard loaded, !current.isLive, !current.isSportsEvent, kickoff == nil,
               !current.hasEpisodes || resumeVideo != nil else { return nil }
+        if let file = Downloads.shared.completed(forVideo: primaryTarget.videoId, profile: model.activeProfileId) {
+            return "local:" + file.id
+        }
         guard !current.missingEpisodes, !model.addons.isEmpty else { return nil }
         return TitleQuality.shared.key(primaryTarget, addons: model.addons)
     }
@@ -270,6 +284,15 @@ struct DetailView: View {
     private func loadBadges() async {
         guard badgeKey != nil else { badges = []; return }
         badges = []
+        if let local = Downloads.shared.completed(forVideo: primaryTarget.videoId, profile: model.activeProfileId) {
+            let url = DownloadFiles.url(local.fileName)
+            let result = await Task.detached(priority: .utility) {
+                StreamProber.probe(url: url, headers: [:], timeout: 3)
+            }.value
+            guard !Task.isCancelled, badgeKey == "local:" + local.id, let file = result.file, file.video != nil else { return }
+            badges = file.badges(description: "", hardwareAV1: BestStream.hardwareAV1)
+            return
+        }
         if let hit = TitleQuality.shared.remembered(for: primaryTarget, addons: model.addons) {
             badges = hit
             return
@@ -553,7 +576,9 @@ struct DetailView: View {
         guard needsRetry, !retrying else { return }
         retrying = true
         defer { retrying = false }
+        let generation = TitleDetails.shared.generation
         var found = await AddonClient.meta(addons: model.addons, type: preview.type, id: preview.id)
+        guard !Task.isCancelled, generation == TitleDetails.shared.generation else { return }
         guard !Task.isCancelled, found != nil, needsRetry else { return }
         if preview.type == "series" { found = found?.filling(from: current) }
         let merged = WatcherEvent.merged(found?.event, meta?.event ?? preview.event)
@@ -571,7 +596,9 @@ struct DetailView: View {
         defer { checkingSchedule = false }
         // The last known status (not the original card) fills in what this answer leaves out.
         let known = event
+        let generation = TitleDetails.shared.generation
         var found = await AddonClient.meta(addons: model.addons, type: preview.type, id: preview.id)
+        guard !Task.isCancelled, generation == TitleDetails.shared.generation else { return }
         guard !Task.isCancelled, found != nil else { return }
         let merged = WatcherEvent.merged(found?.event, known)
         found?.event = merged
@@ -621,7 +648,9 @@ struct DetailView: View {
         }
         if meta == nil {
             let base = preview.id
+            let generation = TitleDetails.shared.generation
             var found = await AddonClient.meta(addons: model.addons, type: preview.type, id: base)
+            guard !Task.isCancelled, generation == TitleDetails.shared.generation else { return }
             // Keep what the card knew (a game's start time) when the details leave it out.
             let event = WatcherEvent.merged(found?.event, preview.event)
             if preview.type == "series" { found = found?.filling(from: current) }

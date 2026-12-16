@@ -108,7 +108,7 @@ enum BestStream {
             notJunk = labels.notJunk
 
             // Streams this device can't hardware-decode lose to any that it can.
-            verified = probe == nil ? 0 : 1
+            verified = probe?.video == nil ? 0 : 1
             if let probe, probe.video != nil {
                 decodable = probe.decodable(hardwareAV1: BestStream.hardwareAV1) ? 1 : 0
             } else {
@@ -121,7 +121,9 @@ enum BestStream {
 
             hdr = probe?.hdrRank(saysHDR10Plus: labels.saysHDR10Plus) ?? labels.hdr
 
-            if let probe, probe.video != nil {
+            if probe?.audioOnlyFile == true {
+                showsPicture = 0
+            } else if let probe, probe.video != nil {
                 // The real Dolby Vision profile and storage, and the player that will open it.
                 showsPicture = probe.showsPicture(hardwareAV1: BestStream.hardwareAV1) ? 1 : 0
             } else {

@@ -434,7 +434,8 @@ final class PlaybackSession {
 
     private func sync(closing: Bool, revision: Int? = nil) {
         lastSync = Date()
-        guard !isPlaceholderClip else { return }
+        // Keep accruing watched seconds offline. The final close persists the accumulated time.
+        guard !isPlaceholderClip, closing || NetworkStatus.shared.isOnline else { return }
         let reset = closing && resetToStart
         guard let seed = request.seed, let videoId = request.videoId, let account,
               position > 0 || unsyncedWatched > 0 || reset else { return }
@@ -1227,6 +1228,13 @@ final class UpNextState: ObservableObject {
 @MainActor
 enum UpNext {
     static func request(for target: StreamTarget, model: AppModel) async -> PlaybackRequest? {
+        #if os(iOS)
+        if let item = Downloads.shared.completed(forVideo: target.videoId, profile: model.activeProfileId),
+           item.metaId == target.meta.id,
+           let request = Downloads.shared.localRequest(item, model: model, restart: true, context: target) {
+            return request
+        }
+        #endif
         let streams = StreamsModel()
         await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId)
         guard !Task.isCancelled else { return nil }

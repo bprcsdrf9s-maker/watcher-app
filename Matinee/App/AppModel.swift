@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import CryptoKit
 
 /// Account, addons and library for the whole app.
 @MainActor
@@ -7,7 +8,14 @@ import Observation
 final class AppModel {
     private(set) var authKey: String?
     private(set) var email: String?
-    private(set) var addons: [AddonDescriptor] = []
+    private(set) var addons: [AddonDescriptor] = [] {
+        didSet {
+            if oldValue.map({ [$0.transportUrl, $0.manifest.id, $0.manifest.version] }) !=
+                addons.map({ [$0.transportUrl, $0.manifest.id, $0.manifest.version] }) {
+                TitleDetails.shared.reset()
+            }
+        }
+    }
     private(set) var library: [LibraryEntry] = []
     /// A title to open from outside the navigation stack (the end-of-movie screen). The tab view pushes it.
     var pendingDetail: MetaItem?
@@ -157,6 +165,7 @@ final class AppModel {
     }
 
     private func loadActiveSession() {
+        TitleDetails.shared.reset()
         remotePlay = nil
         pendingDetail = nil
         addons = []
@@ -227,6 +236,7 @@ final class AppModel {
         UserDefaults.standard.removeObject(forKey: "watcher.favorites." + id)
         NotInterested.clear(profile: id)
         LocalResume.clear(profile: id)
+        PendingClose.clear(id)
         #if os(iOS)
         EpisodeAlerts.clearHistory(for: id)
         #endif
@@ -317,6 +327,7 @@ final class AppModel {
             UserDefaults.standard.removeObject(forKey: "watcher.favorites." + profileId)
             NotInterested.clear(profile: profileId)
             LocalResume.clear(profile: profileId)
+            PendingClose.clear(profileId)
             #if os(iOS)
             Downloads.shared.detachFiles(for: profileId)
             EpisodeAlerts.clearHistory(for: profileId)
@@ -330,6 +341,7 @@ final class AppModel {
         // Someone switched to another profile meanwhile: keep the sign-in saved, but don't switch back.
         guard activeProfileId == profileId else { return }
         ProfileStore.activeId = profileId
+        TitleDetails.shared.reset()
         authKey = account.authKey
         email = account.email
         choosingProfile = false
@@ -373,25 +385,39 @@ final class AppModel {
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         let (data, _) = try await URLSession.shared.data(for: request)
+        guard authKey == key else { return }
         guard let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               manifest["id"] is String, manifest["name"] is String,
               (try? JSONDecoder().decode(Manifest.self, from: data)) != nil else { throw AddonError.notAddon }
-        var list = try await StremioAPI.addonDescriptors(authKey: key)
-        guard authKey == key else { return }
-        list.removeAll { ($0["transportUrl"] as? String) == url.absoluteString }
-        list.append(["transportUrl": url.absoluteString, "transportName": "", "manifest": manifest,
-                     "flags": ["official": false, "protected": false]])
-        try await StremioAPI.setAddons(authKey: key, list)
-        await refresh()
+        try await editProviders(key: key) { list in
+            list.removeAll { ($0["transportUrl"] as? String) == url.absoluteString }
+            list.append(["transportUrl": url.absoluteString, "transportName": "", "manifest": manifest,
+                         "flags": ["official": false, "protected": false]])
+        }
     }
 
     func removeAddon(_ addon: AddonDescriptor) async throws {
         guard let key = authKey, usesWatcherAccount else { return }
-        var list = try await StremioAPI.addonDescriptors(authKey: key)
-        guard authKey == key else { return }
-        list.removeAll { ($0["transportUrl"] as? String) == addon.transportUrl
-            && (($0["flags"] as? [String: Any])?["protected"] as? Bool) != true }
-        try await StremioAPI.setAddons(authKey: key, list)
+        try await editProviders(key: key) { list in
+            list.removeAll { ($0["transportUrl"] as? String) == addon.transportUrl
+                && (($0["flags"] as? [String: Any])?["protected"] as? Bool) != true }
+        }
+    }
+
+    private func editProviders(key: String, change: (inout [[String: Any]]) -> Void) async throws {
+        let owner = activeProfileId
+        for attempt in 0..<3 {
+            var snapshot = try await StremioAPI.addonDescriptors(authKey: key)
+            guard authKey == key, owner == activeProfileId else { return }
+            change(&snapshot.items)
+            do {
+                try await StremioAPI.setAddons(authKey: key, snapshot.items, stamp: snapshot.stamp)
+                break
+            } catch let error as StremioError where error.isConflict && attempt < 2 {
+                continue
+            }
+        }
+        guard authKey == key, owner == activeProfileId else { return }
         await refresh()
     }
 
@@ -414,6 +440,7 @@ final class AppModel {
 
     /// Keeps the profile but asks it to sign in again (an expired Stremio session).
     private func endSession() {
+        TitleDetails.shared.reset()
         if let profile = activeProfile { Keychain.set(nil, for: profile.keychainAccount) }
         authKey = nil
         addons = []
@@ -436,6 +463,7 @@ final class AppModel {
 
     /// Reloads when returning to the app, at most once every 30 seconds.
     func refreshIfStale() async {
+        retryPendingCloses()
         if let lastRefresh, Date().timeIntervalSince(lastRefresh) < 30 { return }
         await refresh()
     }
@@ -446,6 +474,7 @@ final class AppModel {
 
     func refresh() async {
         guard authKey != nil else { return }
+        retryPendingCloses()
         if isRefreshing {
             // A refresh for another profile is still running (a profile switch or sign-in):
             // load this profile as soon as it ends, instead of dropping the request.
@@ -487,6 +516,7 @@ final class AppModel {
             }
             errorMessage = nil
             mergeFavoritesIntoMyList()
+            retryPendingCloses()
         } catch let error as StremioError where error.isSessionExpired {
             guard activeProfileId == profileId, authKey == key else { return }
             endSession()
@@ -594,8 +624,24 @@ final class AppModel {
         syncChains[key] = Task { @MainActor [weak self] in
             await previous?.value
             if self?.ownsSession(key, profileId: profileId) == true {
-                do { try await work(key, profileId) } catch {
-                    if self?.ownsSession(key, profileId: profileId) == true { onFailure?() }
+                for attempt in 0..<3 {
+                    guard self?.ownsSession(key, profileId: profileId) == true else { break }
+                    do {
+                        try await work(key, profileId)
+                        break
+                    } catch let error as StremioError where attempt < 2 && account == nil &&
+                            StremioAPI.isWatcherKey(key) && error.isConflict {
+                        continue // Read again and reapply the user's change to the new revision.
+                    } catch {
+                        if self?.ownsSession(key, profileId: profileId) == true {
+                            onFailure?()
+                            if StremioAPI.isWatcherKey(key), self?.activeProfileId == profileId,
+                               let api = error as? StremioError, case let .api(_, code) = api, code == 2 {
+                                self?.notice = "Watcher could not save this item. Check its provider and title ID."
+                            }
+                        }
+                        break
+                    }
                 }
             }
             if let itemId, let self {
@@ -611,7 +657,7 @@ final class AppModel {
         guard ownsSession(key, profileId: profileId) else { throw CancellationError() }
         // The on-screen library is only a stand-in when it belongs to the same profile; otherwise
         // another profile's watch history would be written into this account.
-        let local = profileId == activeProfileId ? entry(for: seed.id)?.raw : nil
+        let local = profileId == activeProfileId && !StremioAPI.isWatcherKey(key) ? entry(for: seed.id)?.raw : nil
         return remote ?? local
             ?? LibraryEntry.newRaw(id: seed.id, type: seed.type, name: seed.name, poster: seed.poster)
     }
@@ -670,6 +716,76 @@ final class AppModel {
         }
     }
 
+    // Keep only the latest close for each title. Never store a login token here.
+    private struct PendingClose: Codable {
+        let owner: String
+        let seed: LibrarySeed
+        let video: String
+        let position, duration, watched: UInt64
+        let next: String?
+        let revision: Int
+        let date: Date
+        let reset: Bool
+        var expected: Data? = nil
+
+        static func fingerprint(_ key: String) -> String {
+            Data(SHA256.hash(data: Data(key.utf8))).base64EncodedString()
+        }
+        static func name(_ profile: String) -> String { "watcher.pendingCloses.v1." + profile }
+        static func read(_ profile: String) -> [String: PendingClose] {
+            guard let data = UserDefaults.standard.data(forKey: name(profile)) else { return [:] }
+            return (try? JSONDecoder().decode([String: PendingClose].self, from: data)) ?? [:]
+        }
+        static func clear(_ profile: String) { UserDefaults.standard.removeObject(forKey: name(profile)) }
+        static func write(_ items: [String: PendingClose], _ profile: String) {
+            if items.isEmpty { clear(profile) }
+            else if let data = try? JSONEncoder().encode(items) {
+                UserDefaults.standard.set(data, forKey: name(profile))
+            }
+        }
+        func store(_ profile: String) {
+            var items = Self.read(profile)
+            if let old = items[seed.id], old.revision > revision { return }
+            items[seed.id] = self
+            Self.write(items, profile)
+        }
+        static func remove(_ profile: String, _ title: String, _ revision: Int) {
+            var items = read(profile)
+            guard items[title]?.revision == revision else { return }
+            items[title] = nil
+            write(items, profile)
+        }
+    }
+
+    @ObservationIgnored private var submittingCloses: Set<Int> = []
+    @ObservationIgnored private var retryTimer: Task<Void, Never>?
+
+    private func scheduleCloseRetry() {
+        guard retryTimer == nil else { return }
+        retryTimer = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(90))
+            self?.retryTimer = nil
+            self?.retryPendingCloses()
+        }
+    }
+
+    func retryPendingCloses() {
+        guard let account = currentAccount, let profile = account.profileId, NetworkStatus.shared.isOnline,
+              UserDefaults.standard.bool(forKey: Pref.syncProgress) else { return }
+        for close in PendingClose.read(profile).values {
+            guard !submittingCloses.contains(close.revision) else { continue }
+            guard close.owner == PendingClose.fingerprint(account.key),
+                  LocalResume.save(for: close.video, profile: profile)?.pendingRevision == close.revision else {
+                PendingClose.remove(profile, close.seed.id, close.revision)
+                continue
+            }
+            saveProgress(account: account, seed: close.seed, videoId: close.video,
+                         positionMs: close.position, durationMs: close.duration, watchedMs: close.watched,
+                         closing: true, nextVideoId: close.next, revision: close.revision,
+                         sampledAt: close.date, resetToStart: close.reset)
+        }
+    }
+
     /// Writes progress to the account the video started on. A failed write is retried
     /// (after 5, 20 and 45 seconds) so a network blip doesn't lose it; if the final save still
     /// fails, this device's own resume point is used next time instead of Stremio's older one.
@@ -682,15 +798,43 @@ final class AppModel {
                       watchedMs: UInt64, closing: Bool, nextVideoId: String?, revision: Int, sampledAt: Date,
                       resetToStart: Bool = false) {
         guard UserDefaults.standard.bool(forKey: Pref.syncProgress) else { return }
+        guard ownsSession(account.key, profileId: account.profileId) else { return }
+        if closing, let profile = account.profileId {
+            guard submittingCloses.insert(revision).inserted else { return }
+            if PendingClose.read(profile)[seed.id]?.revision != revision {
+                PendingClose(owner: PendingClose.fingerprint(account.key), seed: seed, video: videoId,
+                             position: positionMs, duration: durationMs, watched: watchedMs,
+                             next: nextVideoId, revision: revision, date: sampledAt, reset: resetToStart).store(profile)
+            }
+        }
+        if closing && !NetworkStatus.shared.isOnline && account.profileId != nil {
+            submittingCloses.remove(revision)
+            return // The connectivity observer or next launch replays the persisted close.
+        }
         enqueue(account: account, itemId: seed.id) { [weak self] key, profileId in
             guard let self else { return }
+            defer { if closing { self.submittingCloses.remove(revision) } }
+            func confirmed() {
+                LocalResume.confirm(videoId, profile: profileId, revision: revision)
+                if closing, let profileId { PendingClose.remove(profileId, seed.id, revision) }
+            }
             var attempt = 0
             // This progress's own watch time, in whole milliseconds as the server keeps it.
             let mine = ProgressRules.milliseconds(ISODate.parse(ISODate.string(sampledAt)) ?? sampledAt)
             // What the last try was going to save: on a retry, finding exactly that on the server means
             // it landed and only its answer was lost.
             var expected: [String: Any]?
+            if closing, let profileId, let saved = PendingClose.read(profileId)[seed.id],
+               saved.revision == revision, let data = saved.expected {
+                expected = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            }
             while true {
+                guard self.ownsSession(key, profileId: profileId),
+                      UserDefaults.standard.bool(forKey: Pref.syncProgress) else { return }
+                if closing, let profileId {
+                    guard PendingClose.read(profileId)[seed.id]?.revision == revision,
+                          LocalResume.save(for: videoId, profile: profileId)?.pendingRevision == revision else { return }
+                }
                 do {
                     // Checked after every read, on the first try and on retries.
                     let latest = try await self.latestRaw(key: key, profileId: profileId, seed: seed)
@@ -700,14 +844,14 @@ final class AppModel {
                     // doesn't count either.
                     if let expected, ProgressRules.sameProgress(latest, as: expected) {
                         self.replaceLocal(latest, profileId: profileId)
-                        LocalResume.confirm(videoId, profile: profileId, revision: revision)
+                        confirmed()
                         return
                     }
                     // Someone watched on another device after this progress was taken (a rewind, or the
                     // next episode): their episode and position stand. This device's older save gives way.
                     if let server = ProgressRules.lastWatched(latest).map(ProgressRules.milliseconds), server > mine {
                         self.replaceLocal(latest, profileId: profileId)
-                        LocalResume.confirm(videoId, profile: profileId, revision: revision)
+                        confirmed()
                         return
                     }
                     // Applied on top of the latest copy, so a My List change made elsewhere survives.
@@ -715,21 +859,34 @@ final class AppModel {
                                                       durationMs: durationMs, watchedMs: watchedMs,
                                                       closing: closing, nextVideoId: nextVideoId,
                                                       watchedAt: sampledAt, resetToStart: resetToStart)
+                    if closing, let profileId {
+                        guard var pending = PendingClose.read(profileId)[seed.id], pending.revision == revision,
+                              LocalResume.save(for: videoId, profile: profileId)?.pendingRevision == revision else { return }
+                        pending.expected = try JSONSerialization.data(withJSONObject: ["state": updated["state"] ?? [:]])
+                        pending.store(profileId)
+                    }
                     expected = updated
                     try await StremioAPI.putLibraryItems(authKey: key, [updated])
                     guard self.ownsSession(key, profileId: profileId) else { return }
                     self.confirm(updated)
                     self.replaceLocal(updated, profileId: profileId)
-                    LocalResume.confirm(videoId, profile: profileId, revision: revision)
+                    confirmed()
                     return
                 } catch {
                     guard self.ownsSession(key, profileId: profileId) else { return }
-                    attempt += 1
-                    if (error as? StremioError)?.isSessionExpired == true || attempt > 3 {
-                        // A close was already saved on the device and marked pending before this upload
-                        // was queued, so it stays the newest until a later upload lands.
+                    if StremioAPI.isWatcherKey(key), let api = error as? StremioError,
+                       case let .api(message, code) = api, code == 2 || code == 8 {
+                        if let profileId, closing { PendingClose.remove(profileId, seed.id, revision) }
+                        if self.activeProfileId == profileId { self.notice = message }
                         throw error
                     }
+                    attempt += 1
+                    if (error as? StremioError)?.isSessionExpired == true || attempt > 3 {
+                        if closing && (error as? StremioError)?.isSessionExpired != true { self.scheduleCloseRetry() }
+                        throw error
+                    }
+                    if StremioAPI.isWatcherKey(key), (error as? StremioError)?.isConflict == true { continue }
+                    if !NetworkStatus.shared.isOnline { return }
                     try? await Task.sleep(for: .seconds(5 * attempt * attempt))
                 }
             }
@@ -779,7 +936,7 @@ final class AppModel {
             let serverIsNewer = server?.lastWatched.map { $0 > (newest.save.savedAt ?? .distantFuture) } ?? false
             if !serverIsNewer { return local }
         }
-        if let e = server, ProgressRules.resumable(milliseconds: e.timeOffset), e.duration == 0 || e.progress < ProgressRules.creditsThreshold {
+        if let e = server, ProgressRules.resumable(milliseconds: e.timeOffset), !ProgressRules.pastCredits(e.timeOffset, duration: e.duration) {
             return e.resumeSeconds
         }
         // With progress sync on, Stremio is the record for its titles: an old on-device position for

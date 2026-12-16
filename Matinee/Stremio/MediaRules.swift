@@ -82,6 +82,12 @@ extension StreamTarget {
 }
 
 enum MediaRules {
+    static func shouldNotify(previous: String?, newest: String, released: Date?, now: Date) -> Bool {
+        guard let previous, previous != newest, let released else { return false }
+        let age = now.timeIntervalSince(released)
+        return age >= 0 && age < 4 * 86_400
+    }
+
     /// A missing or malformed size cannot establish that a file fits the download limit.
     static func bytes(in text: String) -> Int64? {
         guard let r = text.range(of: #"(?<![0-9])(?<![0-9][.,])([0-9]+(?:[.,][0-9]+)?)\s*(GiB|GB|MiB|MB)\b"#,

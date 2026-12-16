@@ -28,6 +28,7 @@ const E = {
   slow: [7, "Too many attempts. Wait a few minutes and try again."],
   size: [8, "That's more than a Watcher account can hold."],
   unknown: [9, "Unknown request."],
+  conflict: [10, "This changed on another device. Refresh and try again."],
 };
 
 class ApiError extends Error {
@@ -103,12 +104,19 @@ async function handle(method, body, env, ip) {
       } else {
         for (const part of chunks(ids, 90)) rows.push(...await rowsFor(db, user.id, part, "json"));
       }
-      return rows.map((r) => JSON.parse(r.json));
+      return rows.map((r) => {
+        const item = JSON.parse(r.json);
+        item._watcherRevision ??= "legacy";
+        return item;
+      });
     }
     case "datastorePut": {
       const user = await userFor(db, body.authKey);
       if (body.collection !== "libraryItem" || !Array.isArray(body.changes)) throw new ApiError(E.input);
-      const changes = body.changes.filter((x) => x && typeof x === "object" && typeof x._id === "string" && x._id.length <= 300);
+      const changes = body.changes;
+      if (!changes.every((x) => x && typeof x._id === "string" && x._id.trim() && x._id.length <= 300 &&
+          (x._watcherRevision === undefined || typeof x._watcherRevision === "string")) ||
+          new Set(changes.map(x => x._id)).size !== changes.length) throw new ApiError(E.input);
       if (changes.length === 0) return { success: true };
       // Updating a title already saved never counts against the cap; only new titles do.
       const ids = [...new Set(changes.map((x) => x._id))];
@@ -117,46 +125,72 @@ async function handle(method, body, env, ip) {
       const added = ids.filter((id) => !existing.has(id)).length;
       const count = (await db.prepare("SELECT COUNT(*) AS n FROM library WHERE user_id = ?").bind(user.id).first()).n;
       if (added > 0 && count + added > MAX_ITEMS) throw new ApiError(E.size);
-      // The cap is checked again inside each write, so two saves at the same moment can't push an
-      // account past it. A final check makes the batch all-or-nothing: if any new title was skipped,
-      // it raises an error (SQLite's integer overflow), which rolls the whole batch back and is
-      // answered as "full". Updates to titles already saved always go through.
-      const newIds = ids.filter((id) => !existing.has(id));
-      const guards = chunks(newIds, 90).map((part) =>
-        db.prepare(`SELECT CASE WHEN (SELECT COUNT(*) FROM library WHERE user_id = ? AND id IN (${part.map(() => "?").join(",")})) < ? ` +
-                   "THEN abs(-9223372036854775808) ELSE 0 END AS ok").bind(user.id, ...part, part.length));
+      // D1 executes the entire batch in one transaction. A failed assertion rolls
+      // back any earlier writes in the batch. Missing rows use "", old rows "legacy".
+      // SQLite abs(INT64_MIN) raises a deterministic overflow, as in the original cap guard.
+      const statements = [];
+      const revisions = [];
+      for (const item of changes) {
+        const revision = crypto.randomUUID();
+        const row = { ...item, _watcherRevision: revision };
+        revisions.push(revision);
+        statements.push(
+          db.prepare("SELECT CASE WHEN COALESCE((SELECT COALESCE(json_extract(json, '$._watcherRevision'), 'legacy') " +
+            "FROM library WHERE user_id = ? AND id = ?), '') <> ? THEN abs(-9223372036854775808) ELSE 0 END AS ok")
+            .bind(user.id, item._id, item._watcherRevision ?? ""),
+          db.prepare("INSERT INTO library (user_id, id, json, mtime) VALUES (?, ?, ?, ?) " +
+            "ON CONFLICT (user_id, id) DO UPDATE SET json = excluded.json, mtime = excluded.mtime")
+            .bind(user.id, item._id, JSON.stringify(row), String(item._mtime || ""))
+        );
+      }
+      if (added) statements.push(db.prepare(
+        "SELECT CASE WHEN COUNT(*) > ? THEN abs(-9223372036854775808) ELSE 0 END AS ok FROM library WHERE user_id = ?"
+      ).bind(MAX_ITEMS, user.id));
       try {
-        await db.batch([
-          ...changes.map((item) =>
-            db.prepare("INSERT INTO library (user_id, id, json, mtime) SELECT ?, ?, ?, ? " +
-                       "WHERE EXISTS (SELECT 1 FROM library WHERE user_id = ? AND id = ?) " +
-                       "OR (SELECT COUNT(*) FROM library WHERE user_id = ?) < ? " +
-                       "ON CONFLICT (user_id, id) DO UPDATE SET json = excluded.json, mtime = excluded.mtime")
-              .bind(user.id, item._id, JSON.stringify(item), String(item._mtime || ""), user.id, item._id, user.id, MAX_ITEMS)),
-          ...guards,
-        ]);
+        await db.batch(statements);
       } catch (err) {
-        if (/overflow/i.test(String(err && (err.message || err)))) throw new ApiError(E.size);
+        if (/overflow/i.test(String(err?.message || err))) throw new ApiError(E.conflict);
         throw err;
       }
-      return { success: true };
+      return { success: true, revisions };
     }
     case "addonCollectionGet": {
       const user = await userFor(db, body.authKey);
       const row = await db.prepare("SELECT json, updated FROM addons WHERE user_id = ?").bind(user.id).first();
-      return { addons: row ? JSON.parse(row.json) : [], lastModified: row ? row.updated : new Date().toISOString() };
+      return { addons: row ? JSON.parse(row.json) : [], lastModified: row ? row.updated : "" };
     }
     case "addonCollectionSet": {
       const user = await userFor(db, body.authKey);
       if (!Array.isArray(body.addons) || body.addons.length > MAX_ADDONS) throw new ApiError(E.input);
-      const addons = body.addons.filter((a) => a && typeof a.transportUrl === "string" && /^https:\/\//.test(a.transportUrl)
-        && a.manifest && typeof a.manifest === "object" && typeof a.manifest.id === "string");
-      await saveAddons(db, user.id, addons);
-      return { success: true };
+      if (!body.addons.every(validAddon)) throw new ApiError(E.input);
+      const expected = body.lastModified ?? "";
+      if (typeof expected !== "string") throw new ApiError(E.input);
+      // An ISO timestamp remains compatible with collection readers. Never reuse
+      // a timestamp when two changes arrive during the same millisecond.
+      const previous = Date.parse(expected);
+      if (expected && (!Number.isFinite(previous) || previous > Date.now() + 86400000)) throw new ApiError(E.input);
+      const next = new Date(Math.max(Date.now(), expected ? previous + 1 : 0)).toISOString();
+      const result = await db.prepare(
+        "INSERT INTO addons (user_id,json,updated) SELECT ?,?,? WHERE ? = '' OR EXISTS " +
+        "(SELECT 1 FROM addons WHERE user_id = ? AND updated = ?) " +
+        "ON CONFLICT(user_id) DO UPDATE SET json=excluded.json, updated=excluded.updated " +
+        "WHERE addons.updated = ? RETURNING updated"
+      ).bind(user.id, JSON.stringify(body.addons), next, expected, user.id, expected, expected).first();
+      if (!result) throw new ApiError(E.conflict);
+      return { success: true, lastModified: result.updated };
     }
     default:
       throw new ApiError(E.unknown);
   }
+}
+
+function validAddon(addon) {
+  if (typeof addon?.transportUrl !== "string" || typeof addon.manifest?.id !== "string" ||
+      !addon.manifest.id.trim() || typeof addon.manifest.name !== "string" || !addon.manifest.name.trim()) return false;
+  try {
+    const url = new URL(addon.transportUrl);
+    return url.protocol === "https:" && !!url.hostname;
+  } catch { return false; }
 }
 
 function chunks(list, size) {

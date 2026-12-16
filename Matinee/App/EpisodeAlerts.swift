@@ -57,8 +57,13 @@ enum EpisodeAlerts {
     }
 
     /// Looks at each show in My List and posts an alert for any new episode out in the last 4 days.
+    @MainActor private static var checking = false
+
+    @MainActor
     static func check() async {
-        guard enabled else { return }
+        guard enabled, !checking else { return }
+        checking = true
+        defer { checking = false }
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         guard [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus) else { return }
         guard let profile = currentProfile, !Task.isCancelled else { return }
@@ -80,6 +85,7 @@ enum EpisodeAlerts {
         let offset = max(0, UserDefaults.standard.integer(forKey: cursor)) % ids.count
         var queue = MediaRules.alertBatch(ids, offset: offset)
         var started = 0
+        var retry = false
         await withTaskGroup(of: (String, MetaItem?).self) { group in
             for _ in 0..<min(4, queue.count) {
                 let id = queue.removeFirst()
@@ -98,28 +104,33 @@ enum EpisodeAlerts {
                 }
                 guard let meta, let newest = meta.newestReleasedEpisode(now: now) else { continue }
                 let before = seen[id]
+                if MediaRules.shouldNotify(previous: before, newest: newest.id, released: newest.releasedDate, now: now) {
+                    guard await notify(meta, episode: newest, profile: profile) else {
+                        retry = true
+                        continue
+                    }
+                }
+                // A baseline, old episode or successfully scheduled alert can advance history.
                 seen[id] = newest.id
-                // First look at this show: just remember where it is.
-                guard let before, before != newest.id, let released = newest.releasedDate,
-                      now.timeIntervalSince(released) < 4 * 86_400 else { continue }
-                await notify(meta, episode: newest, profile: profile)
             }
         }
+        guard enabled, profile == currentProfile else { return }
         UserDefaults.standard.set(seen, forKey: history)
+        guard !Task.isCancelled else { return }
         UserDefaults.standard.set((offset + started) % ids.count, forKey: cursor)
-        if !Task.isCancelled, enabled, profile == currentProfile {
+        if !retry {
             UserDefaults.standard.set(Date(), forKey: lastCheckKey + "." + profile)
         }
     }
 
-    private static func notify(_ meta: MetaItem, episode: Video, profile: String) async {
+    private static func notify(_ meta: MetaItem, episode: Video, profile: String) async -> Bool {
         let content = UNMutableNotificationContent()
         content.title = meta.name
         let name = episode.title.trimmingCharacters(in: .whitespaces)
         content.body = name.isEmpty ? "\(episode.episodeLabel) is out now." : "\(episode.episodeLabel) · \(name) is out now."
         content.sound = .default
-        content.threadIdentifier = meta.id
-        content.userInfo = ["metaId": meta.id, "type": meta.type, "name": meta.name,
+        content.threadIdentifier = profile + "|" + meta.id
+        content.userInfo = ["profile": profile, "metaId": meta.id, "type": meta.type, "name": meta.name,
                             "poster": meta.poster?.absoluteString ?? ""]
         // The show's art beside the alert.
         if let art = episode.thumbnail ?? meta.backdrop ?? meta.poster,
@@ -130,9 +141,14 @@ enum EpisodeAlerts {
                 content.attachments = [attachment]
             }
         }
-        guard !Task.isCancelled, enabled, currentProfile == profile else { return }
+        guard !Task.isCancelled, enabled, currentProfile == profile else { return false }
         let request = UNNotificationRequest(identifier: "\(profile)|\(meta.id)|\(episode.id)", content: content, trigger: nil)
-        try? await UNUserNotificationCenter.current().add(request)
+        do {
+            try await UNUserNotificationCenter.current().add(request)
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// Turning alerts on: asks for permission first. Returns whether alerts can be shown.
@@ -155,7 +171,11 @@ enum EpisodeAlerts {
 @Observable
 final class NotificationRoute {
     static let shared = NotificationRoute()
-    var pending: MetaItem?
+    struct Destination: Equatable {
+        let owner: String
+        let item: MetaItem
+    }
+    var pending: Destination?
 }
 
 final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
@@ -170,11 +190,12 @@ final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate, @unc
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         let info = response.notification.request.content.userInfo
-        if let id = info["metaId"] as? String, let type = info["type"] as? String {
+        if let owner = info["profile"] as? String, let id = info["metaId"] as? String, let type = info["type"] as? String {
             let name = info["name"] as? String ?? ""
             let poster = (info["poster"] as? String).flatMap { $0.isEmpty ? nil : URL(string: $0) }
             Task { @MainActor in
-                NotificationRoute.shared.pending = MetaItem(id: id, type: type, name: name, poster: poster)
+                NotificationRoute.shared.pending = .init(owner: owner,
+                    item: MetaItem(id: id, type: type, name: name, poster: poster))
             }
         }
         completionHandler()

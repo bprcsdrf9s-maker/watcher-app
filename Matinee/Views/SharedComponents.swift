@@ -346,6 +346,7 @@ struct EmptyStateView: View {
 
 /// "You're offline" across the top while there's no connection; "Back online" for a moment after.
 struct OfflineBanner: View {
+    @Environment(AppModel.self) private var model
     @State private var connectivity = Connectivity.shared
     @State private var showBack = false
 
@@ -359,6 +360,7 @@ struct OfflineBanner: View {
         }
         .onChange(of: connectivity.offline) { _, offline in
             guard !offline else { showBack = false; return }
+            model.retryPendingCloses()
             withAnimation { showBack = true }
             Task {
                 try? await Task.sleep(for: .seconds(2.5))

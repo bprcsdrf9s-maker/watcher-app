@@ -118,7 +118,7 @@ struct LibraryEntry: Identifiable {
 }
 
 /// What's needed to create or update a library entry for something being played.
-struct LibrarySeed: Hashable {
+struct LibrarySeed: Hashable, Codable {
     let id: String
     let type: String
     let name: String
@@ -142,6 +142,9 @@ struct LibrarySeed: Hashable {
 enum ProgressRules {
     static let watchedThreshold = 0.7
     static let creditsThreshold = 0.9
+    static func pastCredits(_ position: Double, duration: Double) -> Bool {
+        duration > 0 && position > duration * creditsThreshold
+    }
     /// The start of a video: a position under this many seconds. Closing there clears the resume point on
     /// this device and in Stremio, and a saved position under it is never offered as Resume. The player,
     /// the upload and both resume lookups use this one number, so every device agrees.
@@ -152,7 +155,7 @@ enum ProgressRules {
     /// The resume point this device keeps when a player closes at `position` (nil clears it): nothing in
     /// the first `restartSeconds`, and nothing past the credits.
     static func localResume(position: Double, duration: Double) -> Double? {
-        let nearEnd = duration > 0 && position > duration * creditsThreshold
+        let nearEnd = pastCredits(position, duration: duration)
         return nearEnd || !resumable(seconds: position) ? nil : position
     }
 
@@ -238,7 +241,7 @@ enum ProgressRules {
             timesWatched &+= 1
         }
 
-        if closing, duration > 0, Double(timeOffset) > Double(duration) * creditsThreshold {
+        if closing, pastCredits(Double(timeOffset), duration: Double(duration)) {
             timeOffset = 0
             if let nextVideoId {
                 // LibraryItem::advance_to_video

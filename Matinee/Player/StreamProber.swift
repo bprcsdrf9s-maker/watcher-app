@@ -123,8 +123,10 @@ enum StreamProber {
                 break
             }
         }
-        return .file(ProbedFile(container: container, duration: duration, size: Int64(size),
-                                video: video, audio: audio))
+        let file = ProbedFile(container: container, duration: duration, size: Int64(size),
+                              video: video, audio: audio)
+        if video == nil && !file.audioOnlyFile { return .unknown }
+        return .file(file)
     }
 
     /// An MP4 sample entry as text ("hvc1"); empty when the container has none.
@@ -168,7 +170,7 @@ final class ProbeCache {
         guard let key = RequestKey(stream), let outcome = outcomes[key] else { return false }
         switch outcome {
         case .unplayable: return true
-        case let .file(f): return f.isPlaceholderClip(isTitle: isTitle, isLive: isLive)
+        case let .file(f): return (isTitle && !isLive && f.audioOnlyFile) || f.isPlaceholderClip(isTitle: isTitle, isLive: isLive)
         case .unknown: return false
         }
     }

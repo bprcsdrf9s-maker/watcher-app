@@ -11,6 +11,8 @@ struct TVDetailView: View {
     @AppStorage(Pref.resumeAutomatically) private var resumeOn = true
 
     @State private var meta: MetaItem?
+
+    @State private var detailsGeneration: UUID?
     @State private var loaded = false
     @State private var season = 1
     /// "4K", "Dolby Vision", "Dolby Atmos": read from the file Play would choose.
@@ -135,7 +137,16 @@ struct TVDetailView: View {
                 }).id(choice.id)
             }
         }
-        .task { await load() }
+        .task(id: TitleDetails.shared.generation) {
+            // Start over only when the profile or its providers changed, not every time the page reappears.
+            let generation = TitleDetails.shared.generation
+            if let seen = detailsGeneration, seen != generation {
+                meta = nil
+                loaded = false
+            }
+            detailsGeneration = generation
+            await load()
+        }
         .task(id: loaded) {
             guard loaded, similar.isEmpty else { return }
             let known = Set(model.library.filter { $0.isWatched || $0.isInLibrary }.map(\.id))
@@ -389,7 +400,9 @@ struct TVDetailView: View {
         guard needsRetry, !retrying else { return }
         retrying = true
         defer { retrying = false }
+        let generation = TitleDetails.shared.generation
         var found = await AddonClient.meta(addons: model.addons, type: preview.type, id: preview.id)
+        guard !Task.isCancelled, generation == TitleDetails.shared.generation else { return }
         guard !Task.isCancelled, found != nil, needsRetry else { return }
         if preview.type == "series" { found = found?.filling(from: current) }
         let merged = WatcherEvent.merged(found?.event, meta?.event ?? preview.event)
@@ -407,7 +420,9 @@ struct TVDetailView: View {
         defer { checkingSchedule = false }
         // The last known status (not the original card) fills in what this answer leaves out.
         let known = event
+        let generation = TitleDetails.shared.generation
         var found = await AddonClient.meta(addons: model.addons, type: preview.type, id: preview.id)
+        guard !Task.isCancelled, generation == TitleDetails.shared.generation else { return }
         guard !Task.isCancelled, found != nil else { return }
         let merged = WatcherEvent.merged(found?.event, known)
         found?.event = merged
@@ -456,7 +471,9 @@ struct TVDetailView: View {
             playTitle(movie, fromStart: startAtBeginning)
         }
         if meta == nil {
+            let generation = TitleDetails.shared.generation
             var found = await AddonClient.meta(addons: model.addons, type: preview.type, id: preview.id)
+            guard !Task.isCancelled, generation == TitleDetails.shared.generation else { return }
             // Keep what the card knew (a game's start time) when the details leave it out.
             let event = WatcherEvent.merged(found?.event, preview.event)
             if preview.type == "series" { found = found?.filling(from: current) }

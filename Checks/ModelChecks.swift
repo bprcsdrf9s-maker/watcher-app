@@ -366,6 +366,14 @@ do {
     let really1080 = ProbedFile(container: mkv, duration: 7200, size: 3_000_000_000, video: video("h264", w: 1920, h: 1080), audio: [eac3])
     let really4K = ProbedFile(container: mkv, duration: 7200, size: 20_000_000_000, video: video("hevc", w: 3840, h: 2160, .pq, dv: 8, compat: 1), audio: [eac3])
     check(BestStream.pick([claims4K, modest]) == claims4K, "by descriptions alone the 4K claim wins")
+    let audioOnly = ProbedFile(container: mkv, duration: 7200, size: 20_000_000, video: nil, audio: [aac])
+    let playlist = ProbedFile(container: "hls", duration: 7200, size: 0, video: nil, audio: [aac])
+    check(audioOnly.audioOnlyFile, "indexed audio-only file")
+    check(!playlist.audioOnlyFile, "incomplete playlist is not conclusive")
+    check(!really4K.audioOnlyFile, "real picture accepted")
+    check(!BestStream.isStrong(claims4K, target: 2160, probe: audioOnly), "audio only cannot start video early")
+    check(BestStream.pick([claims4K, modest], probe: { $0.url == claims4K.url ? audioOnly : nil }) == modest,
+          "audio-only file loses to a likely picture")
     let swapped: (StreamItem) -> ProbedFile? = { $0.url == claims4K.url ? really1080 : really4K }
     check(BestStream.pick([claims4K, modest], probe: swapped) == modest, "when the files say otherwise, the real 4K file wins")
     let onlyB: (StreamItem) -> ProbedFile? = { $0.url == modest.url ? really1080 : nil }
@@ -467,6 +475,27 @@ do {
     check(Set(batches) == Set(shows), "all 81 shows covered across three passes")
     check(MediaRules.alertBatch([], offset: 1).isEmpty, "empty list")
     check(MediaRules.alertBatch(["a", "b"], offset: 3) == ["b", "a"], "changed library size")
+}
+
+do {
+    for (point, finished) in [(899.0, false), (900.0, false), (901.0, true)] {
+        check(ProgressRules.pastCredits(point, duration: 1000) == finished, "credits boundary")
+        check((ProgressRules.localResume(position: point, duration: 1000) == nil) == finished, "local boundary")
+    }
+    let now = Date(timeIntervalSince1970: 1800000000)
+    check(!MediaRules.shouldNotify(previous: nil, newest: "2", released: now, now: now), "baseline")
+    check(MediaRules.shouldNotify(previous: "1", newest: "2", released: now, now: now), "retry unsent alert")
+    check(!MediaRules.shouldNotify(previous: "2", newest: "2", released: now, now: now), "no duplicate alert")
+    check(!MediaRules.shouldNotify(previous: "1", newest: "2", released: now.addingTimeInterval(-345600), now: now), "expired alert")
+    check(!MediaRules.shouldNotify(previous: "1", newest: "2", released: now.addingTimeInterval(60), now: now), "future release")
+    var show = MetaItem(id: "show", type: "series", name: "Test", poster: nil)
+    let first = Video(id: "A", title: "One", season: 1, episode: 1)
+    let second = Video(id: "B", title: "Two", season: 1, episode: 2)
+    show.videos = [first, second]
+    let target = StreamTarget.offline(meta: show, videoID: "A", season: 1, episode: 1, title: "One")
+    check(target.nextVideoId == "B" && target.nextTarget?.videoId == "B", "downloaded successor")
+    show.videos = [first, Video(id: "B", title: "Two", season: 1, episode: 2, released: "2999-01-01T00:00:00.000Z")]
+    check(StreamTarget(meta: show, video: first).nextVideoId == nil, "unreleased successor")
 }
 
 print("\(passes) passed, \(failures) failed")

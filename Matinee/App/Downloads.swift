@@ -31,11 +31,34 @@ struct DownloadItem: Codable, Identifiable, Hashable {
     var state: State
     var error: String?
 
+    struct Successor: Codable, Hashable {
+        let id, title: String
+        let season, episode: Int?
+        let released: String?
+
+        init(_ video: Video) {
+            id = video.id
+            title = video.title
+            season = video.season
+            episode = video.episode
+            released = video.released
+        }
+
+        var video: Video {
+            Video(id: id, title: title, season: season, episode: episode, released: released)
+        }
+    }
+    var successor: Successor? = nil
+
     var isEpisode: Bool { type == "series" || season != nil || episode != nil }
 
     var offlineTarget: StreamTarget {
         let meta = MetaItem(id: metaId, type: type, name: name, poster: poster, background: backdrop)
-        return .offline(meta: meta, videoID: videoId, season: season, episode: episode, title: episodeTitle)
+        let base = StreamTarget.offline(meta: meta, videoID: videoId, season: season, episode: episode, title: episodeTitle)
+        guard let current = base.video, let next = successor?.video else { return base }
+        var details = base.meta
+        details.videos = [current, next]
+        return StreamTarget(meta: details, video: current)
     }
 
     /// "S2 · E5 · The Long Night", or nil for a movie.
@@ -154,6 +177,7 @@ final class Downloads {
 
     /// At launch: reconnects to downloads that kept going while the app was closed.
     func reconnect() {
+        reconcileFiles()
         let session = session
         let existing = Set(items.filter { $0.state == .downloading }.map(\.id))
         session.getAllTasks { tasks in
@@ -193,10 +217,23 @@ final class Downloads {
         return item
     }
 
+    private func reconcileFiles() {
+        var changed = false
+        for i in items.indices where items[i].state == .done {
+            if !FileManager.default.fileExists(atPath: DownloadFiles.url(items[i].fileName).path) {
+                items[i].state = .failed
+                items[i].error = "File missing. Download again."
+                changed = true
+            }
+        }
+        if changed { save() }
+    }
+
     // MARK: Starting
 
     /// Finds a good file for `target` (1080p or smaller, under 8 GB when the addons list sizes) and downloads it.
     func download(_ target: StreamTarget, model: AppModel, replacing id: String? = nil) async {
+        reconcileFiles()
         if let existing = item(forVideo: target.videoId, profile: model.activeProfileId), existing.state != .failed {
             model.notice = existing.state == .done ? "Already downloaded." : "Already downloading."
             return
@@ -222,6 +259,7 @@ final class Downloads {
             model.notice = "This stream can't be downloaded. Try another one."
             return
         }
+        reconcileFiles()
         if let old = item(forVideo: target.videoId, profile: model.activeProfileId) {
             guard old.state == .failed else {
                 model.notice = old.state == .done ? "Already downloaded." : "Already downloading."
@@ -249,7 +287,8 @@ final class Downloads {
             fileName: "\(id).\(ext)", sourceFilename: stream.filename, quality: DownloadFiles.quality(stream),
             profileId: model.activeProfileId, created: Date(),
             wifiOnly: UserDefaults.standard.bool(forKey: Self.wifiOnlyKey),
-            expectedBytes: expected, receivedBytes: 0, state: .downloading, error: nil)
+            expectedBytes: expected, receivedBytes: 0, state: .downloading, error: nil,
+            successor: target.meta.video(after: target.videoId).map(DownloadItem.Successor.init))
         items.insert(item, at: 0)
         save()
         begin(item, url: url, headers: stream.requestHeaders)
@@ -318,13 +357,24 @@ final class Downloads {
 
     // MARK: Playing
 
-    func play(_ item: DownloadItem, model: AppModel, restart: Bool = false) {
-        guard item.state == .done, item.profileId == model.activeProfileId, model.isSignedIn else { return }
+    func play(_ item: DownloadItem, model: AppModel, restart: Bool = false, target: StreamTarget? = nil) {
+        guard let request = localRequest(item, model: model, restart: restart, context: target) else { return }
+        Haptics.play()
+        PlayerPresenter.shared.play(request)
+    }
+
+    func localRequest(_ item: DownloadItem, model: AppModel, restart: Bool,
+                      context: StreamTarget? = nil) -> PlaybackRequest? {
+        guard item.state == .done, item.profileId == model.activeProfileId, model.isSignedIn else { return nil }
         guard FileManager.default.fileExists(atPath: DownloadFiles.url(item.fileName).path) else {
             finished(item.id, bytes: nil, error: "File missing.")
-            return
+            return nil
         }
-        let target = item.offlineTarget
+        var target = item.offlineTarget
+        if let context, context.meta.id == item.metaId, context.videoId == item.videoId,
+           context.meta.video(after: item.videoId) != nil || item.successor == nil {
+            target = context
+        }
         let meta = target.meta
         let addons = model.addons, type = item.type, videoId = item.videoId
         let filename = item.sourceFilename, size = item.expectedBytes
@@ -332,13 +382,14 @@ final class Downloads {
                                       filenameHint: item.sourceFilename ?? item.fileName,
                                       startAt: model.startPosition(for: target, restart: restart),
                                       seed: LibrarySeed(meta), videoId: videoId)
+        request.nextTarget = target.nextTarget
+        request.nextVideoId = target.nextVideoId
         request.account = model.currentAccount
         request.subtitleLoader = {
             await AddonClient.subtitles(addons: addons, type: type, videoId: videoId, filename: filename,
                                         videoSize: size > 0 ? size : nil)
         }
-        Haptics.play()
-        PlayerPresenter.shared.play(request)
+        return request
     }
 
     // MARK: From the session (main actor)

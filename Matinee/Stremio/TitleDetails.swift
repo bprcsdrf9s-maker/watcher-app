@@ -20,6 +20,16 @@ final class TitleDetails {
     private let retryAfter: TimeInterval = 30
     @ObservationIgnored private var order: [String] = []
     private let limit = 300
+    private(set) var generation = UUID()
+
+    func reset() {
+        generation = UUID()
+        details.removeAll()
+        freshLabels.removeAll()
+        missing.removeAll()
+        inFlight.removeAll()
+        order.removeAll()
+    }
 
     private func key(_ meta: MetaItem) -> String { "\(meta.type)|\(meta.id)" }
 
@@ -43,18 +53,19 @@ final class TitleDetails {
 
     /// Looks up the episode lists of these shows (a few at a time) so their posters can show New Episode.
     func prefetchEpisodes(_ metas: [MetaItem], addons: [AddonDescriptor]) async {
+        let epoch = generation
         let shows = metas.filter { $0.type == "series" && details[key($0)] == nil }.prefix(40)
         guard !shows.isEmpty, !addons.isEmpty else { return }
         var queue = Array(shows)
         await withTaskGroup(of: Void.self) { group in
             for _ in 0..<min(4, queue.count) {
                 let next = queue.removeFirst()
-                group.addTask { await self.ensure(next, addons: addons, episodes: true) }
+                group.addTask { await self.ensure(next, addons: addons, episodes: true, generation: epoch) }
             }
             while await group.next() != nil {
                 guard !Task.isCancelled, !queue.isEmpty else { continue }
                 let next = queue.removeFirst()
-                group.addTask { await self.ensure(next, addons: addons, episodes: true) }
+                group.addTask { await self.ensure(next, addons: addons, episodes: true, generation: epoch) }
             }
         }
     }
@@ -87,7 +98,9 @@ final class TitleDetails {
     }
 
     /// Looks the title up if it has no summary yet (or, with `episodes`, a series with no episode list yet).
-    func ensure(_ meta: MetaItem, addons: [AddonDescriptor], episodes: Bool = false) async {
+    func ensure(_ meta: MetaItem, addons: [AddonDescriptor], episodes: Bool = false, generation expected: UUID? = nil) async {
+        guard expected == nil || expected == generation else { return }
+        let epoch = generation
         let k = key(meta)
         // A series needs its episode list once: details already looked up with no episodes are the answer.
         let needsEpisodes = episodes && meta.type == "series" && meta.videos.isEmpty && details[k] == nil
@@ -96,9 +109,9 @@ final class TitleDetails {
               !addons.isEmpty else { return }
         guard !Task.isCancelled else { return }
         inFlight.insert(k)
-        defer { inFlight.remove(k) }
+        defer { if epoch == generation { inFlight.remove(k) } }
         let answer = await AddonClient.meta(addons: addons, type: meta.type, id: meta.id)
-        guard !Task.isCancelled else { return }
+        guard epoch == generation, !Task.isCancelled else { return }
         if var found = answer {
             // A game's status is merged with the card once, as it arrives (the same rule as the details page).
             found.event = WatcherEvent.merged(found.event, meta.event)

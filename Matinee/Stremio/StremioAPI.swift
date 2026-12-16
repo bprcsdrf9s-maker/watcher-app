@@ -5,6 +5,11 @@ enum StremioError: LocalizedError {
     case badResponse
     case notSignedIn
 
+    var isConflict: Bool {
+        if case .api(_, code: 10) = self { return true }
+        return false
+    }
+
     var errorDescription: String? {
         switch self {
         case let .api(message, _): return message
@@ -160,13 +165,15 @@ enum StremioAPI {
     }
 
     /// The collection's addons exactly as stored, so a change keeps every field the server sent.
-    static func addonDescriptors(authKey: String) async throws -> [[String: Any]] {
+    static func addonDescriptors(authKey: String) async throws -> (items: [[String: Any]], stamp: String) {
         let result = try await call("addonCollectionGet", ["type": "AddonCollectionGet", "authKey": authKey, "update": true])
-        return (result as? [String: Any])?["addons"] as? [[String: Any]] ?? []
+        guard let raw = result as? [String: Any], let list = raw["addons"] as? [[String: Any]],
+              let stamp = raw["lastModified"] as? String else { throw StremioError.badResponse }
+        return (list, stamp)
     }
 
-    static func setAddons(authKey: String, _ addons: [[String: Any]]) async throws {
-        _ = try await call("addonCollectionSet", ["type": "AddonCollectionSet", "authKey": authKey, "addons": addons])
+    static func setAddons(authKey: String, _ addons: [[String: Any]], stamp: String) async throws {
+        _ = try await call("addonCollectionSet", ["type": "AddonCollectionSet", "authKey": authKey, "addons": addons, "lastModified": stamp])
     }
 
     static func decodeAddons(_ raw: Data) -> [AddonDescriptor] {
@@ -194,10 +201,13 @@ enum StremioAPI {
     }
 
     static func putLibraryItems(authKey: String, _ items: [[String: Any]]) async throws {
-        _ = try await call("datastorePut", [
+        let result = try await call("datastorePut", [
             "authKey": authKey,
             "collection": "libraryItem",
             "changes": items,
         ])
+        if isWatcherKey(authKey), (result as? [String: Any])?["success"] as? Bool != true {
+            throw StremioError.badResponse
+        }
     }
 }

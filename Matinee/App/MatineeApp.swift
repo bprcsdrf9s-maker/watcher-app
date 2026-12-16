@@ -91,6 +91,7 @@ struct MainTabs: View {
     @State private var paths: [MainTab: NavigationPath] = [:]
     @State private var scrollToTop: [MainTab: Int] = [:]
     @State private var showWhatsNew = false
+    @State private var otherProfileAlert: NotificationRoute.Destination?
 
     var body: some View {
         ZStack {
@@ -142,10 +143,28 @@ struct MainTabs: View {
             model.pendingDetail = nil
         }
         // A new-episode alert was tapped: open that show.
-        .onChange(of: NotificationRoute.shared.pending, initial: true) { _, item in
-            guard let item else { return }
+        .onChange(of: NotificationRoute.shared.pending, initial: true) { _, route in
+            guard let route else { return }
             NotificationRoute.shared.pending = nil
-            model.openDetail(item)
+            guard model.profiles.contains(where: { $0.id == route.owner }) else { return }
+            guard model.activeProfileId == route.owner else {
+                otherProfileAlert = route
+                return
+            }
+            model.openDetail(route.item)
+        }
+        .alert("This alert belongs to another profile",
+               isPresented: Binding(get: { otherProfileAlert != nil },
+                                    set: { if !$0 { otherProfileAlert = nil } }),
+               presenting: otherProfileAlert) { route in
+            Button("Switch Profile") {
+                guard let owner = model.profiles.first(where: { $0.id == route.owner }) else { return }
+                model.select(owner)
+                if model.activeProfileId == owner.id && model.isSignedIn {
+                    NotificationRoute.shared.pending = route
+                }
+            }
+            Button("Cancel", role: .cancel) {}
         }
     }
 

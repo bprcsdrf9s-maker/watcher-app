@@ -44,6 +44,14 @@ struct ProbedFile: Equatable, Sendable {
     var isMP4: Bool { container.contains("mp4") || container.contains("mov") }
     var isHLS: Bool { container == "hls" }
 
+    /// Complete track tables in indexed files are conclusive. A playlist or a
+    /// partial transport stream can expose its video track later.
+    var audioOnlyFile: Bool {
+        guard video == nil, !audio.isEmpty else { return false }
+        return isMP4 || container.contains("matroska") || container.contains("webm")
+            || ["mp3", "flac", "wav", "aac"].contains(container)
+    }
+
     // MARK: Picture
 
     /// The picture height class from the real frame size (widths decide, so a 3840x1600 film is 4K).

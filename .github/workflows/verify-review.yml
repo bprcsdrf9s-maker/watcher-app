@@ -13,6 +13,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  account-sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node Checks/WatcherSync.mjs
+
   verify:
     runs-on: macos-15
     timeout-minutes: 60
@@ -24,9 +34,11 @@ jobs:
       - name: Swift model checks
         run: |
           set -o pipefail
-          bash Checks/run.sh | tee model-results.log || true
+          status=0
+          bash Checks/run.sh | tee model-results.log || status=$?
           grep "FAIL" model-results.log | sed 's/^/::error::/' || true
           tail -1 model-results.log | sed 's/^/::notice::Checks: /'
+          test "$status" -eq 0
           grep -qE '^[0-9]+ passed, 0 failed$' model-results.log
 
       - name: Build iPhone/iPad and Apple TV
