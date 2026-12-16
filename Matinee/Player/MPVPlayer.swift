@@ -103,7 +103,7 @@ final class MPVPlayer: ObservableObject {
     func start(url: URL, headers: [String: String], startAt: Double, options: Options) {
         guard mpv == nil else { return }
         guard let h = mpv_create() else {
-            errorMessage = "Couldn't start the player."
+            errorMessage = "Something went wrong starting playback."
             return
         }
         mpv = h
@@ -149,7 +149,7 @@ final class MPVPlayer: ObservableObject {
         }
 
         guard mpv_initialize(h) >= 0 else {
-            errorMessage = "Couldn't start the player."
+            errorMessage = "Something went wrong starting playback."
             return
         }
 
@@ -616,10 +616,9 @@ final class MPVPlayer: ObservableObject {
             guard let data = event.data else { return }
             let end = data.assumingMemoryBound(to: mpv_event_end_file.self).pointee
             if end.reason == MPV_END_FILE_REASON_ERROR {
-                let reason = String(cString: mpv_error_string(end.error))
                 onMain {
                     self.buffering = false
-                    self.errorMessage = "This stream couldn't be played (\(reason))."
+                    self.errorMessage = "This stream couldn't be played."
                 }
             }
         default:
@@ -708,7 +707,7 @@ final class MPVPlayer: ObservableObject {
         if !hasTrack(h, type: "audio") {
             pictureWatch.done = true
             mpv_set_property_string(h, "pause", "yes")
-            onMain { if self.errorMessage == nil { self.errorMessage = "This stream has no sound." } }
+            onMain { if self.errorMessage == nil { self.errorMessage = "This stream has no sound on this device." } }
             return
         }
         let fps = getDouble(h, "container-fps").flatMap { $0 > 1 ? $0 : nil } ?? 24
@@ -721,7 +720,7 @@ final class MPVPlayer: ObservableObject {
         mpv_set_property_string(h, "pause", "yes")
         onMain {
             if self.errorMessage == nil {
-                self.errorMessage = "This stream plays sound but no picture on this device."
+                self.errorMessage = "This stream has no picture on this device."
             }
         }
     }

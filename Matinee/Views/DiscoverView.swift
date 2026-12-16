@@ -127,7 +127,10 @@ struct DiscoverView: View {
                     .padding(.horizontal, sizing.hPad)
                     .padding(.top, 4)
 
-                    if loading {
+                    if loading && items.isEmpty {
+                        ShimmerGrid(columns: posterColumns(for: [], sizing: sizing))
+                            .padding(.horizontal, sizing.hPad)
+                    } else if loading {
                         ProgressView().padding(30)
                     } else if items.isEmpty && reachedEnd {
                         EmptyStateView(symbol: "film.stack", title: "Nothing here",

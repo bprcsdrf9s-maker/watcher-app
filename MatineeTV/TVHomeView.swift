@@ -90,7 +90,7 @@ struct TVHomeView: View {
             .padding(.bottom, 60)
         }
         .focusScope(homeScope)
-        .background { TVBackdrop(meta: hero) }
+        .background { TVBackdrop(meta: hero, drifts: true) }
         .task(id: model.activeProfileId) { await recs.loadCharts(profile: model.activeProfileId) }
         .task(id: model.sportsCatalogs.map { $0.addon.transportUrl + $0.catalog.id }.joined()) {
             // "Live Now" from your sports addons, refreshed every two minutes. Empty or offline lists fall

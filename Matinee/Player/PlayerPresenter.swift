@@ -523,10 +523,10 @@ final class PlayerPresenter {
                 : session.established ? session.position : session.request.startAt
             if let vc, vc.presentingViewController != nil {
                 vc.dismiss(animated: false) {
-                    self.presentMPV(session, startAt: resumeAt, notice: "Switched to mpv for this file.")
+                    self.presentMPV(session, startAt: resumeAt, notice: nil)
                 }
             } else {
-                self.presentMPV(session, startAt: resumeAt, notice: "Switched to mpv for this file.")
+                self.presentMPV(session, startAt: resumeAt, notice: nil)
             }
         }
         vc.onClose = { [weak self] in self?.end(session) }
@@ -614,8 +614,15 @@ final class PlayerPresenter {
     }
 }
 
-/// Apple's own player, with Picture in Picture and AirPlay.
-final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewControllerDelegate {
+#if os(iOS)
+typealias ApplePlayerBase = UIViewController
+#else
+typealias ApplePlayerBase = AVPlayerViewController
+#endif
+
+/// The Apple Engine (AVPlayer). On iPhone and iPad it wears the same Watcher controls as the
+/// Universal Engine, with Picture in Picture and AirPlay; on Apple TV it's Apple's own player.
+final class ApplePlayerViewController: ApplePlayerBase {
     let session: PlaybackSession
     var onClose: (() -> Void)?
     var onFailure: ((Double) -> Void)?
@@ -635,10 +642,15 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
     private var contextKey = ""
     private var failedBeforeAppearing = false
     #if os(iOS)
+    var player: AVPlayer? {
+        didSet { videoView.playerLayer.player = player }
+    }
+    private let playback = ApplePlayback()
+    private let skipState = SkipState()
+    private let videoView = PlayerLayerView()
+    private var pip: AVPictureInPictureController?
     private var headphones: HeadphoneControls?
     private let moreButton = PostPlayButton.make()
-    private let skipButton = PostPlayButton.make()
-    private let nextButton = PostPlayButton.make()
     #endif
     private var endObserver: NSObjectProtocol?
 
@@ -651,22 +663,30 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     #if os(iOS)
+    // The same as the Universal Engine's player: landscape on iPhone.
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        UIDevice.current.userInterfaceIdiom == .phone ? .allButUpsideDown : .all
+        UIDevice.current.userInterfaceIdiom == .phone ? .landscape : .all
     }
 
     override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation {
         UIDevice.current.userInterfaceIdiom == .phone ? .landscapeRight : super.preferredInterfaceOrientationForPresentation
     }
+    override var prefersStatusBarHidden: Bool { true }
+    override var prefersHomeIndicatorAutoHidden: Bool { true }
     #endif
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        #if os(tvOS)
         delegate = self
         allowsPictureInPicturePlayback = true
-        #if os(iOS)
-        canStartPictureInPictureAutomaticallyFromInline = true
-        updatesNowPlayingInfoCenter = true
+        #else
+        view.backgroundColor = .black
+        videoView.backgroundColor = .black
+        videoView.frame = view.bounds
+        videoView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        videoView.playerLayer.videoGravity = .resizeAspect
+        view.addSubview(videoView)
         #endif
 
         let request = session.request
@@ -681,19 +701,32 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
         player.allowsExternalPlayback = true
         #endif
         self.player = player
+        #if os(iOS)
+        playback.attach(player)
+        setUpControls()
+        #endif
 
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             DispatchQueue.main.async { self?.statusChanged(item) }
         }
         #if os(iOS)
-        // Apple's player already answers AirPods play/pause and ear detection; this adds
-        // pause-on-disconnect and resume when the headphones come back.
+        // AirPods, the Lock Screen and Control Center: play/pause, skip, scrub; pause when
+        // headphones disconnect and resume when they come back.
         headphones = HeadphoneControls(
-            title: request.title, subtitle: request.subtitle, handlesCommands: false,
+            title: request.title, subtitle: request.subtitle, handlesCommands: true,
             actions: .init(
-                play: { [weak self] in self?.player?.play() },
-                pause: { [weak self] in self?.player?.pause() },
-                isPaused: { [weak self] in (self?.player?.rate ?? 0) == 0 }
+                play: { [weak self] in self?.playback.play() },
+                pause: { [weak self] in self?.playback.pause() },
+                isPaused: { [weak self] in (self?.player?.rate ?? 0) == 0 },
+                skip: { [weak self] seconds in
+                    guard let self else { return }
+                    self.playback.skip(seconds)
+                    self.session.seeked(to: self.playback.position)
+                },
+                seek: { [weak self] seconds in
+                    self?.playback.seek(to: seconds)
+                    self?.session.seeked(to: seconds)
+                }
             )
         )
         #endif
@@ -713,17 +746,56 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
         #if os(iOS)
         moreButton.pin(in: view)
         moreButton.onTap = { [weak self] in self?.session.openMoreLikeThis() }
-        skipButton.configuration?.image = UIImage(systemName: "forward.end.fill")
-        skipButton.pin(in: view)
-        nextButton.configuration?.image = UIImage(systemName: "play.fill")
-        nextButton.onTap = { [weak self] in self?.session.playNext() }
-        nextButton.pin(in: view)
         #endif
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1, preferredTimescale: 600),
                                                       queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.reportTime() }
         }
     }
+
+    #if os(iOS)
+    /// The Watcher controls over the video, with Picture in Picture and AirPlay.
+    private func setUpControls() {
+        if AVPictureInPictureController.isPictureInPictureSupported(),
+           let controller = AVPictureInPictureController(playerLayer: videoView.playerLayer) {
+            controller.delegate = self
+            // Swipe home while a video plays and it goes into PiP.
+            controller.canStartPictureInPictureAutomaticallyFromInline = true
+            pip = controller
+        }
+        let request = session.request
+        let controls = PlayerControlsView(
+            player: playback,
+            title: request.title,
+            subtitle: request.subtitle,
+            notice: nil,
+            canHandOff: !request.url.isFileURL,
+            onClose: { [weak self] in self?.dismiss(animated: true) },
+            onOpenIn: { [weak self] app in self?.openIn(app) },
+            onSeek: { [weak self] seconds in self?.session.seeked(to: seconds) },
+            skipState: skipState,
+            onSkipSegment: { [weak self] segment in self?.skipPast(segment) },
+            upNext: session.upNext,
+            onPlayNext: { [weak self] in self?.session.playNext() },
+            onDismissUpNext: { [weak self] in self?.session.dismissUpNext() },
+            canPictureInPicture: pip != nil,
+            onPictureInPicture: { [weak self] in self?.pip?.startPictureInPicture() },
+            canAirPlay: true
+        )
+        let host = UIHostingController(rootView: controls)
+        host.view.backgroundColor = .clear
+        addChild(host)
+        host.view.frame = view.bounds
+        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(host.view)
+        host.didMove(toParent: self)
+    }
+
+    private func openIn(_ app: ExternalPlayerApp) {
+        guard let target = app.link(for: session.request.url) else { return }
+        dismiss(animated: true) { UIApplication.shared.open(target) }
+    }
+    #endif
 
     private static func metadata(title: String, subtitle: String?) -> [AVMetadataItem] {
         let t = AVMutableMetadataItem()
@@ -746,6 +818,9 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
         case .readyToPlay where !didStart:
             didStart = true
             checkPictureSupport(item)
+            #if os(iOS)
+            playback.loadTracks()
+            #endif
             let start = session.request.startAt
             if start > 1 {
                 player?.seek(to: CMTime(seconds: start, preferredTimescale: 600),
@@ -863,13 +938,7 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
         let segment = session.activeSkip(at: pos)
         let upNext = session.upNext.visible
         #if os(iOS)
-        if let segment {
-            skipButton.configuration?.title = segment.label
-            skipButton.onTap = { [weak self] in self?.skipPast(segment) }
-        }
-        skipButton.setShown(segment != nil && !upNext)
-        if upNext { nextButton.configuration?.title = "Next Episode in \(session.upNext.secondsLeft)" }
-        nextButton.setShown(upNext)
+        skipState.update(upNext ? nil : segment)
         #else
         // Apple TV corner button: Next Episode, Skip Intro / Skip Recap, or More Like This during a movie's credits.
         let key = upNext ? "next" : segment?.label ?? (session.showsMoreLikeThisButton ? "more" : "")
@@ -909,7 +978,7 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
             }
         }
         #if os(iOS)
-        skipButton.setShown(false)
+        skipState.update(nil)
         #endif
     }
 
@@ -935,6 +1004,8 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
         #if os(iOS)
         headphones?.invalidate()
         headphones = nil
+        playback.detach()
+        if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() }
         #endif
         if let timeObserver { player?.removeTimeObserver(timeObserver) }
         timeObserver = nil
@@ -953,6 +1024,10 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
         onClose?()
     }
 
+}
+
+#if os(tvOS)
+extension ApplePlayerViewController: AVPlayerViewControllerDelegate {
     // Keep the player on screen when Picture in Picture starts, so closing PiP returns here.
     func playerViewControllerShouldAutomaticallyDismissAtPictureInPictureStart(_ playerViewController: AVPlayerViewController) -> Bool {
         false
@@ -963,6 +1038,15 @@ final class ApplePlayerViewController: AVPlayerViewController, AVPlayerViewContr
         completionHandler(true)
     }
 }
+#else
+extension ApplePlayerViewController: AVPictureInPictureControllerDelegate {
+    // The player stays on screen under the PiP window, so tapping "back to app" returns here.
+    func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
+                                    restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(true)
+    }
+}
+#endif
 
 
 // MARK: - Skip Intro / Recap
@@ -1157,11 +1241,12 @@ enum UpNext {
     /// Opens the leading files and waits (up to `seconds`) so the pick goes by what they really contain.
     /// If they all turn out dead or "not cached yet" clips, the next ones are opened too. Never for live
     /// games and channels: they start at once.
-    static func checkFiles(_ target: StreamTarget, streams: StreamsModel, upTo seconds: TimeInterval) async {
+    static func checkFiles(_ target: StreamTarget, streams: StreamsModel, upTo seconds: TimeInterval,
+                           count: Int = 4) async {
         guard !target.meta.isLive else { return }
         let deadline = Date().addingTimeInterval(seconds)
         for _ in 0..<3 {
-            let leaders = contenders(target, streams: streams, count: 4)
+            let leaders = contenders(target, streams: streams, count: count)
             let unread = leaders.filter { !ProbeCache.shared.isChecked($0) }
             guard !unread.isEmpty, Date() < deadline, !Task.isCancelled else { return }
             await ProbeCache.shared.check(leaders, upTo: deadline.timeIntervalSinceNow)

@@ -889,7 +889,7 @@ struct TVMPVControlsView: View {
         VStack(spacing: 24) {
             Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 70)).foregroundStyle(Theme.accent)
             Text(message).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
-            Text("The link may have expired or the addon's server may be down. Try another stream.")
+            Text("Watcher switches to another stream when there is one. You can also pick one with Choose Stream.")
                 .font(.callout).opacity(0.8).multilineTextAlignment(.center)
             HStack(spacing: 30) {
                 Button("Close", action: onClose)

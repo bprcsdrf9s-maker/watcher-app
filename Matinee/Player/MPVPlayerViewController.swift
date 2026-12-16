@@ -60,7 +60,7 @@ final class MPVPlayerViewController: UIViewController {
         videoView.layer.addSublayer(player.layer)
 
         let request = session.request
-        let controls = MPVControlsView(
+        let controls = PlayerControlsView(
             player: player,
             title: request.title,
             subtitle: request.subtitle,
@@ -304,28 +304,69 @@ final class MPVPlayerViewController: UIViewController {
         dismiss(animated: true)
     }
 
-    enum ExternalApp { case infuse, vlc }
+    typealias ExternalApp = ExternalPlayerApp
 
     private func openIn(_ app: ExternalApp) {
-        let url = session.request.url
-        let encoded = AddonClient.encode(url.absoluteString)
-        let link = app == .infuse
-            ? "infuse://x-callback-url/play?url=\(encoded)"
-            : "vlc-x-callback://x-callback-url/stream?url=\(encoded)"
-        guard let target = URL(string: link) else { return }
+        guard let target = app.link(for: session.request.url) else { return }
         close()
         UIApplication.shared.open(target)
     }
 }
 
-struct MPVControlsView: View {
-    @ObservedObject var player: MPVPlayer
+/// Another video app a stream can be sent to.
+enum ExternalPlayerApp {
+    case infuse, vlc
+
+    func link(for url: URL) -> URL? {
+        let encoded = AddonClient.encode(url.absoluteString)
+        return URL(string: self == .infuse
+            ? "infuse://x-callback-url/play?url=\(encoded)"
+            : "vlc-x-callback://x-callback-url/stream?url=\(encoded)")
+    }
+}
+
+/// What the Watcher player controls need from an engine. Both the Universal Engine (mpv) and
+/// the Apple Engine (AVPlayer) provide it, so both wear the same controls on iPhone and iPad.
+protocol PlayerControlling: ObservableObject {
+    var started: Bool { get }
+    var buffering: Bool { get }
+    var paused: Bool { get }
+    var errorMessage: String? { get }
+    var position: Double { get }
+    var duration: Double { get }
+    var speed: Double { get }
+    var audioTracks: [MPVTrack] { get }
+    var subtitleTracks: [MPVTrack] { get }
+    func togglePause()
+    func skip(_ seconds: Double)
+    func seek(to seconds: Double)
+    func selectAudio(_ id: Int)
+    func selectSubtitle(_ id: Int?)
+    func setSpeed(_ value: Double)
+}
+
+extension MPVPlayer: PlayerControlling {}
+
+/// AirPlay, as a button in the player's top bar.
+struct AirPlayButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.prioritizesVideoDevices = true
+        picker.tintColor = .white
+        picker.activeTintColor = UIColor(Theme.accent)
+        return picker
+    }
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+struct PlayerControlsView<Player: PlayerControlling>: View {
+    @ObservedObject var player: Player
     let title: String
     let subtitle: String?
     let notice: String?
     let canHandOff: Bool
     let onClose: () -> Void
-    let onOpenIn: (MPVPlayerViewController.ExternalApp) -> Void
+    let onOpenIn: (ExternalPlayerApp) -> Void
     let onSeek: (Double) -> Void
     @ObservedObject var skipState: SkipState
     let onSkipSegment: (SkipSegment) -> Void
@@ -334,6 +375,7 @@ struct MPVControlsView: View {
     let onDismissUpNext: () -> Void
     let canPictureInPicture: Bool
     let onPictureInPicture: () -> Void
+    var canAirPlay = false
 
     @AppStorage(Pref.skipSeconds) private var skipSeconds = 10
     @State private var locked = false
@@ -395,7 +437,7 @@ struct MPVControlsView: View {
                                             .padding(.horizontal, 14).padding(.vertical, 10)
                                             .background(.ultraThinMaterial, in: Capsule())
                                     }
-                                    Button(action: onPlayNext) {
+                                    Button { Haptics.play(); onPlayNext() } label: {
                                         Label("Next Episode in \(upNext.secondsLeft)", systemImage: "play.fill")
                                             .font(.subheadline.weight(.semibold))
                                             .monospacedDigit()
@@ -418,7 +460,7 @@ struct MPVControlsView: View {
                         Spacer()
                         HStack {
                             Spacer()
-                            Button { onSkipSegment(segment) } label: {
+                            Button { Haptics.tap(); onSkipSegment(segment) } label: {
                                 Label(segment.label, systemImage: "forward.end.fill")
                                     .font(.subheadline.weight(.semibold))
                                     .padding(.horizontal, 18).padding(.vertical, 12)
@@ -474,6 +516,7 @@ struct MPVControlsView: View {
     private func poke() { interaction += 1 }
 
     private func skip(_ seconds: Double) {
+        Haptics.tap()
         player.skip(seconds)
         onSeek(max(0, player.position + seconds))
         withAnimation { flash = seconds > 0 ? "+\(Int(seconds))s" : "−\(Int(-seconds))s" }
@@ -499,6 +542,11 @@ struct MPVControlsView: View {
                     if let subtitle { Text(subtitle).font(.caption).opacity(0.75).lineLimit(1) }
                 }
                 Spacer()
+                if canAirPlay {
+                    AirPlayButton()
+                        .frame(width: 44, height: 44)
+                        .accessibilityLabel("AirPlay")
+                }
                 if canPictureInPicture {
                     Button(action: onPictureInPicture) {
                         Image(systemName: "pip.enter").font(.title3).frame(width: 44, height: 44)
@@ -529,6 +577,7 @@ struct MPVControlsView: View {
                     Image(systemName: "gobackward.\(skipSeconds)").font(.system(size: 34, weight: .medium))
                 }
                 Button {
+                    Haptics.tap()
                     player.togglePause()
                     poke()
                 } label: {
@@ -629,7 +678,7 @@ struct MPVControlsView: View {
         VStack(spacing: 16) {
             Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 40)).foregroundStyle(Theme.accent)
             Text(message).font(.headline).multilineTextAlignment(.center)
-            Text("The link may have expired or the addon's server may be down. Try another stream.")
+            Text("Watcher switches to another stream when there is one. You can also pick one with Choose Stream.")
                 .font(.subheadline).opacity(0.75).multilineTextAlignment(.center)
             HStack(spacing: 12) {
                 Button("Close", action: onClose).buttonStyle(.borderedProminent).foregroundStyle(Theme.onAccent)

@@ -53,9 +53,12 @@ struct SearchView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .scrollsToTopOnReselect()
-        .overlay {
+        .overlay(alignment: .top) {
             if typing && !upToDate {
-                ProgressView()
+                ShimmerGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: sizing.bigGridColumns), count: 6)
+                    .padding(.horizontal, sizing.hPad)
+                    .padding(.top, 150)
+                    .allowsHitTesting(false)
             } else if typing && results.isEmpty {
                 ContentUnavailableView.search(text: trimmed)
             }
@@ -258,7 +261,13 @@ struct CatalogGridView: View {
             }
             .padding(.horizontal, sizing.hPad)
 
-            if loadingMore { ProgressView().padding(30) }
+            if loadingMore && items.isEmpty {
+                ShimmerGrid(columns: source?.1.isSports == true
+                            ? Array(repeating: GridItem(.flexible(), spacing: 12), count: sizing.regular ? 2 : 1)
+                            : posterColumns(for: [], sizing: sizing),
+                            count: 9, aspect: source?.1.isSports == true ? 16.0 / 9.0 : 2.0 / 3.0)
+                    .padding(.horizontal, sizing.hPad)
+            } else if loadingMore { ProgressView().padding(30) }
         }
         .background(Theme.background)
         .navigationTitle(title)

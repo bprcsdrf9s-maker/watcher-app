@@ -13,6 +13,8 @@ struct TVDetailView: View {
     @State private var meta: MetaItem?
     @State private var loaded = false
     @State private var season = 1
+    /// "4K", "Dolby Vision", "Dolby Atmos": read from the file Play would choose.
+    @State private var badges: [String] = []
     @State private var target: StreamTarget?
     @State private var quick: StreamTarget?
     @State private var restart = false
@@ -99,6 +101,8 @@ struct TVDetailView: View {
             .padding(.bottom, 80)
         }
         .background { TVBackdrop(meta: current, dim: 0.6) }
+        .animation(.easeOut(duration: 0.25), value: badges)
+        .task(id: badgeKey) { await loadBadges() }
         .fullScreenCover(item: $target) { t in
             TVStreamPickerView(target: t, restart: restart)
         }
@@ -152,6 +156,7 @@ struct TVDetailView: View {
             if !line.isEmpty {
                 Text(line).font(.callout.weight(.medium)).foregroundStyle(.secondary)
             }
+            if !badges.isEmpty { QualityBadges(badges: badges) }
             if let kickoff {
                 Label("Starts \(kickoff.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute()))",
                       systemImage: "clock")
@@ -310,6 +315,22 @@ struct TVDetailView: View {
     }
 
     /// A game's start time while it's still ahead.
+    /// The video Play would start, once the page knows it (a movie, or the episode to continue).
+    private var badgeKey: String? {
+        guard loaded, !current.isLive, !current.isSportsEvent, kickoff == nil,
+              !current.hasEpisodes || resumeVideo != nil else { return nil }
+        return primaryTarget.videoId
+    }
+
+    private func loadBadges() async {
+        guard badgeKey != nil else { badges = []; return }
+        try? await Task.sleep(for: .milliseconds(600))
+        guard !Task.isCancelled else { return }
+        let found = await TitleQuality.shared.badges(for: primaryTarget, addons: model.addons)
+        guard !Task.isCancelled else { return }
+        badges = found
+    }
+
     private var kickoff: Date? {
         _ = clock
         // The shared rule: a postponed or canceled game shows that status (and Check Again) right away, not its

@@ -8,16 +8,16 @@ enum PlayerEngine: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .automatic: return "Automatic"
-        case .apple: return "Apple Player"
-        case .mpv: return "mpv"
+        case .apple: return "Apple Engine"
+        case .mpv: return "Universal Engine"
         }
     }
 
     var detail: String {
         switch self {
-        case .automatic: return "Apple's player when the file supports it (AirPlay, Picture in Picture), mpv for MKV and everything else."
-        case .apple: return "Always try Apple's player first. Falls back to mpv if the file won't open."
-        case .mpv: return "Always use mpv. Plays nearly any format, with addon subtitles."
+        case .automatic: return "Watcher checks each file and picks the engine that plays it best."
+        case .apple: return "Apple's engine first, for AirPlay and Dolby Vision on Apple screens. Switches to the Universal Engine if a file won't play."
+        case .mpv: return "Plays nearly every file type, with addon subtitles."
         }
     }
 }

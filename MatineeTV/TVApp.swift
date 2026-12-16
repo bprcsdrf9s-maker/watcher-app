@@ -25,6 +25,8 @@ struct MatineeTVApp: App {
 struct TVRootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
+    /// The launch logo is shown once per launch.
+    @State private var revealed = false
 
     var body: some View {
         Group {
@@ -42,6 +44,9 @@ struct TVRootView: View {
             }
         }
         .overlay(alignment: .top) { NoticeBanner().padding(.top, 30) }
+        .overlay {
+            if !revealed { LaunchReveal { revealed = true } }
+        }
         .animation(.default, value: model.isSignedIn)
         .animation(.default, value: model.choosingProfile)
         .animation(.easeInOut(duration: 0.25), value: model.notice)
@@ -63,6 +68,7 @@ struct TVTabs: View {
     @Environment(AppModel.self) private var model
     @State private var selection: TVTab = .home
     @State private var paths: [TVTab: NavigationPath] = [:]
+    @State private var showWhatsNew = false
 
     var body: some View {
         TabView(selection: $selection) {
@@ -82,6 +88,12 @@ struct TVTabs: View {
                 NavigationStack { TVSettingsView().tvDestinations() }
             }
         }
+        .task {
+            // After an update: What's New once, when the launch logo has gone.
+            try? await Task.sleep(for: .seconds(1.6))
+            if AppInfo.shouldShowWhatsNew { showWhatsNew = true }
+        }
+        .fullScreenCover(isPresented: $showWhatsNew) { TVWhatsNewView() }
         .onChange(of: model.remotePlay) { _, item in
             guard let item else { return }
             // A game that hasn't started opens its details (with the start time) instead of playing.

@@ -3,8 +3,9 @@
 # always points at the newest build: https://github.com/<you>/<repo>/releases/latest/download/source.json
 set -euo pipefail
 
-: "${REPO:?}" "${BUILD_NUMBER:?}"
-VERSION="1.0.${BUILD_NUMBER}"
+: "${REPO:?}"
+# One numbering for GitHub and the Mac (see ci/version.sh).
+read -r VERSION BUILD_NUMBER < <(bash ci/version.sh)
 TAG="build-${BUILD_NUMBER}"
 BASE="https://github.com/${REPO}/releases/download/${TAG}"
 SIZE=$(stat -f%z Watcher.ipa 2>/dev/null || stat -c%s Watcher.ipa)
@@ -64,6 +65,8 @@ $(head -60 tvos-errors.txt)
 \`\`\`"
 fi
 
+# A rerun of the same commit replaces its release instead of failing on the existing tag.
+gh release delete "$TAG" --repo "$REPO" --yes --cleanup-tag >/dev/null 2>&1 || true
 gh release create "$TAG" "${ASSETS[@]}" \
   --repo "$REPO" \
   --title "Watcher ${VERSION}" \

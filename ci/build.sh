@@ -2,8 +2,8 @@
 # Builds an unsigned Watcher.ipa. AltStore/SideStore sign it with your Apple ID when installing.
 set -euo pipefail
 
-BUILD_NUMBER="${BUILD_NUMBER:-1}"
-VERSION="1.0.${BUILD_NUMBER}"
+# One numbering for GitHub and the Mac (see ci/version.sh).
+read -r VERSION BUILD_NUMBER < <(bash ci/version.sh)
 
 # Use the newest Xcode on the machine (16 or later).
 if [ -d /Applications ]; then
@@ -14,10 +14,7 @@ xcodebuild -version
 
 command -v xcodegen >/dev/null || brew install xcodegen
 
-# The Apple TV icon and Top Shelf art are drawn here rather than stored in the repo.
-if [ ! -f "MatineeTV/Assets.xcassets/App Icon & Top Shelf Image.brandassets/Contents.json" ]; then
-  python3 -m venv /tmp/iconenv && /tmp/iconenv/bin/pip install -q pillow     && /tmp/iconenv/bin/python ci/make-tv-icons.py MatineeTV/Assets.xcassets     || echo "::warning::Couldn't draw the Apple TV icons"
-fi
+# Icons and Top Shelf art are in the repo (redraw them with: python3 ci/make-icons.py).
 xcodegen generate
 
 rm -rf build Payload Watcher.ipa
@@ -89,7 +86,7 @@ else
   # you haven't committed are never thrown away, unlike `git checkout -- project.yml`.
   cp project.yml project.yml.orig
   trap 'mv -f project.yml.orig project.yml 2>/dev/null || true' EXIT
-  sed -i '' "s/MARKETING_VERSION: \"1.0\"/MARKETING_VERSION: \"$VERSION\"/; s/CURRENT_PROJECT_VERSION: \"1\"/CURRENT_PROJECT_VERSION: \"$BUILD_NUMBER\"/" project.yml
+  sed -i '' "s/MARKETING_VERSION: \"[0-9.]*\"/MARKETING_VERSION: \"$VERSION\"/; s/CURRENT_PROJECT_VERSION: \"1\"/CURRENT_PROJECT_VERSION: \"$BUILD_NUMBER\"/" project.yml
   xcodegen generate
   rm -rf pkg && mkdir -p pkg/Watcher
   cp -R project.yml Matinee.xcodeproj Matinee MatineeTV pkg/Watcher/

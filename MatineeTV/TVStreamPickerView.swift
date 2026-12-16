@@ -58,7 +58,7 @@ struct TVStreamPickerView: View {
                     Text("Resume from \(Format.clock(resumeAt))")
                 }
             }
-            Text("Hold the Select button on a stream to choose the player.")
+            Text("Hold the Select button on a stream to choose the engine.")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
             Spacer()
@@ -148,8 +148,8 @@ struct TVStreamPickerView: View {
     @ViewBuilder
     private func menu(for stream: StreamItem) -> some View {
         if stream.playURL != nil {
-            Button { play(stream, engine: .apple) } label: { Label("Play with Apple Player", systemImage: "play.rectangle") }
-            Button { play(stream, engine: .mpv) } label: { Label("Play with mpv", systemImage: "play.square.stack") }
+            Button { play(stream, engine: .apple) } label: { Label("Play with Apple Engine", systemImage: "play.rectangle") }
+            Button { play(stream, engine: .mpv) } label: { Label("Play with Universal Engine", systemImage: "play.square.stack") }
             Button { openInInfuse(stream) } label: { Label("Open in Infuse", systemImage: "arrow.up.forward.app") }
         }
     }

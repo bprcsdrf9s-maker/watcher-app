@@ -149,6 +149,45 @@ struct ProbedFile: Equatable, Sendable {
         return most >= 8 ? 3 : most >= 6 ? 2 : most >= 2 ? 1 : 0
     }
 
+    // MARK: Badges
+
+    /// What a title page shows next to Play, from the file itself: "4K", "Dolby Vision", "Dolby Atmos" and so on.
+    /// `description` (the stream's name and details) only adds what a header can't say: HDR10+ on a real HDR10
+    /// picture, Atmos or DTS:X on sound that can carry them.
+    func badges(description: String, hardwareAV1: Bool) -> [String] {
+        let text = description.lowercased()
+        var out: [String] = []
+        switch heightClass {
+        case 2160?: out.append("4K")
+        case 1440?: out.append("1440p")
+        case 1080?: out.append("1080p")
+        case 720?: out.append("720p")
+        case .some: out.append("SD")
+        case nil: break
+        }
+        if let v = video {
+            let base = v.dvCompatibility ?? (v.dvProfile == 5 ? 0 : 1)
+            if v.dvProfile != nil && showsPicture(hardwareAV1: hardwareAV1) {
+                out.append("Dolby Vision")
+            } else if v.transfer == .pq || (v.dvProfile != nil && [1, 6].contains(base)) {
+                // A Dolby Vision file whose Dolby Vision part won't be used here still has its HDR10 picture.
+                out.append(text.contains("hdr10+") || text.contains("hdr10plus") ? "HDR10+" : "HDR10")
+            } else if v.transfer == .hlg || base == 4 {
+                out.append("HLG")
+            }
+        }
+        let codecs = Set(audio.map(\.codec))
+        let atmos = text.contains("atmos") || audio.contains { ($0.profile ?? "").lowercased().contains("atmos") }
+        if atmos && !codecs.isDisjoint(with: ["truehd", "eac3"]) {
+            out.append("Dolby Atmos")
+        } else if codecs.contains("dts") && (text.contains("dts:x") || text.contains("dts-x") || text.contains("dtsx")) {
+            out.append("DTS:X")
+        } else if let most = audio.map(\.channels).max(), most >= 6 {
+            out.append(most >= 8 ? "7.1" : "5.1")
+        }
+        return out
+    }
+
     // MARK: Not the real thing
 
     /// A debrid service's "not cached yet" clip (about 30 seconds saying the file is downloading) where a

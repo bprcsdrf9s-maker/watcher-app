@@ -18,6 +18,9 @@ struct RemoteImage: View {
                 image.resizable().aspectRatio(contentMode: contentMode)
             case .failure where fallback != nil:
                 RemoteImage(url: fallback, contentMode: contentMode, placeholderText: placeholderText)
+            case .empty where url != nil:
+                // Still loading: a soft shimmer, not a grey box with the title in it.
+                Shimmer()
             default:
                 ZStack {
                     LinearGradient(colors: [Color(white: 0.16), Color(white: 0.1)], startPoint: .top, endPoint: .bottom)
@@ -34,7 +37,82 @@ struct RemoteImage: View {
     }
 }
 
+// MARK: - Loading
+
+/// A dark block with a soft light sweeping across it, for anything still loading. Every shimmer on screen
+/// moves in step (they share one clock). With Reduce Motion it's a still block.
+struct Shimmer: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private static let period = 1.6
+
+    var body: some View {
+        if reduceMotion {
+            Theme.card
+        } else {
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
+                let t = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Self.period) / Self.period
+                GeometryReader { geo in
+                    let w = max(geo.size.width, 1)
+                    let band = max(80, w * 0.65)
+                    ZStack(alignment: .leading) {
+                        Theme.card
+                        LinearGradient(colors: [.white.opacity(0), .white.opacity(0.075), .white.opacity(0)],
+                                       startPoint: .leading, endPoint: .trailing)
+                            .frame(width: band)
+                            .offset(x: -band + CGFloat(t) * (w + band))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A grid of shimmering posters while a page's first titles load.
+struct ShimmerGrid: View {
+    var columns: [GridItem]
+    var count = 12
+    var aspect: CGFloat = 2.0 / 3.0
+
+    var body: some View {
+        LazyVGrid(columns: columns, spacing: 10) {
+            ForEach(0..<count, id: \.self) { _ in
+                Shimmer()
+                    .aspectRatio(aspect, contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Loading titles")
+    }
+}
+
 // MARK: - Badges
+
+/// "4K  Dolby Vision  Dolby Atmos": small outlined tags, as in Apple's TV app.
+struct QualityBadges: View {
+    let badges: [String]
+    #if os(tvOS)
+    private let font = Font.caption.weight(.bold)
+    #else
+    private let font = Font.caption2.weight(.bold)
+    #endif
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(badges, id: \.self) { badge in
+                Text(badge)
+                    .font(font)
+                    .foregroundStyle(.white.opacity(0.9))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(.white.opacity(0.55), lineWidth: 1))
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(badges.joined(separator: ", "))
+        .transition(.opacity)
+    }
+}
 
 struct WatchedBadge: View {
     var body: some View {
@@ -341,9 +419,11 @@ struct WatcherTitle: View {
 
 struct WatcherBackdrop: View {
     let meta: MetaItem
+    /// The Home banner's art drifts slowly; a title page's stays still.
+    var drifts = false
     var body: some View {
         Theme.background
-            .overlay { RemoteImage(url: meta.backdrop ?? meta.poster, fallback: meta.poster) }
+            .overlay { RemoteImage(url: meta.backdrop ?? meta.poster, fallback: meta.poster).slowDrift(drifts) }
             .clipped()
             .overlay {
                 LinearGradient(stops: [
@@ -480,13 +560,98 @@ struct WatcherPlaceholders: View {
     var body: some View {
         HStack(spacing: width * 0.08) {
             ForEach(0..<6, id: \.self) { _ in
-                RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                    .fill(LinearGradient(colors: [Theme.card, Theme.pill], startPoint: .topLeading, endPoint: .bottomTrailing))
+                Shimmer()
                     .frame(width: width, height: width * 1.48)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .clipped()
         .accessibilityElement(children: .ignore).accessibilityLabel("Loading titles")
+    }
+}
+
+// MARK: - Brand mark and launch
+
+/// Watcher's play mark: a gold triangle with softly rounded corners, the same shape as the app icon.
+struct PlayMarkShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let h = rect.height
+        let w = min(rect.width, h * 0.866)
+        let x0 = rect.midX - w / 2
+        let a = CGPoint(x: x0, y: rect.minY)
+        let b = CGPoint(x: x0, y: rect.maxY)
+        let c = CGPoint(x: x0 + w, y: rect.midY)
+        let r = h * 0.075
+        var path = Path()
+        path.move(to: CGPoint(x: x0, y: rect.midY))
+        path.addArc(tangent1End: b, tangent2End: c, radius: r)
+        path.addArc(tangent1End: c, tangent2End: a, radius: r)
+        path.addArc(tangent1End: a, tangent2End: b, radius: r)
+        path.closeSubpath()
+        return path
+    }
+}
+
+struct WatcherMark: View {
+    var size: CGFloat = 20
+    var glow = true
+
+    var body: some View {
+        PlayMarkShape()
+            .fill(LinearGradient(colors: [Color(red: 1.0, green: 0.84, blue: 0.5), Theme.accent,
+                                          Color(red: 0.84, green: 0.54, blue: 0.12)],
+                                 startPoint: .topLeading, endPoint: .bottomTrailing))
+            .frame(width: size * 0.866, height: size)
+            .shadow(color: Theme.accent.opacity(glow ? 0.45 : 0), radius: size * 0.2)
+            .accessibilityHidden(true)
+    }
+}
+
+/// The Watcher mark on launch: the gold mark and the name settle in, then the app fades in underneath.
+/// Under a second and once per launch; with Reduce Motion it's a quick fade.
+struct LaunchReveal: View {
+    var onFinished: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shown = false
+    @State private var leaving = false
+
+    #if os(tvOS)
+    private let markSize: CGFloat = 110, textSize: CGFloat = 86, gap: CGFloat = 30
+    #else
+    private let markSize: CGFloat = 50, textSize: CGFloat = 40, gap: CGFloat = 14
+    #endif
+
+    var body: some View {
+        ZStack {
+            Theme.background.ignoresSafeArea()
+            RadialGradient(colors: [Color(red: 0.11, green: 0.16, blue: 0.32), Theme.background],
+                           center: .center, startRadius: 0, endRadius: 520)
+                .ignoresSafeArea()
+            HStack(spacing: gap) {
+                WatcherMark(size: markSize)
+                    .scaleEffect(shown ? 1 : 0.72)
+                    .opacity(shown ? 1 : 0)
+                Text("Watcher")
+                    .font(.system(size: textSize, weight: .semibold))
+                    .tracking(-textSize * 0.02)
+                    .foregroundStyle(.white)
+                    .opacity(shown ? 1 : 0)
+                    .offset(x: shown || reduceMotion ? 0 : -14)
+            }
+            .scaleEffect(leaving && !reduceMotion ? 1.06 : 1)
+        }
+        .opacity(leaving ? 0 : 1)
+        .allowsHitTesting(!leaving)
+        .accessibilityHidden(true)
+        .task {
+            withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.55, dampingFraction: 0.82)) {
+                shown = true
+            }
+            try? await Task.sleep(for: .milliseconds(reduceMotion ? 350 : 800))
+            withAnimation(.easeIn(duration: 0.3)) { leaving = true }
+            try? await Task.sleep(for: .milliseconds(320))
+            onFinished()
+        }
     }
 }

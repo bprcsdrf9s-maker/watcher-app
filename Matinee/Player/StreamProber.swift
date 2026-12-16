@@ -193,3 +193,39 @@ final class ProbeCache {
         }
     }
 }
+
+/// The quality badges a title page shows next to Play: read from the file Play would choose (its top stream,
+/// opened the same way Best Match opens files), never from descriptions alone. Once per video per session.
+@MainActor
+final class TitleQuality {
+    static let shared = TitleQuality()
+
+    private var known: [String: [String]] = [:]
+    private var running: [String: Task<[String], Never>] = [:]
+
+    func badges(for target: StreamTarget, addons: [AddonDescriptor]) async -> [String] {
+        guard !target.meta.isLive, !addons.isEmpty else { return [] }
+        let key = target.videoId
+        if let done = known[key] { return done }
+        if let task = running[key] { return await task.value }
+        let task = Task { () -> [String] in
+            let streams = StreamsModel()
+            await streams.load(addons: addons, type: target.meta.type, videoId: target.videoId)
+            // Only the leading file (and the next one if it turns out dead): the one Play would choose.
+            await UpNext.checkFiles(target, streams: streams, upTo: 8, count: 1)
+            let probes = ProbeCache.shared
+            let pool = streams.groups.flatMap(\.streams).filter {
+                $0.isWorking && !probes.isUnplayable($0, isTitle: true, isLive: false)
+            }
+            guard let best = BestStream.pick(pool, probe: { probes.file(for: $0) }),
+                  let file = probes.file(for: best) else { return [] }
+            let text = [best.name ?? "", best.details, best.filename ?? ""].joined(separator: " ")
+            return file.badges(description: text, hardwareAV1: BestStream.hardwareAV1)
+        }
+        running[key] = task
+        let result = await task.value
+        running[key] = nil
+        if !result.isEmpty { known[key] = result }
+        return result
+    }
+}

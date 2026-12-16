@@ -26,6 +26,8 @@ struct MatineeApp: App {
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
+    /// The launch logo is shown once per launch.
+    @State private var revealed = false
 
     var body: some View {
         Group {
@@ -44,6 +46,9 @@ struct RootView: View {
             }
         }
         .overlay(alignment: .top) { NoticeBanner() }
+        .overlay {
+            if !revealed { LaunchReveal { revealed = true } }
+        }
         .animation(.default, value: model.isSignedIn)
         .animation(.default, value: model.choosingProfile)
         .animation(.easeInOut(duration: 0.25), value: model.notice)
@@ -64,6 +69,7 @@ struct MainTabs: View {
     @State private var opened: Set<MainTab> = [.board]
     @State private var paths: [MainTab: NavigationPath] = [:]
     @State private var scrollToTop: [MainTab: Int] = [:]
+    @State private var showWhatsNew = false
 
     var body: some View {
         ZStack {
@@ -102,6 +108,12 @@ struct MainTabs: View {
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .background(Theme.background.ignoresSafeArea())
         .sensoryFeedback(.selection, trigger: selection)
+        .task {
+            // After an update: What's New once, when the launch logo has gone.
+            try? await Task.sleep(for: .seconds(1.6))
+            if AppInfo.shouldShowWhatsNew { showWhatsNew = true }
+        }
+        .sheet(isPresented: $showWhatsNew) { WhatsNewView() }
         .onChange(of: selection) { _, tab in opened.insert(tab) }
         .onChange(of: model.pendingDetail) { _, item in
             guard let item else { return }

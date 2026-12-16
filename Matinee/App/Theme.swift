@@ -1,4 +1,54 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
+
+/// Small taps under the finger for the moments that matter (iPhone and iPad; nothing on Apple TV).
+@MainActor
+enum Haptics {
+    /// Starting playback.
+    static func play() {
+        #if os(iOS)
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred(intensity: 0.8)
+        #endif
+    }
+
+    /// A light confirmation: player buttons, skipping, Next Episode.
+    static func tap() {
+        #if os(iOS)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        #endif
+    }
+
+    /// Moving between choices: seasons, menus.
+    static func select() {
+        #if os(iOS)
+        UISelectionFeedbackGenerator().selectionChanged()
+        #endif
+    }
+}
+
+/// A slow, steady drift on featured artwork: a gentle zoom and pan over about 24 seconds and back, like the
+/// banners in Apple's and Netflix's apps. Off with Reduce Motion.
+struct SlowDrift: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var forward = false
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(forward ? 1.09 : 1.0, anchor: UnitPoint(x: 0.38, y: 0.42))
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.easeInOut(duration: 24).repeatForever(autoreverses: true)) { forward = true }
+            }
+    }
+}
+
+extension View {
+    func slowDrift(_ on: Bool = true) -> some View {
+        Group { if on { self.modifier(SlowDrift()) } else { self } }
+    }
+}
 
 enum Theme {
     /// Warm highlight against midnight blue.

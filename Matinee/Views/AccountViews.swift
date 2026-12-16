@@ -259,8 +259,11 @@ struct SettingsView: View {
             }
 
             Section {
-                TMDBAttribution()
-                LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
+                NavigationLink {
+                    AboutView()
+                } label: {
+                    LabeledContent("About Watcher", value: "\(AppInfo.version) (\(AppInfo.build))")
+                }
             } footer: {
                 Text("Recommendations use TMDB. Long-press a title and choose Not Interested to stop seeing it.")
             }

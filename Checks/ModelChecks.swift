@@ -375,5 +375,30 @@ do {
     check(BestStream.isStrong(modest, target: 2160, probe: really4K) == true, "strong by the real 4K frame")
 }
 
+// MARK: Quality badges from the file
+
+do {
+    func v(_ codec: String, _ tag: String = "", w: Int, h: Int, _ t: ProbedFile.Transfer, dv: Int? = nil, compat: Int? = nil) -> ProbedFile.Video {
+        ProbedFile.Video(codec: codec, tag: tag, width: w, height: h, transfer: t, dvProfile: dv, dvCompatibility: compat)
+    }
+    let mkv = "matroska,webm", mp4 = "mov,mp4,m4a,3gp,3g2,mj2"
+    let truehd8 = ProbedFile.Audio(codec: "truehd", channels: 8, profile: nil)
+    let eac3 = ProbedFile.Audio(codec: "eac3", channels: 6, profile: nil)
+    let aac = ProbedFile.Audio(codec: "aac", channels: 2, profile: nil)
+    let p8 = ProbedFile(container: mkv, duration: 7200, size: 1, video: v("hevc", w: 3840, h: 2160, .pq, dv: 8, compat: 1), audio: [truehd8])
+    check(p8.badges(description: "TrueHD Atmos 7.1", hardwareAV1: true) == ["4K", "Dolby Vision", "Dolby Atmos"], "4K DV Atmos: \(p8.badges(description: "TrueHD Atmos 7.1", hardwareAV1: true))")
+    check(p8.badges(description: "", hardwareAV1: true) == ["4K", "Dolby Vision", "7.1"], "no Atmos claim: 7.1")
+    let p7 = ProbedFile(container: mkv, duration: 7200, size: 1, video: v("hevc", w: 3840, h: 2160, .pq, dv: 7, compat: 6), audio: [truehd8])
+    check(p7.badges(description: "", hardwareAV1: true) == ["4K", "HDR10", "7.1"], "DV profile 7 played as its HDR10 picture: \(p7.badges(description: "", hardwareAV1: true))")
+    let hdr10plus = ProbedFile(container: mkv, duration: 7200, size: 1, video: v("hevc", w: 3840, h: 1600, .pq), audio: [eac3])
+    check(hdr10plus.badges(description: "2160p HDR10+ DDP5.1 Atmos", hardwareAV1: true) == ["4K", "HDR10+", "Dolby Atmos"], "HDR10+ and Atmos lifted by the description")
+    let sdr = ProbedFile(container: mp4, duration: 7200, size: 1, video: v("h264", "avc1", w: 1920, h: 1080, .sdr), audio: [aac])
+    check(sdr.badges(description: "4K HDR Atmos", hardwareAV1: true) == ["1080p"], "an SDR stereo 1080p file claims nothing extra")
+    let p5mp4 = ProbedFile(container: mp4, duration: 7200, size: 1, video: v("hevc", "dvh1", w: 3840, h: 2160, .unknown, dv: 5, compat: 0), audio: [eac3])
+    check(p5mp4.badges(description: "", hardwareAV1: true) == ["4K", "Dolby Vision", "5.1"], "DV profile 5 in MP4 shows as Dolby Vision")
+    let hlg = ProbedFile(container: mkv, duration: 7200, size: 1, video: v("hevc", w: 1920, h: 1080, .hlg), audio: [])
+    check(hlg.badges(description: "", hardwareAV1: true) == ["1080p", "HLG"], "HLG")
+}
+
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

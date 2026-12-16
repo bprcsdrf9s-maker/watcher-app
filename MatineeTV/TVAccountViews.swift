@@ -184,7 +184,7 @@ struct TVSettingsView: View {
                 }
                 Text(model.email ?? (model.usesWatcherAccount ? "Watcher account" : "Stremio account"))
                     .font(.callout).foregroundStyle(.secondary)
-                Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")")
+                Text(AppInfo.versionLine)
                     .font(.caption).foregroundStyle(.tertiary)
             }
             .frame(width: 520)
@@ -202,7 +202,7 @@ struct TVSettingsView: View {
                     Button("Sign Out", role: .destructive) { confirmSignOut = true }
                 }
                 Section {
-                    TMDBAttribution()
+                    NavigationLink("About Watcher") { TVAboutView() }
                 } footer: {
                     Text("Recommendations use TMDB. Press and hold a title and choose Not Interested to stop seeing it.")
                 }

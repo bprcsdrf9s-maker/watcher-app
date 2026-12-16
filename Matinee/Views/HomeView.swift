@@ -107,7 +107,7 @@ struct HomeView: View {
         let index = items.firstIndex(where: { $0.id == featuredID }) ?? 0
         return VStack(spacing: 0) {
             HStack(spacing: 7) {
-                Image(systemName: "play.fill").foregroundStyle(Theme.accent)
+                WatcherMark(size: 19, glow: false)
                 Text("Watcher").font(.title2.bold()).tracking(-0.7)
                 Spacer()
                 ProfileButton(size: 44)
@@ -135,14 +135,16 @@ struct HomeView: View {
                     }
                 }
             } else if home.loading || recs.loading {
-                RoundedRectangle(cornerRadius: 18).fill(Theme.card)
-                    .frame(height: 225).padding(sizing.hPad)
+                Shimmer()
+                    .frame(height: 225)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .padding(sizing.hPad)
                     .accessibilityLabel("Loading featured titles")
             }
         }
         .background {
             if !items.isEmpty {
-                WatcherBackdrop(meta: items[index])
+                WatcherBackdrop(meta: items[index], drifts: true)
                     .ignoresSafeArea(edges: .top)
                     .id(items[index].id).transition(.opacity)
             }
@@ -252,6 +254,7 @@ struct HeroBanner: View {
                     .frame(maxWidth: .infinity, minHeight: 48)
                     .foregroundStyle(.black).background(.white, in: Capsule())
             }
+            .simultaneousGesture(TapGesture().onEnded { main.action.autoplays ? Haptics.play() : Haptics.tap() })
             .accessibilityHint(meta.name)
             Button { model.toggleLibrary(LibrarySeed(meta)) } label: {
                 Image(systemName: saved ? "checkmark" : "plus").watcherGlass()

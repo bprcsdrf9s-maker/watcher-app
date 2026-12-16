@@ -13,6 +13,8 @@ struct DetailView: View {
     @State private var meta: MetaItem?
     @State private var loaded = false
     @State private var season = 1
+    /// "4K", "Dolby Vision", "Dolby Atmos": read from the file Play would choose.
+    @State private var badges: [String] = []
     @State private var target: StreamTarget?
     @State private var quick: StreamTarget?
     @State private var restart = false
@@ -21,6 +23,7 @@ struct DetailView: View {
         guard kickoff == nil, !choice.meta.startsLater else { return }
         // Whatever starts now replaces an Instant Play that was waiting on Check Again.
         waitingForSchedule = false
+        Haptics.play()
         restart = fromStart
         if Pref.manual || choice.video?.isUpcoming == true { target = choice }
         else { quick = choice }
@@ -201,6 +204,7 @@ struct DetailView: View {
                          logoHeight: sizing.regular ? 108 : 80, centered: centered)
                 .frame(maxWidth: sizing.regular ? 420 : 300, alignment: centered ? .center : .leading)
             metaLine
+            if !badges.isEmpty { QualityBadges(badges: badges) }
             if let kickoff {
                 Label("Starts \(kickoff.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute()))",
                       systemImage: "clock")
@@ -215,6 +219,25 @@ struct DetailView: View {
         .padding(.bottom, 16)
         .frame(maxWidth: .infinity, minHeight: sizing.regular ? 450 : 430, alignment: centered ? .bottom : .bottomLeading)
         .background { WatcherBackdrop(meta: current) }
+        .animation(.easeOut(duration: 0.25), value: badges)
+        .task(id: badgeKey) { await loadBadges() }
+    }
+
+    /// The video Play would start, once the page knows it (a movie, or the episode to continue).
+    private var badgeKey: String? {
+        guard loaded, !current.isLive, !current.isSportsEvent, kickoff == nil,
+              !current.hasEpisodes || resumeVideo != nil else { return nil }
+        return primaryTarget.videoId
+    }
+
+    private func loadBadges() async {
+        guard badgeKey != nil else { badges = []; return }
+        // After the page itself has settled.
+        try? await Task.sleep(for: .milliseconds(600))
+        guard !Task.isCancelled else { return }
+        let found = await TitleQuality.shared.badges(for: primaryTarget, addons: model.addons)
+        guard !Task.isCancelled else { return }
+        badges = found
     }
 
     /// "2026 • Adventure • 1 Season".
@@ -340,7 +363,10 @@ struct DetailView: View {
             let shown = current.shownSeason(season)
             if current.seasons.count > 1 {
                 Menu {
-                    Picker("Season", selection: Binding(get: { shown }, set: { s in withAnimation(.snappy) { season = s } })) {
+                    Picker("Season", selection: Binding(get: { shown }, set: { s in
+                        Haptics.select()
+                        withAnimation(.snappy) { season = s }
+                    })) {
                         ForEach(current.seasons, id: \.self) { Text(current.seasonName($0)).tag($0) }
                     }
                 } label: {

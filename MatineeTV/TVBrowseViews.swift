@@ -134,7 +134,10 @@ struct TVDiscoverView: View {
                 } else {
                     filters
                     TVPosterGrid(items: items, onLastAppear: { Task { await loadMore() } })
-                    if loading {
+                    if loading && items.isEmpty {
+                        ShimmerGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 40), count: 6), count: 12)
+                            .padding(.horizontal, 80)
+                    } else if loading {
                         ProgressView().frame(maxWidth: .infinity).padding(30)
                     } else if items.isEmpty && reachedEnd {
                         EmptyStateView(symbol: "film.stack", title: "Nothing here",

@@ -157,6 +157,8 @@ struct TVPosterRow: View {
 struct TVBackdrop: View {
     let meta: MetaItem?
     var dim: Double = 0.55
+    /// The Home banner's art drifts slowly; other pages' stays still.
+    var drifts = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -164,6 +166,8 @@ struct TVBackdrop: View {
             Theme.background
             if let meta {
                 RemoteImage(url: meta.backdrop ?? meta.poster, fallback: meta.poster)
+                    .slowDrift(drifts)
+                    .clipped()
                     .id(meta.id)
                     .transition(.opacity)
                     .overlay {

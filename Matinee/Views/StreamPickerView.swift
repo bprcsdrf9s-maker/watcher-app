@@ -132,8 +132,8 @@ struct StreamPickerView: View {
     @ViewBuilder
     private func menu(for stream: StreamItem) -> some View {
         if stream.playURL != nil {
-            Button { play(stream, engine: .apple) } label: { Label("Play with Apple Player", systemImage: "play.rectangle") }
-            Button { play(stream, engine: .mpv) } label: { Label("Play with mpv", systemImage: "play.square.stack") }
+            Button { play(stream, engine: .apple) } label: { Label("Play with Apple Engine", systemImage: "play.rectangle") }
+            Button { play(stream, engine: .mpv) } label: { Label("Play with Universal Engine", systemImage: "play.square.stack") }
             Divider()
             Button { openExternal(stream, scheme: .infuse) } label: { Label("Open in Infuse", systemImage: "arrow.up.forward.app") }
             Button { openExternal(stream, scheme: .vlc) } label: { Label("Open in VLC", systemImage: "arrow.up.forward.app") }
