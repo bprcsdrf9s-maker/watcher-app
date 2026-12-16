@@ -9,7 +9,7 @@ struct TVCastRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Cast & Crew")
-                .font(.title3.weight(.semibold))
+                .font(.watcher(.title3, .semibold))
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 40) {
                     ForEach(people) { person in
@@ -71,7 +71,7 @@ struct TVPersonPhoto: View {
             .fill(LinearGradient(colors: [Color(white: 0.24), Color(white: 0.12)], startPoint: .top, endPoint: .bottom))
             .overlay {
                 Text(initials)
-                    .font(.title.weight(.semibold))
+                    .font(.watcher(.title, .semibold))
                     .foregroundStyle(.secondary)
             }
             .overlay {
@@ -167,7 +167,7 @@ struct TVPersonView: View {
                     .sheet(isPresented: $showBio) {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 24) {
-                                Text(bio?.name ?? person.name).font(.title2.weight(.bold))
+                                Text(bio?.name ?? person.name).font(.watcher(.title2))
                                 Text(text).font(.body)
                             }
                             .frame(maxWidth: 1200, alignment: .leading)

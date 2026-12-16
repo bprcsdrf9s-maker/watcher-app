@@ -400,5 +400,39 @@ do {
     check(hlg.badges(description: "", hardwareAV1: true) == ["1080p", "HLG"], "HLG")
 }
 
+// MARK: New Episode ribbons, alerts and trailers
+
+do {
+    let now = Date()
+    func day(_ n: Double) -> String { iso(now.addingTimeInterval(n * 86_400)) }
+    let weekly = meta(["id": "tt50", "type": "series", "name": "Weekly",
+                       "videos": [["id": "tt50:2:1", "season": 2, "episode": 1, "released": day(-30)],
+                                  ["id": "tt50:2:5", "season": 2, "episode": 5, "released": day(-2)],
+                                  ["id": "tt50:2:6", "season": 2, "episode": 6, "released": day(5)],
+                                  ["id": "tt50:0:1", "season": 0, "episode": 1, "released": day(-1)]]])
+    check(weekly.freshEpisodeLabel(now: now) == "New Episode", "an episode 2 days old: New Episode")
+    check(weekly.newestReleasedEpisode(now: now)?.id == "tt50:2:5", "newest out: not the special, not next week's")
+    let premiere = meta(["id": "tt51", "type": "series", "name": "Back",
+                         "videos": [["id": "tt51:1:8", "season": 1, "episode": 8, "released": day(-400)],
+                                    ["id": "tt51:3:1", "season": 3, "episode": 1, "released": day(-1)],
+                                    ["id": "tt51:3:2", "season": 3, "episode": 2, "released": day(-1)]]])
+    check(premiere.freshEpisodeLabel(now: now) == "New Season", "season 3 dropped yesterday: New Season")
+    let brandNew = meta(["id": "tt52", "type": "series", "name": "Pilot",
+                         "videos": [["id": "tt52:1:1", "season": 1, "episode": 1, "released": day(-1)]]])
+    check(brandNew.freshEpisodeLabel(now: now) == "New Episode", "a new show's first episode isn't a new season")
+    let old = meta(["id": "tt53", "type": "series", "name": "Old",
+                    "videos": [["id": "tt53:1:1", "season": 1, "episode": 1, "released": day(-20)]]])
+    check(old.freshEpisodeLabel(now: now) == nil, "nothing this week: no ribbon")
+    let movie = meta(["id": "tt54", "type": "movie", "name": "Film", "released": day(-1)])
+    check(movie.freshEpisodeLabel(now: now) == nil, "movies never get the ribbon")
+
+    let trailers = meta(["id": "tt55", "type": "movie", "name": "T",
+                         "trailerStreams": [["title": "Trailer", "ytId": "dQw4w9WgXcQ"]],
+                         "trailers": [["source": "dQw4w9WgXcQ", "type": "Trailer"],
+                                      ["source": "abcdefghijk", "type": "Clip"],
+                                      ["source": "bad id", "type": "Trailer"]]])
+    check(trailers.trailerIds == ["dQw4w9WgXcQ"], "trailer ids: deduped, clips and bad ids left out, got \(trailers.trailerIds)")
+}
+
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

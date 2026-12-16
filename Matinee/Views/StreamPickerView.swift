@@ -103,7 +103,11 @@ struct StreamPickerView: View {
                             && streams.groups.allSatisfy({ streams.visible($0, showAll: showAll).isEmpty }) {
                     EmptyStateView(symbol: "film.stack", title: "No working streams",
                                    message: showAll ? "Your addons didn't return anything for this one."
-                                                    : "Nothing that plays right away. Try again later, or show the hidden streams.")
+                                                    : "Nothing that plays right away. Try again later, or show the hidden streams.",
+                                   actionTitle: !showAll && streams.hiddenCount(showAll: false) > 0 ? "Show Hidden Streams" : nil) {
+                        withAnimation { revealAll = true }
+                    }
+                    .listRowBackground(Color.clear)
                 }
             }
             .listStyle(.insetGrouped)
@@ -125,6 +129,8 @@ struct StreamPickerView: View {
         }
         .onAppear { resume = !restart && resumeDefault }
         .task {
+            // The list Play or the title page fetched a moment ago, when there is one.
+            streams = StreamPrefetch.shared.model(for: target, addons: model.addons)
             await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId)
         }
     }
@@ -140,6 +146,15 @@ struct StreamPickerView: View {
             Button {
                 UIPasteboard.general.url = stream.playURL
             } label: { Label("Copy Link", systemImage: "link") }
+            if !target.meta.isLive, target.video?.isUpcoming != true {
+                Divider()
+                Button {
+                    Downloads.shared.start(stream, for: target, model: model)
+                } label: {
+                    let size = DownloadFiles.listedBytes(stream).map { " (\(ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)))" } ?? ""
+                    Label("Download\(size)", systemImage: "arrow.down.circle")
+                }
+            }
         } else if let url = stream.openURL {
             Button { openURL(url) } label: { Label("Open", systemImage: "safari") }
         }

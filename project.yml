@@ -15,7 +15,7 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.1"
+    MARKETING_VERSION: "1.2"
     CURRENT_PROJECT_VERSION: "1"
 
 targets:
@@ -50,7 +50,9 @@ targets:
           UIColorName: LaunchBackground
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
-        UIBackgroundModes: [audio]
+        UIBackgroundModes: [audio, fetch]
+        BGTaskSchedulerPermittedIdentifiers: [com.daniel.matinee.newEpisodes]
+        UIAppFonts: [InterDisplay-SemiBold.otf, InterDisplay-Bold.otf, InterDisplay-ExtraBold.otf]
         UIStatusBarStyle: UIStatusBarStyleLightContent
         UIViewControllerBasedStatusBarAppearance: true
         UISupportedInterfaceOrientations:
@@ -78,6 +80,7 @@ targets:
       - path: Matinee/Player
         excludes: ["MPVPlayerViewController.swift"]
       - path: Matinee/Views/SharedComponents.swift
+      - path: Matinee/Fonts
       - path: MatineeTV
     dependencies:
       - package: MPVKit
@@ -102,6 +105,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UIRequiredDeviceCapabilities: [arm64]
         UIUserInterfaceStyle: Dark
+        UIAppFonts: [InterDisplay-SemiBold.otf, InterDisplay-Bold.otf, InterDisplay-ExtraBold.otf]
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         NSAppTransportSecurity:

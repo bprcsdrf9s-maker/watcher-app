@@ -108,7 +108,7 @@ struct TVProfileEditorView: View {
             .padding(.top, 80)
 
             VStack(alignment: .leading, spacing: 30) {
-                Text("Choose an Avatar").font(.title3.weight(.semibold))
+                Text("Choose an Avatar").font(.watcher(.title3, .semibold))
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(150), spacing: 44), count: 4), spacing: 44) {
                     ForEach(Avatar.all.indices, id: \.self) { i in
                         Button { avatar = i } label: {

@@ -135,24 +135,47 @@ enum BadStreams {
     private static let key = "streams.bad"
     private static let lifetime: TimeInterval = 7 * 24 * 3600
 
+    /// Read once, then kept in memory: stream ranking asks about every stream several times.
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var memory: [String: Date]?
+
     private static func load() -> [String: Date] {
-        let raw = UserDefaults.standard.dictionary(forKey: key) as? [String: Date] ?? [:]
+        lock.lock()
+        defer { lock.unlock() }
+        if let memory { return memory }
         let now = Date()
-        return raw.filter { now.timeIntervalSince($0.value) < lifetime }
+        let raw = UserDefaults.standard.dictionary(forKey: key) as? [String: Date] ?? [:]
+        let fresh = raw.filter { now.timeIntervalSince($0.value) < lifetime }
+        memory = fresh
+        return fresh
     }
 
-    static func isBad(_ url: URL) -> Bool { load()[url.absoluteString] != nil }
+    private static func store(_ all: [String: Date]?) {
+        lock.lock()
+        memory = all
+        lock.unlock()
+        if let all { UserDefaults.standard.set(all, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+    }
+
+    static func isBad(_ url: URL) -> Bool {
+        guard let at = load()[url.absoluteString] else { return false }
+        return Date().timeIntervalSince(at) < lifetime
+    }
 
     static func mark(_ url: URL) {
         guard !url.isFileURL else { return }
-        var all = load()
-        all[url.absoluteString] = Date()
-        UserDefaults.standard.set(all, forKey: key)
+        let now = Date()
+        var all = load().filter { now.timeIntervalSince($0.value) < lifetime }
+        all[url.absoluteString] = now
+        store(all)
     }
 
-    static var count: Int { load().count }
+    static var count: Int {
+        let now = Date()
+        return load().filter { now.timeIntervalSince($0.value) < lifetime }.count
+    }
 
-    static func clear() { UserDefaults.standard.removeObject(forKey: key) }
+    static func clear() { store(nil) }
 }
 
 /// Resume points kept on this device: for local files, when progress sync is off, and for a close

@@ -209,7 +209,8 @@ final class TitleQuality {
         if let done = known[key] { return done }
         if let task = running[key] { return await task.value }
         let task = Task { () -> [String] in
-            let streams = StreamsModel()
+            // Shared with Play: the streams looked up here are the ones Play starts from.
+            let streams = StreamPrefetch.shared.model(for: target, addons: addons)
             await streams.load(addons: addons, type: target.meta.type, videoId: target.videoId)
             // Only the leading file (and the next one if it turns out dead): the one Play would choose.
             await UpNext.checkFiles(target, streams: streams, upTo: 8, count: 1)

@@ -26,7 +26,7 @@ struct TVSignInView: View {
                     stremioCode
                 } else {
                     Text(mode == .create ? "All you need is an email and a password." : "Welcome back.")
-                        .font(.title3.weight(.semibold))
+                        .font(.watcher(.title3, .semibold))
                     Text("My List, Continue Watching and your progress follow your Watcher account to every device. Tip: type with your iPhone when the keyboard appears.")
                         .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
@@ -42,7 +42,7 @@ struct TVSignInView: View {
                 .pickerStyle(.segmented)
                 .onChange(of: mode) { error = nil }
                 Text(mode == .stremio ? "Or sign in to Stremio with email" : mode == .create ? "Create your Watcher account" : "Sign in to Watcher")
-                    .font(.title3.weight(.semibold))
+                    .font(.watcher(.title3, .semibold))
                 TextField("Email", text: $email)
                     .textContentType(.username)
                     .keyboardType(.emailAddress)
@@ -83,7 +83,7 @@ struct TVSignInView: View {
 
     @ViewBuilder private var stremioCode: some View {
                 Text("Scan with your phone to sign in")
-                    .font(.title3.weight(.semibold))
+                    .font(.watcher(.title3, .semibold))
 
                 Group {
                     if let code {
@@ -180,7 +180,7 @@ struct TVSettingsView: View {
             VStack(alignment: .leading, spacing: 20) {
                 if let profile = model.activeProfile {
                     ProfileAvatar(avatar: profile.avatar, size: 160)
-                    Text(profile.name).font(.title.weight(.bold))
+                    Text(profile.name).font(.watcher(.title))
                 }
                 Text(model.email ?? (model.usesWatcherAccount ? "Watcher account" : "Stremio account"))
                     .font(.callout).foregroundStyle(.secondary)

@@ -5,23 +5,31 @@ import UIKit
 
 struct RemoteImage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
     let url: URL?
     var contentMode: ContentMode = .fill
     var placeholderText: String? = nil
     /// Tried when `url` fails to load.
     var fallback: URL? = nil
 
+    /// The decoded image and the address it came from (a reused view never shows the last title's art).
+    @State private var loaded: UIImage?
+    @State private var loadedURL: URL?
+    @State private var failedURL: URL?
+    /// The decode size, from the size the image is shown at. Only ever grows.
+    @State private var pixels = 0
+
     var body: some View {
-        AsyncImage(url: url, transaction: Transaction(animation: reduceMotion ? nil : .easeOut(duration: 0.25))) { phase in
-            switch phase {
-            case let .success(image):
-                image.resizable().aspectRatio(contentMode: contentMode)
-            case .failure where fallback != nil:
+        let shown = loadedURL == url ? loaded : nil
+        Group {
+            if let image = shown ?? url.flatMap({ ImagePipeline.shared.cached($0) }) {
+                Image(uiImage: image).resizable().aspectRatio(contentMode: contentMode)
+            } else if url != nil, failedURL == url, let fallback {
                 RemoteImage(url: fallback, contentMode: contentMode, placeholderText: placeholderText)
-            case .empty where url != nil:
+            } else if url != nil, failedURL != url {
                 // Still loading: a soft shimmer, not a grey box with the title in it.
                 Shimmer()
-            default:
+            } else {
                 ZStack {
                     LinearGradient(colors: [Color(white: 0.16), Color(white: 0.1)], startPoint: .top, endPoint: .bottom)
                     if let placeholderText {
@@ -33,6 +41,51 @@ struct RemoteImage: View {
                     }
                 }
             }
+        }
+        .onGeometryChange(for: CGFloat.self, of: { max($0.size.width, $0.size.height) }) { side in
+            let wanted = ImagePipeline.bucket(side * displayScale)
+            if side > 0, wanted > pixels { pixels = wanted }
+        }
+        .task(id: LoadKey(url: url, pixels: pixels)) { await load() }
+    }
+
+    private struct LoadKey: Equatable { let url: URL?; let pixels: Int }
+
+    #if os(tvOS)
+    private static let defaultPixels = 1280
+    #else
+    private static let defaultPixels = 900
+    #endif
+
+    private func load() async {
+        guard let url else { return }
+        if loadedURL != url { loaded = nil; loadedURL = nil }
+        var pixels = self.pixels
+        if pixels == 0 {
+            // The shown size normally arrives first (and restarts this); if it doesn't, a sensible size.
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled else { return }
+            pixels = Self.defaultPixels
+        }
+        // A sharp enough copy already in memory: no work at all.
+        if let exact = ImagePipeline.shared.cached(url, maxPixel: pixels) {
+            loaded = exact
+            loadedURL = url
+            if failedURL == url { failedURL = nil }
+            return
+        }
+        let wasShowing = ImagePipeline.shared.cached(url) != nil
+        let image = await ImagePipeline.shared.image(url, maxPixel: pixels)
+        guard !Task.isCancelled, url == self.url else { return }
+        if let image {
+            // Fades in only when there was nothing there before.
+            withAnimation(wasShowing || reduceMotion ? nil : .easeOut(duration: 0.25)) {
+                loaded = image
+                loadedURL = url
+                failedURL = nil
+            }
+        } else if loaded == nil {
+            failedURL = url
         }
     }
 }
@@ -114,6 +167,52 @@ struct QualityBadges: View {
     }
 }
 
+/// "PG-13", "TV-MA": the age rating in a small box, as the streaming apps show it.
+struct RatingBadge: View {
+    let rating: String
+    #if os(tvOS)
+    private let font = Font.caption.weight(.semibold)
+    #else
+    private let font = Font.caption2.weight(.semibold)
+    #endif
+
+    var body: some View {
+        Text(rating)
+            .font(font)
+            .foregroundStyle(.white.opacity(0.92))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1.5)
+            .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(.white.opacity(0.4), lineWidth: 1))
+            .fixedSize()
+            .accessibilityLabel("Rated \(rating)")
+    }
+}
+
+/// "NEW EPISODE" across the bottom of a show's poster.
+struct NewEpisodeRibbon: View {
+    let text: String
+    #if os(tvOS)
+    private let font = Font.system(size: 19, weight: .heavy)
+    #else
+    private let font = Font.system(size: 9.5, weight: .heavy)
+    #endif
+
+    var body: some View {
+        Text(text.uppercased())
+            .font(font)
+            .tracking(0.5)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .foregroundStyle(Theme.onAccent)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Theme.accent, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
+            .accessibilityLabel(text)
+    }
+}
+
 struct WatchedBadge: View {
     var body: some View {
         Image(systemName: "checkmark")
@@ -142,17 +241,99 @@ struct ProgressLine: View {
 
 // MARK: - Misc
 
+/// A designed screen for "nothing here": the symbol in a soft gold ring, a short title, what to do next,
+/// and, when there's something to do, a button for it.
 struct EmptyStateView: View {
     let symbol: String
     let title: String
     let message: String
+    var actionTitle: String? = nil
+    var action: (() -> Void)? = nil
+
+    #if os(tvOS)
+    private let ring: CGFloat = 150, glyph: CGFloat = 54, textWidth: CGFloat = 760
+    #else
+    private let ring: CGFloat = 88, glyph: CGFloat = 32, textWidth: CGFloat = 330
+    #endif
 
     var body: some View {
-        ContentUnavailableView {
-            Label(title, systemImage: symbol)
-        } description: {
+        VStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(RadialGradient(colors: [Theme.accent.opacity(0.22), Theme.accent.opacity(0.02)],
+                                         center: .center, startRadius: 0, endRadius: ring * 0.6))
+                Circle().strokeBorder(Theme.accent.opacity(0.35), lineWidth: 1)
+                Image(systemName: symbol)
+                    .font(.system(size: glyph, weight: .semibold))
+                    .foregroundStyle(LinearGradient(colors: [Color(red: 1.0, green: 0.86, blue: 0.56), Theme.accent],
+                                                    startPoint: .top, endPoint: .bottom))
+            }
+            .frame(width: ring, height: ring)
+            .padding(.bottom, 6)
+            .accessibilityHidden(true)
+
+            Text(title)
+                .font(.watcher(.title3))
+                .multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
             Text(message)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: textWidth)
+            if let actionTitle, let action {
+                Button(actionTitle, action: action)
+                    .font(.headline)
+                    #if os(iOS)
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .tint(.white)
+                    .foregroundStyle(.black)
+                    .controlSize(.large)
+                    #endif
+                    .padding(.top, 8)
+            }
         }
+        .padding(.vertical, 36)
+        .padding(.horizontal, 24)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// "You're offline" across the top while there's no connection; "Back online" for a moment after.
+struct OfflineBanner: View {
+    @State private var connectivity = Connectivity.shared
+    @State private var showBack = false
+
+    var body: some View {
+        Group {
+            if connectivity.offline {
+                label("You're offline", symbol: "wifi.slash", tint: .orange)
+            } else if showBack {
+                label("Back online", symbol: "wifi", tint: .green)
+            }
+        }
+        .onChange(of: connectivity.offline) { _, offline in
+            guard !offline else { showBack = false; return }
+            withAnimation { showBack = true }
+            Task {
+                try? await Task.sleep(for: .seconds(2.5))
+                withAnimation { showBack = false }
+            }
+        }
+    }
+
+    private func label(_ text: String, symbol: String, tint: Color) -> some View {
+        Label(text, systemImage: symbol)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16).padding(.vertical, 9)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(tint.opacity(0.5), lineWidth: 1))
+            .padding(.top, 6)
+            .transition(.move(edge: .top).combined(with: .opacity))
+            .accessibilityAddTraits(.updatesFrequently)
     }
 }
 
@@ -276,15 +457,18 @@ struct QuickLaunch: View {
     @Environment(AppModel.self) private var model
     @Environment(\.watcherTabVisible) private var visible
     @Environment(\.scenePhase) private var phase
-    @State private var streams = StreamsModel()
     @State private var completed = false
+
+    /// The video's stream list: the one the title page already fetched (for its quality badges) when it's
+    /// recent, so Play starts from it.
+    private var streams: StreamsModel { StreamPrefetch.shared.model(for: target, addons: model.addons) }
 
     var body: some View {
         ZStack {
             Theme.background.opacity(0.94).ignoresSafeArea()
             VStack(spacing: 20) {
                 ProgressView().tint(Theme.accent)
-                Text(target.meta.name).font(.title3.bold()).lineLimit(2)
+                Text(target.meta.name).font(.watcher(.title3)).lineLimit(2)
                 if let episode = target.subtitle { Text(episode).font(.headline).lineLimit(2) }
                 Text(target.meta.isLive ? "Connecting…" : (target.video == nil
                      ? "Getting your movie ready…" : "Getting your episode ready…"))
@@ -304,6 +488,7 @@ struct QuickLaunch: View {
             Task { await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId) }
         }
         .task {
+            let streams = streams
             let account = model.currentAccount
             let top = BestStream.targetHeight
             for step in 0..<120 {
@@ -338,7 +523,7 @@ struct QuickLaunch: View {
             finish(cancel)
             PlayerPresenter.shared.play(request)
             guard !streams.allLoaded else { return }
-            let streams = streams, target = target, model = model, restart = restart, first = request
+            let target = target, model = model, restart = restart, first = request
             Task { @MainActor in
                 // Each provider that answers later re-ranks the backups for this playback, one at a time.
                 var answered = streams.groups.filter { !$0.loading }.count
@@ -410,7 +595,7 @@ struct WatcherTitle: View {
     }
 
     private var name: some View {
-        Text(meta.name).font(.system(size: size, weight: .heavy))
+        Text(meta.name).font(.watcher(size: size, .heavy)).tracking(-size * 0.015)
             .multilineTextAlignment(centered ? .center : .leading)
             .foregroundStyle(.white)
             .lineLimit(2).minimumScaleFactor(0.62)
@@ -421,17 +606,22 @@ struct WatcherBackdrop: View {
     let meta: MetaItem
     /// The Home banner's art drifts slowly; a title page's stays still.
     var drifts = false
+    /// The color the art fades into: a title page's artwork color, or Watcher's background.
+    var base: Color = Theme.background
+    /// A trailer playing over the art (title pages and the Home banner on iPhone and iPad).
+    var trailer: AnyView? = nil
     var body: some View {
-        Theme.background
+        base
             .overlay { RemoteImage(url: meta.backdrop ?? meta.poster, fallback: meta.poster).slowDrift(drifts) }
+            .overlay { trailer }
             .clipped()
             .overlay {
                 LinearGradient(stops: [
                     .init(color: .black.opacity(0.58), location: 0),
                     .init(color: .clear, location: 0.27),
-                    .init(color: Theme.background.opacity(0.20), location: 0.46),
-                    .init(color: Theme.background.opacity(0.9), location: 0.87),
-                    .init(color: Theme.background, location: 1)
+                    .init(color: base.opacity(0.20), location: 0.46),
+                    .init(color: base.opacity(0.9), location: 0.87),
+                    .init(color: base, location: 1)
                 ], startPoint: .top, endPoint: .bottom)
             }
             .accessibilityHidden(true)
@@ -633,7 +823,7 @@ struct LaunchReveal: View {
                     .scaleEffect(shown ? 1 : 0.72)
                     .opacity(shown ? 1 : 0)
                 Text("Watcher")
-                    .font(.system(size: textSize, weight: .semibold))
+                    .font(.watcher(size: textSize, .semibold))
                     .tracking(-textSize * 0.02)
                     .foregroundStyle(.white)
                     .opacity(shown ? 1 : 0)

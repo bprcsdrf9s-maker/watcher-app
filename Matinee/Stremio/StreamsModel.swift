@@ -55,3 +55,29 @@ final class StreamsModel {
         }
     }
 }
+
+/// Stream lists fetched in the last couple of minutes, shared by everything that asks for the same video: the
+/// title page's quality badges look up (and open) the streams Play would use, so pressing Play right after starts
+/// from that answer instead of asking every addon again.
+@MainActor
+final class StreamPrefetch {
+    static let shared = StreamPrefetch()
+
+    private var lists: [String: (model: StreamsModel, at: Date)] = [:]
+    /// Debrid links stay good well past this; addon answers rarely change within it.
+    private let lifetime: TimeInterval = 150
+
+    func model(for target: StreamTarget, addons: [AddonDescriptor]) -> StreamsModel {
+        let now = Date()
+        lists = lists.filter { now.timeIntervalSince($0.value.at) < lifetime }
+        let key = "\(target.meta.type)|\(target.videoId)|\(addons.map(\.transportUrl).joined(separator: ","))"
+        // An answer where every addon failed (offline a moment ago) is asked again.
+        if let found = lists[key], !(found.model.allLoaded && !found.model.groups.isEmpty
+                                     && found.model.groups.allSatisfy(\.failed)) {
+            return found.model
+        }
+        let fresh = StreamsModel()
+        lists[key] = (fresh, now)
+        return fresh
+    }
+}

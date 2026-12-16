@@ -9,7 +9,7 @@ struct TVWhatsNewView: View {
             VStack(alignment: .leading, spacing: 24) {
                 WatcherMark(size: 90)
                 Text("What's New in Watcher \(AppInfo.notesVersion)")
-                    .font(.title.bold())
+                    .font(.watcher(.title))
                 Button("Continue") { dismiss() }
                     .padding(.top, 30)
             }
@@ -53,7 +53,7 @@ struct TVAboutView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                     .shadow(color: .black.opacity(0.4), radius: 16, y: 8)
                     .accessibilityHidden(true)
-                Text("Watcher").font(.title.bold())
+                Text("Watcher").font(.watcher(.title))
                 Text(AppInfo.versionLine).font(.callout).foregroundStyle(.secondary)
             }
             .frame(width: 480, alignment: .leading)

@@ -60,7 +60,12 @@ struct SearchView: View {
                     .padding(.top, 150)
                     .allowsHitTesting(false)
             } else if typing && results.isEmpty {
-                ContentUnavailableView.search(text: trimmed)
+                EmptyStateView(symbol: Connectivity.shared.offline ? "wifi.slash" : "magnifyingglass",
+                               title: Connectivity.shared.offline ? "You're offline" : "No results for “\(trimmed)”",
+                               message: Connectivity.shared.offline
+                                   ? "Search needs a connection. Your downloads are in Profile."
+                                   : "Check the spelling, or try the title's original name.")
+                    .padding(.top, 120)
             }
         }
         .background(Theme.background)
@@ -151,13 +156,10 @@ struct LibraryView: View {
                 EmptyStateView(symbol: "plus", title: "Nothing saved yet",
                                message: "Tap + on any movie or series to save it here.")
             } else if items.isEmpty && !model.savedLibrary.isEmpty {
-                ContentUnavailableView {
-                    Label("Nothing in \(Format.typeName(activeFilter))", systemImage: "line.3.horizontal.decrease.circle")
-                } description: {
-                    Text("Your other saved titles are under All Types.")
-                } actions: {
-                    Button("Clear Filter") { filter = "all" }
-                }
+                EmptyStateView(symbol: "line.3.horizontal.decrease.circle",
+                               title: "Nothing in \(Format.typeName(activeFilter))",
+                               message: "Your other saved titles are under All Types.",
+                               actionTitle: "Clear Filter") { filter = "all" }
             }
         }
         .onChange(of: types) {

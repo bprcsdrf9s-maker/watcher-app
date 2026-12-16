@@ -70,11 +70,13 @@ struct PosterCard: View {
                     ProgressLine(value: progress)
                         .padding(.horizontal, 6)
                         .padding(.bottom, 6)
+                } else if let fresh = TitleDetails.shared.freshEpisodeLabel(for: meta) {
+                    NewEpisodeRibbon(text: fresh).padding(.bottom, 6).padding(.horizontal, 4)
                 }
             }
             .contentShape(Rectangle())
             .accessibilityElement()
-            .accessibilityLabel(meta.name)
+            .accessibilityLabel(TitleDetails.shared.freshEpisodeLabel(for: meta).map { "\(meta.name), \($0)" } ?? meta.name)
     }
 }
 
@@ -94,7 +96,7 @@ struct RowHeader: View {
     var body: some View {
         HStack(alignment: .center) {
             Text(title)
-                .font(.title3.bold())
+                .font(.watcher(.title3))
                 .lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
@@ -196,7 +198,7 @@ struct OptionSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(title)
-                .font(.title3.weight(.semibold))
+                .font(.watcher(.title3, .semibold))
                 .padding(.horizontal, 16)
                 .padding(.top, 24)
                 .padding(.bottom, 12)

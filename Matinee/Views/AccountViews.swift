@@ -49,7 +49,7 @@ struct SignInView: View {
                             .font(.system(size: 54))
                             .foregroundStyle(Theme.accent)
                         Text("Watcher").font(.system(size: 40, weight: .heavy))
-                        Text(title).font(.title3.weight(.semibold))
+                        Text(title).font(.watcher(.title3, .semibold))
                         Text(subtitle)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
@@ -157,7 +157,7 @@ struct LinkCodeView: View {
 
     var body: some View {
         VStack(spacing: 18) {
-            Text("Sign in with a code").font(.title3.weight(.bold)).padding(.top, 24)
+            Text("Sign in with a code").font(.watcher(.title3)).padding(.top, 24)
             if let code {
                 Text(code.code)
                     .font(.system(size: 44, weight: .heavy, design: .monospaced))
@@ -222,6 +222,7 @@ struct LinkCodeView: View {
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var confirmSignOut = false
+    @AppStorage(TrailerSource.enabledKey) private var previews = true
 
     var body: some View {
         Form {
@@ -230,7 +231,7 @@ struct SettingsView: View {
                     VStack(spacing: 6) {
                         ProfileAvatar(avatar: profile.avatar, size: 92)
                             .padding(.bottom, 4)
-                        Text(profile.name).font(.title2.bold())
+                        Text(profile.name).font(.watcher(.title2))
                         Text(model.email ?? (model.usesWatcherAccount ? "Watcher account" : "Stremio account"))
                             .font(.footnote).foregroundStyle(.secondary)
                         Button("Switch Profile") { model.choosingProfile = true }
@@ -244,6 +245,23 @@ struct SettingsView: View {
                 } else {
                     Button("Switch Profile") { model.choosingProfile = true }
                 }
+            }
+
+            Section {
+                NavigationLink(value: Route.downloads) {
+                    LabeledContent {
+                        let count = Downloads.shared.items.filter { $0.state == .done }.count
+                        if count > 0 { Text("\(count)") }
+                    } label: {
+                        Label("Downloads", systemImage: "arrow.down.circle")
+                    }
+                }
+                EpisodeAlertsToggle()
+                Toggle(isOn: $previews) {
+                    Label("Autoplay Previews", systemImage: "play.rectangle.on.rectangle")
+                }
+            } footer: {
+                Text("New Episode Alerts check the shows in My List a few times a day; iOS decides when, so an alert can come a few hours after release. Previews play trailers silently on title pages and the Home banner.")
             }
 
             BasicWatchOptions()

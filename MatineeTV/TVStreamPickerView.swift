@@ -30,6 +30,8 @@ struct TVStreamPickerView: View {
         .background { TVBackdrop(meta: target.meta, dim: 0.85) }
         .onAppear { resume = !restart && resumeDefault }
         .task {
+            // The list Play or the title page fetched a moment ago, when there is one.
+            streams = StreamPrefetch.shared.model(for: target, addons: model.addons)
             await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId)
         }
     }
@@ -45,7 +47,7 @@ struct TVStreamPickerView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .shadow(radius: 20)
             Text(target.meta.name)
-                .font(.title3.weight(.bold))
+                .font(.watcher(.title3))
                 .lineLimit(2)
             if let subtitle = target.subtitle {
                 Text(subtitle)

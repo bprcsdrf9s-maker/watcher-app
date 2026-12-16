@@ -220,6 +220,8 @@ final class NetworkStatus: @unchecked Sendable {
     private let monitor = NWPathMonitor()
     private let lock = NSLock()
     private var cellular = false
+    private var online = true
+    private var constrained = false
 
     private init() {
         monitor.pathUpdateHandler = { [weak self] path in
@@ -229,9 +231,17 @@ final class NetworkStatus: @unchecked Sendable {
             let onLocal = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
             let onCellular = onLocal ? (path.isExpensive && !path.usesInterfaceType(.wiredEthernet))
                                      : path.usesInterfaceType(.cellular)
+            let reachable = path.status == .satisfied
             self.lock.lock()
             self.cellular = onCellular
+            let changed = self.online != reachable
+            self.online = reachable
+            self.constrained = path.isConstrained
             self.lock.unlock()
+            if changed {
+                NotificationCenter.default.post(name: .watcherReachabilityChanged, object: nil,
+                                                userInfo: ["online": reachable])
+            }
         }
         monitor.start(queue: DispatchQueue(label: "matinee.network"))
     }
@@ -244,4 +254,23 @@ final class NetworkStatus: @unchecked Sendable {
         defer { lock.unlock() }
         return cellular
     }
+
+    /// Any network at all.
+    var isOnline: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return online
+    }
+
+    /// Low Data Mode is on for this network.
+    var isConstrained: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return constrained
+    }
+}
+
+extension Notification.Name {
+    /// Posted (on the network queue) when the device goes offline or comes back; userInfo["online"] is a Bool.
+    static let watcherReachabilityChanged = Notification.Name("watcher.reachabilityChanged")
 }

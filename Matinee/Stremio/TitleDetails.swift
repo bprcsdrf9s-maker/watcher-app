@@ -41,6 +41,7 @@ extension MetaItem {
         if m.cast.isEmpty { m.cast = other.cast }
         if m.popularity == nil { m.popularity = other.popularity }
         if m.defaultVideoId == nil { m.defaultVideoId = other.defaultVideoId }
+        if m.trailerIds.isEmpty { m.trailerIds = other.trailerIds }
         m.event = WatcherEvent.merged(m.event, other.event)
 
         if m.videos.isEmpty {
@@ -77,6 +78,8 @@ final class TitleDetails {
     static let shared = TitleDetails()
 
     private var details: [String: MetaItem] = [:]
+    /// "New Episode" / "New Season" for shows with an episode out this week, worked out when details arrive.
+    private var freshLabels: [String: String] = [:]
     private var inFlight: Set<String> = []
     /// Lookups that found nothing, and when. Tried again after `retryAfter`, so a title isn't stuck
     /// without its details (or a series without its episode list) for the rest of the session.
@@ -98,6 +101,30 @@ final class TitleDetails {
     }
 
     func isLookingUp(_ meta: MetaItem) -> Bool { inFlight.contains(key(meta)) }
+
+    /// The ribbon for a show's poster: "New Episode" or "New Season" when one came out in the last 7 days.
+    func freshEpisodeLabel(for meta: MetaItem) -> String? {
+        guard meta.type == "series" else { return nil }
+        return freshLabels[key(meta)]
+    }
+
+    /// Looks up the episode lists of these shows (a few at a time) so their posters can show New Episode.
+    func prefetchEpisodes(_ metas: [MetaItem], addons: [AddonDescriptor]) async {
+        let shows = metas.filter { $0.type == "series" && details[key($0)] == nil }.prefix(40)
+        guard !shows.isEmpty, !addons.isEmpty else { return }
+        var queue = Array(shows)
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<min(4, queue.count) {
+                let next = queue.removeFirst()
+                group.addTask { await self.ensure(next, addons: addons, episodes: true) }
+            }
+            while await group.next() != nil {
+                guard !Task.isCancelled, !queue.isEmpty else { continue }
+                let next = queue.removeFirst()
+                group.addTask { await self.ensure(next, addons: addons, episodes: true) }
+            }
+        }
+    }
 
     /// The lookup ran and found nothing for this title.
     func lookupFailed(_ meta: MetaItem) -> Bool { missing[key(meta)] != nil && !inFlight.contains(key(meta)) }
@@ -152,10 +179,11 @@ final class TitleDetails {
     private func remember(_ meta: MetaItem, as k: String) {
         if details[k] == nil { order.append(k) }
         details[k] = meta
+        freshLabels[k] = meta.freshEpisodeLabel()
         missing[k] = nil
         if order.count > limit {
             let drop = order.prefix(order.count - limit)
-            for old in drop { details[old] = nil }
+            for old in drop { details[old] = nil; freshLabels[old] = nil }
             order.removeFirst(drop.count)
         }
     }

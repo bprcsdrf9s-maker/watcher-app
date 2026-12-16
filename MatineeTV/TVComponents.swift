@@ -38,6 +38,8 @@ struct TVPosterArt: View {
             .overlay(alignment: .bottom) {
                 if let progress, progress > 0 {
                     ProgressLine(value: progress).padding(10)
+                } else if let fresh = TitleDetails.shared.freshEpisodeLabel(for: meta) {
+                    NewEpisodeRibbon(text: fresh).padding(.bottom, 12).padding(.horizontal, 8)
                 }
             }
             .onChange(of: focused) { _, isFocused in
@@ -127,7 +129,7 @@ struct TVPosterRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
-                .font(.title3.weight(.semibold))
+                .font(.watcher(.title3, .semibold))
                 .lineLimit(1)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: TVSize.itemSpacing) {
@@ -159,11 +161,13 @@ struct TVBackdrop: View {
     var dim: Double = 0.55
     /// The Home banner's art drifts slowly; other pages' stays still.
     var drifts = false
+    /// What the art fades into: a title page's artwork color, or Watcher's background.
+    var base: Color = Theme.background
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
-            Theme.background
+            base
             if let meta {
                 RemoteImage(url: meta.backdrop ?? meta.poster, fallback: meta.poster)
                     .slowDrift(drifts)
@@ -175,13 +179,14 @@ struct TVBackdrop: View {
                                        startPoint: .leading, endPoint: .trailing)
                     }
                     .overlay {
-                        LinearGradient(colors: [.clear, Theme.background.opacity(0.75), Theme.background],
+                        LinearGradient(colors: [.clear, base.opacity(0.75), base],
                                        startPoint: .center, endPoint: .bottom)
                     }
             }
         }
         .ignoresSafeArea()
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: meta?.id)
+        .animation(.easeInOut(duration: 0.6), value: base)
     }
 }
 

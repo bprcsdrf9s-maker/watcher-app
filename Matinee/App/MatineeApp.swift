@@ -1,8 +1,10 @@
 import SwiftUI
 import AVFoundation
+import UIKit
 
 @main
 struct MatineeApp: App {
+    @UIApplicationDelegateAdaptor(WatcherAppDelegate.self) private var appDelegate
     @State private var model = AppModel()
 
     init() {
@@ -10,6 +12,18 @@ struct MatineeApp: App {
         NetworkStatus.shared.start()
         URLCache.shared = URLCache(memoryCapacity: 64 * 1024 * 1024, diskCapacity: 400 * 1024 * 1024)
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        Self.styleNavigationTitles()
+    }
+
+    /// Page titles ("My List", "Profile") in Watcher's typeface, scaling with Dynamic Type.
+    private static func styleNavigationTitles() {
+        let bar = UINavigationBar.appearance()
+        if let large = UIFont(name: WatcherFont.bold, size: 34) {
+            bar.largeTitleTextAttributes = [.font: UIFontMetrics(forTextStyle: .largeTitle).scaledFont(for: large)]
+        }
+        if let inline = UIFont(name: WatcherFont.semibold, size: 17) {
+            bar.titleTextAttributes = [.font: UIFontMetrics(forTextStyle: .headline).scaledFont(for: inline)]
+        }
     }
 
     var body: some Scene {
@@ -45,7 +59,12 @@ struct RootView: View {
                     }
             }
         }
-        .overlay(alignment: .top) { NoticeBanner() }
+        .overlay(alignment: .top) {
+            VStack(spacing: 6) {
+                OfflineBanner()
+                NoticeBanner()
+            }
+        }
         .overlay {
             if !revealed { LaunchReveal { revealed = true } }
         }
@@ -57,6 +76,8 @@ struct RootView: View {
             if phase == .active && model.isSignedIn {
                 Task { await model.refreshIfStale() }
             }
+            if phase == .active { EpisodeAlerts.checkIfDue() }
+            if phase == .background { EpisodeAlerts.schedule() }
         }
     }
 }
@@ -119,6 +140,12 @@ struct MainTabs: View {
             guard let item else { return }
             paths[selection, default: NavigationPath()].append(Route.meta(item))
             model.pendingDetail = nil
+        }
+        // A new-episode alert was tapped: open that show.
+        .onChange(of: NotificationRoute.shared.pending, initial: true) { _, item in
+            guard let item else { return }
+            NotificationRoute.shared.pending = nil
+            model.openDetail(item)
         }
     }
 

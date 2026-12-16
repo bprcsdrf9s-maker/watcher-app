@@ -50,6 +50,52 @@ extension View {
     }
 }
 
+/// Inter Display, Watcher's own typeface, for titles and headings. Body text stays in the system font.
+enum WatcherFont {
+    static let semibold = "InterDisplay-SemiBold"
+    static let bold = "InterDisplay-Bold"
+    static let heavy = "InterDisplay-ExtraBold"
+
+    /// The system size of each text style, which the brand face matches (and scales from with Dynamic Type).
+    static func size(_ style: Font.TextStyle) -> CGFloat {
+        #if os(tvOS)
+        switch style {
+        case .largeTitle, .title: return 76
+        case .title2: return 57
+        case .title3: return 48
+        case .headline: return 38
+        default: return 29
+        }
+        #else
+        switch style {
+        case .largeTitle: return 34
+        case .title: return 28
+        case .title2: return 22
+        case .title3: return 20
+        default: return 17
+        }
+        #endif
+    }
+
+    static func name(_ weight: Font.Weight) -> String {
+        if weight == .semibold { return semibold }
+        if weight == .heavy || weight == .black { return heavy }
+        return bold
+    }
+}
+
+extension Font {
+    /// A heading in Watcher's typeface, sized like the system text style and scaling with it.
+    static func watcher(_ style: Font.TextStyle, _ weight: Font.Weight = .bold) -> Font {
+        .custom(WatcherFont.name(weight), size: WatcherFont.size(style), relativeTo: style)
+    }
+
+    /// Watcher's typeface at a fixed size (artwork-like text: title cards, the launch logo).
+    static func watcher(size: CGFloat, _ weight: Font.Weight = .bold) -> Font {
+        .custom(WatcherFont.name(weight), fixedSize: size)
+    }
+}
+
 enum Theme {
     /// Warm highlight against midnight blue.
     static let accent = Color(red: 0.961, green: 0.722, blue: 0.259)
@@ -78,6 +124,8 @@ enum Route: Hashable {
     /// Discover, opened on a type ("movie", "series") or on the first one (nil). Pushed by value like every
     /// other page, so it keeps its grid when Home redraws or a player closes over it.
     case discover(type: String?)
+    /// Downloads, from Profile or the offline screen.
+    case downloads
 }
 
 #if os(iOS)
@@ -104,6 +152,8 @@ extension View {
                 LiveSportsView()
             case let .discover(type):
                 DiscoverView(initialType: type)
+            case .downloads:
+                DownloadsView()
             }
         }
     }

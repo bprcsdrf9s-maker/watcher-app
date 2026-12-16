@@ -1,0 +1,134 @@
+import SwiftUI
+
+/// Movies and episodes saved on this device, to watch without internet.
+struct DownloadsView: View {
+    @Environment(AppModel.self) private var model
+    @AppStorage(Downloads.wifiOnlyKey) private var wifiOnly = true
+    private var downloads: Downloads { Downloads.shared }
+
+    var body: some View {
+        List {
+            if downloads.items.isEmpty {
+                EmptyStateView(symbol: "arrow.down.circle", title: "No downloads yet",
+                               message: "On a movie's page, open ••• and choose Download. For a show, press and hold an episode. Downloads play without internet.")
+                    .listRowBackground(Color.clear)
+            } else {
+                Section {
+                    ForEach(downloads.items) { item in
+                        DownloadRow(item: item)
+                            .contentShape(Rectangle())
+                            .onTapGesture { tap(item) }
+                            .swipeActions {
+                                Button(role: .destructive) { downloads.remove(item) } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                            }
+                            .contextMenu {
+                                if item.state == .done {
+                                    Button { downloads.play(item, model: model) } label: { Label("Play", systemImage: "play.fill") }
+                                    Button { downloads.play(item, model: model, restart: true) } label: {
+                                        Label("Start Over", systemImage: "arrow.counterclockwise")
+                                    }
+                                }
+                                if item.state == .failed {
+                                    Button { downloads.retry(item, model: model) } label: {
+                                        Label("Try Again", systemImage: "arrow.clockwise")
+                                    }
+                                }
+                                Button(role: .destructive) { downloads.remove(item) } label: {
+                                    Label(item.state == .downloading ? "Cancel Download" : "Delete", systemImage: "trash")
+                                }
+                            }
+                    }
+                } footer: {
+                    Text(storageLine)
+                }
+            }
+
+            Section {
+                Toggle("Download on Wi-Fi Only", isOn: $wifiOnly)
+            } footer: {
+                Text("Watcher picks a 1080p-or-smaller file under 8 GB when your addons list sizes. Downloads keep going when you leave the app.")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
+        .navigationTitle("Downloads")
+    }
+
+    private var storageLine: String {
+        let used = ByteCountFormatter.string(fromByteCount: downloads.usedBytes, countStyle: .file)
+        guard let free = DownloadFiles.freeBytes else { return "Using \(used)" }
+        return "Using \(used) · \(ByteCountFormatter.string(fromByteCount: free, countStyle: .file)) free on this device"
+    }
+
+    private func tap(_ item: DownloadItem) {
+        switch item.state {
+        case .done: downloads.play(item, model: model)
+        case .failed: downloads.retry(item, model: model)
+        case .downloading: break
+        }
+    }
+}
+
+private struct DownloadRow: View {
+    let item: DownloadItem
+
+    var body: some View {
+        HStack(spacing: 14) {
+            RemoteImage(url: item.poster, placeholderText: item.name)
+                .frame(width: 56, height: 84)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            VStack(alignment: .leading, spacing: 5) {
+                Text(item.name).font(.headline).lineLimit(2)
+                if let line = item.episodeLine {
+                    Text(line).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                }
+                status
+            }
+            Spacer(minLength: 4)
+            icon
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var status: some View {
+        switch item.state {
+        case .downloading:
+            VStack(alignment: .leading, spacing: 4) {
+                ProgressLine(value: max(0.02, item.progress))
+                Text(progressText).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+        case .done:
+            Text([item.quality, ByteCountFormatter.string(fromByteCount: item.receivedBytes, countStyle: .file)]
+                .compactMap { $0 }.joined(separator: " · "))
+                .font(.caption).foregroundStyle(.secondary)
+        case .failed:
+            Text((item.error ?? "Couldn't download.") + " Tap to try again.")
+                .font(.caption).foregroundStyle(.orange)
+        }
+    }
+
+    private var progressText: String {
+        let got = ByteCountFormatter.string(fromByteCount: item.receivedBytes, countStyle: .file)
+        guard item.expectedBytes > 0 else { return "\(got) downloaded" }
+        let total = ByteCountFormatter.string(fromByteCount: item.expectedBytes, countStyle: .file)
+        return "\(got) of \(total)"
+    }
+
+    @ViewBuilder private var icon: some View {
+        switch item.state {
+        case .done:
+            Image(systemName: "play.fill")
+                .font(.footnote.weight(.bold))
+                .frame(width: 36, height: 36)
+                .background(Color.white.opacity(0.12), in: Circle())
+        case .downloading:
+            ProgressView().tint(Theme.accent)
+        case .failed:
+            Image(systemName: "arrow.clockwise").foregroundStyle(.orange)
+        }
+    }
+}

@@ -193,14 +193,18 @@ struct MetaItem: Decodable, Identifiable, Hashable {
     var writers: [String]
     var cast: [String]
     var popularity: Double?
+    /// YouTube ids of the title's trailers (Cinemeta sends these), best first.
+    var trailerIds: [String] = []
 
     struct BehaviorHints: Decodable { let defaultVideoId: String? }
     struct Link: Decodable { let name: String?; let category: String? }
+    struct TrailerStream: Decodable { let ytId: String?; let title: String? }
+    struct Trailer: Decodable { let source: String?; let type: String? }
 
     enum CodingKeys: String, CodingKey {
         case id, type, name, poster, background, logo, posterShape, description, releaseInfo, year
         case runtime, imdbRating, genres, genre, videos, behaviorHints
-        case director, writer, cast, links, popularity
+        case director, writer, cast, links, popularity, trailerStreams, trailers
     }
 
     init(from decoder: Decoder) throws {
@@ -235,6 +239,16 @@ struct MetaItem: Decodable, Identifiable, Hashable {
         genres = listedGenres.isEmpty ? fromLinks("Genres") : listedGenres
         if let p = try? c.decodeIfPresent(Double.self, forKey: .popularity) { popularity = p }
         else { popularity = c.flexibleString(.popularity).flatMap(Double.init) }
+        let streams = c.lossyArray(TrailerStream.self, .trailerStreams).compactMap(\.ytId)
+        let listed = c.lossyArray(Trailer.self, .trailers)
+            .filter { ($0.type ?? "Trailer").lowercased() == "trailer" }.compactMap(\.source)
+        var seen = Set<String>()
+        trailerIds = (streams + listed).filter { Self.isYouTubeId($0) && seen.insert($0).inserted }
+    }
+
+    /// An 11-character YouTube video id.
+    static func isYouTubeId(_ s: String) -> Bool {
+        s.count == 11 && s.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
     }
 
     init(id: String, type: String, name: String, poster: URL?, background: URL? = nil, posterShape: String? = nil) {
@@ -396,6 +410,32 @@ struct MetaItem: Decodable, Identifiable, Hashable {
         guard let r = releaseInfo, !r.isEmpty else { return nil }
         return r
     }
+
+    /// "New Episode" or "New Season" for a show with a regular episode out in the last `days` days, for the
+    /// ribbon on its poster. A season opener reads "New Season". Nil when nothing new (or no episode list).
+    func freshEpisodeLabel(now: Date = Date(), days: Double = 7) -> String? {
+        guard type == "series" else { return nil }
+        let since = now.addingTimeInterval(-days * 86_400)
+        let fresh = videos.filter { v in
+            guard let date = v.releasedDate, (v.season ?? 0) > 0 else { return false }
+            return date <= now && date >= since
+        }
+        guard let newest = fresh.max(by: { ($0.releasedDate ?? .distantPast) < ($1.releasedDate ?? .distantPast) })
+        else { return nil }
+        // The first episode of season 2 or later out this week: a new season (a new show's first isn't).
+        let opener = (newest.season ?? 0) > 1 && fresh.contains { $0.season == newest.season && $0.episode == 1 }
+        return opener ? "New Season" : "New Episode"
+    }
+
+    /// The newest regular episode already out, for new-episode alerts.
+    func newestReleasedEpisode(now: Date = Date()) -> Video? {
+        videos.filter { ($0.season ?? 0) > 0 && ($0.releasedDate.map { $0 <= now } ?? false) }
+            .max { a, b in
+                let da = a.releasedDate ?? .distantPast, db = b.releasedDate ?? .distantPast
+                if da != db { return da < db }
+                return (a.season ?? 0, a.episode ?? 0) < (b.season ?? 0, b.episode ?? 0)
+            }
+    }
 }
 
 struct Video: Decodable, Identifiable, Hashable {
@@ -418,6 +458,12 @@ struct Video: Decodable, Identifiable, Hashable {
         released = c.flexibleString(.released)
         thumbnail = c.url(.thumbnail)
         overview = c.flexibleString(.overview) ?? c.flexibleString(.description)
+    }
+
+    /// An episode known only by its id and numbers (a download played offline).
+    init(id: String, title: String, season: Int?, episode: Int?, released: String? = nil) {
+        self.id = id; self.title = title; self.season = season; self.episode = episode; self.released = released
+        thumbnail = nil; overview = nil
     }
 
     var releasedDate: Date? { released.flatMap(ISODate.parse) }

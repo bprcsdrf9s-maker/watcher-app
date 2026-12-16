@@ -86,6 +86,8 @@ struct TVDetailView: View {
     @FocusState private var playFocused: Bool
 
     private var current: MetaItem { meta ?? TitleDetails.shared.enriched(preview) }
+    /// A deep version of the artwork's color, once it's known.
+    private var pageColor: Color { ArtworkTint.shared.tint(for: current.backdrop ?? current.poster) ?? Theme.background }
     private var entry: LibraryEntry? { model.entry(for: preview.id) }
 
     var body: some View {
@@ -100,9 +102,11 @@ struct TVDetailView: View {
             }
             .padding(.bottom, 80)
         }
-        .background { TVBackdrop(meta: current, dim: 0.6) }
+        .background { TVBackdrop(meta: current, dim: 0.6, base: pageColor) }
         .animation(.easeOut(duration: 0.25), value: badges)
         .task(id: badgeKey) { await loadBadges() }
+        .task(id: current.backdrop ?? current.poster) { await ArtworkTint.shared.load(current.backdrop ?? current.poster) }
+        .task(id: current.id) { await ContentRatings.shared.load(current) }
         .fullScreenCover(item: $target) { t in
             TVStreamPickerView(target: t, restart: restart)
         }
@@ -153,8 +157,12 @@ struct TVDetailView: View {
                 .frame(maxWidth: 700, alignment: .leading)
 
             let line = TVText.metaLine(current)
-            if !line.isEmpty {
-                Text(line).font(.callout.weight(.medium)).foregroundStyle(.secondary)
+            let rating = ContentRatings.shared.rating(for: current)
+            if !line.isEmpty || rating != nil {
+                HStack(spacing: 16) {
+                    if let rating { RatingBadge(rating: rating) }
+                    Text(line).font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                }
             }
             if !badges.isEmpty { QualityBadges(badges: badges) }
             if let kickoff {
@@ -543,7 +551,7 @@ struct TVSummarySheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 Text(meta.name)
-                    .font(.title2.weight(.bold))
+                    .font(.watcher(.title2))
                 let line = TVText.metaLine(meta)
                 if !line.isEmpty {
                     Text(line).font(.callout.weight(.medium)).foregroundStyle(.secondary)

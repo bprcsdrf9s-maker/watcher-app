@@ -105,6 +105,70 @@ enum TMDB {
         return imdb
     }
 
+    // MARK: Age ratings and trailers
+
+    private struct ReleaseDates: Decodable {
+        struct Country: Decodable {
+            let country: String
+            let dates: [Entry]
+            enum CodingKeys: String, CodingKey { case country = "iso_3166_1", dates = "release_dates" }
+        }
+        struct Entry: Decodable { let certification: String?; let type: Int? }
+        let results: [Country]
+    }
+    private struct ContentRatings: Decodable {
+        struct Country: Decodable {
+            let country: String
+            let rating: String?
+            enum CodingKeys: String, CodingKey { case country = "iso_3166_1", rating }
+        }
+        let results: [Country]
+    }
+    private struct Videos: Decodable {
+        struct Video: Decodable {
+            let key: String
+            let site: String?
+            let type: String?
+            let official: Bool?
+            let language: String?
+            enum CodingKeys: String, CodingKey { case key, site, type, official, language = "iso_639_1" }
+        }
+        let results: [Video]
+    }
+
+    /// The US age rating ("PG-13", "TV-MA") for an IMDb title, or nil when TMDB has none.
+    static func certification(imdb: String, type: String) async -> String? {
+        guard let (kind, id) = await tmdbId(imdb: imdb, type: type) else { return nil }
+        if kind == "movie" {
+            guard let answer: ReleaseDates = try? await get("/movie/\(id)/release_dates"),
+                  let us = answer.results.first(where: { $0.country == "US" }) else { return nil }
+            // Theatrical first, then digital, physical, TV, premiere, limited.
+            let order = [3, 4, 5, 6, 1, 2]
+            let rated = us.dates.filter { !($0.certification ?? "").trimmingCharacters(in: .whitespaces).isEmpty }
+            let best = rated.min { (order.firstIndex(of: $0.type ?? 0) ?? 9) < (order.firstIndex(of: $1.type ?? 0) ?? 9) }
+            return best?.certification?.trimmingCharacters(in: .whitespaces)
+        }
+        guard let answer: ContentRatings = try? await get("/tv/\(id)/content_ratings"),
+              let rating = answer.results.first(where: { $0.country == "US" })?.rating?
+                .trimmingCharacters(in: .whitespaces), !rating.isEmpty else { return nil }
+        return rating
+    }
+
+    /// A YouTube trailer for an IMDb title: an official English trailer first, then any trailer, then a teaser.
+    static func trailer(imdb: String, type: String) async -> String? {
+        guard let (kind, id) = await tmdbId(imdb: imdb, type: type),
+              let answer: Videos = try? await get("/\(kind)/\(id)/videos") else { return nil }
+        let youtube = answer.results.filter { $0.site == "YouTube" && MetaItem.isYouTubeId($0.key) }
+        func score(_ v: Videos.Video) -> Int {
+            var s = 0
+            if v.type == "Trailer" { s += 4 } else if v.type == "Teaser" { s += 2 } else { return -1 }
+            if v.official == true { s += 2 }
+            if v.language == nil || v.language == "en" { s += 1 }
+            return s
+        }
+        return youtube.filter { score($0) >= 0 }.max { score($0) < score($1) }?.key
+    }
+
     static func recommendations(kind: String, id: Int) async -> [Item] {
         let page: Page? = try? await get("/\(kind)/\(id)/recommendations", ["language": "en-US", "page": "1"])
         return (page?.results ?? []).map { $0.with(kind: kind) }
@@ -250,9 +314,11 @@ final class RecommendationsModel {
         var gems: [MetaItem] = []
         var because: [Row] = []
         if !taste.isEmpty {
-            async let candidates = TasteRecommender.pool(TasteRecommender.requests(for: taste))
-            async let newCandidates = TasteRecommender.pool(TasteRecommender.requests(for: taste, catalogs: ["year"], genresPerType: 2))
-            async let gemCandidates = TasteRecommender.gemPool(for: taste)
+            // A fixed copy for the lookups that run side by side.
+            let settled = taste
+            async let candidates = TasteRecommender.pool(TasteRecommender.requests(for: settled))
+            async let newCandidates = TasteRecommender.pool(TasteRecommender.requests(for: settled, catalogs: ["year"], genresPerType: 2))
+            async let gemCandidates = TasteRecommender.gemPool(for: settled)
             rec = TasteRecommender.rank(await candidates, taste: taste, excluding: known, limit: 24)
             fresh = TasteRecommender.rank(await newCandidates, taste: taste, excluding: known.union(rec.map(\.id)), limit: 20, minRating: 6.0)
             gems = TasteRecommender.hiddenGems(await gemCandidates, taste: taste,

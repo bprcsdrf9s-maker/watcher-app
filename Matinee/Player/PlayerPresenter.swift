@@ -470,6 +470,7 @@ final class PlayerPresenter {
     private var pendingNext: PlaybackRequest?
 
     func play(_ request: PlaybackRequest, engine: PlayerEngine? = nil) {
+        PlaybackActivity.shared.playing = true
         if let session { session.finish() }
         let session = PlaybackSession(request: request, model: model)
         self.session = session
@@ -556,6 +557,7 @@ final class PlayerPresenter {
         if self.session === session {
             self.session = nil
             stopScopedAccess()
+            PlaybackActivity.shared.playing = false
         }
         if postPlay { presentPostPlay(for: session) }
         if let next = pendingNext {
@@ -651,6 +653,8 @@ final class ApplePlayerViewController: ApplePlayerBase {
     private var pip: AVPictureInPictureController?
     private var headphones: HeadphoneControls?
     private let moreButton = PostPlayButton.make()
+    private lazy var previews = ScrubPreviews(url: session.request.url, headers: session.request.headers,
+                                              enabled: !session.request.isLive)
     #endif
     private var endObserver: NSObjectProtocol?
 
@@ -780,6 +784,7 @@ final class ApplePlayerViewController: ApplePlayerBase {
             onDismissUpNext: { [weak self] in self?.session.dismissUpNext() },
             canPictureInPicture: pip != nil,
             onPictureInPicture: { [weak self] in self?.pip?.startPictureInPicture() },
+            previews: previews,
             canAirPlay: true
         )
         let host = UIHostingController(rootView: controls)
@@ -1005,6 +1010,7 @@ final class ApplePlayerViewController: ApplePlayerBase {
         headphones?.invalidate()
         headphones = nil
         playback.detach()
+        previews.close()
         if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() }
         #endif
         if let timeObserver { player?.removeTimeObserver(timeObserver) }

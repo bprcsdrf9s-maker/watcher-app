@@ -62,7 +62,7 @@ struct PersonPhoto: View {
             .fill(LinearGradient(colors: [Color(white: 0.22), Color(white: 0.12)], startPoint: .top, endPoint: .bottom))
             .overlay {
                 Text(initials)
-                    .font(.title3.weight(.semibold))
+                    .font(.watcher(.title3, .semibold))
                     .foregroundStyle(.secondary)
             }
             .overlay {
@@ -184,7 +184,7 @@ struct PersonView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text(hasBoth ? "Filmography" : (film.directing.isEmpty ? "Acting" : "Directing"))
-                    .font(.title3.weight(.semibold))
+                    .font(.watcher(.title3, .semibold))
                 Spacer()
                 Text("\(list.count) titles").font(.subheadline).foregroundStyle(.secondary)
             }

@@ -26,6 +26,8 @@ final class MPVPlayerViewController: UIViewController {
     private var headphones: HeadphoneControls?
     private let moreButton = PostPlayButton.make()
     private lazy var pip: MPVPictureInPicture? = MPVPictureInPicture(player: player)
+    private lazy var previews = ScrubPreviews(url: session.request.url, headers: session.request.headers,
+                                              enabled: !session.request.isLive)
 
     init(session: PlaybackSession, startAt: Double, notice: String?) {
         self.session = session
@@ -75,7 +77,8 @@ final class MPVPlayerViewController: UIViewController {
             onPlayNext: { [weak self] in self?.session.playNext() },
             onDismissUpNext: { [weak self] in self?.session.dismissUpNext() },
             canPictureInPicture: pip != nil,
-            onPictureInPicture: { [weak self] in self?.pip?.start() }
+            onPictureInPicture: { [weak self] in self?.pip?.start() },
+            previews: previews
         )
         let host = UIHostingController(rootView: controls)
         host.view.backgroundColor = .clear
@@ -299,6 +302,7 @@ final class MPVPlayerViewController: UIViewController {
         NotificationCenter.default.removeObserver(self)
         pip?.stop()
         introDetector?.stop()
+        previews.close()
         player.shutdown()
         onClose?()
         dismiss(animated: true)
@@ -359,6 +363,67 @@ struct AirPlayButton: UIViewRepresentable {
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
+/// Frames for the scrub bar on iPhone and iPad, from a second silent player opened the first time the
+/// viewer scrubs (the same way Apple TV does it). Kept open for later scrubs; closed with the player.
+final class ScrubPreviews: ObservableObject {
+    @Published private(set) var image: UIImage?
+    private let source: (url: URL, headers: [String: String])?
+    private var thumbnailer: MPVThumbnailer?
+
+    init(url: URL, headers: [String: String], enabled: Bool) {
+        source = enabled ? (url, headers) : nil
+    }
+
+    var available: Bool { source != nil }
+
+    func request(_ seconds: Double) {
+        guard let source else { return }
+        if thumbnailer == nil {
+            let t = MPVThumbnailer(url: source.url, headers: source.headers)
+            t.onImage = { [weak self] image, _ in self?.image = image }
+            thumbnailer = t
+        }
+        thumbnailer?.request(seconds)
+    }
+
+    func close() {
+        thumbnailer?.onImage = nil
+        thumbnailer?.close()
+        thumbnailer = nil
+    }
+}
+
+/// The frame above the scrub bar while scrubbing, with the time under it.
+private struct ScrubPreviewBubble: View {
+    let image: UIImage?
+    let time: Double
+    let width: CGFloat
+
+    var body: some View {
+        VStack(spacing: 6) {
+            ZStack {
+                Color.black
+                if let image {
+                    Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
+                } else {
+                    ProgressView().tint(.white)
+                }
+            }
+            .frame(width: width, height: width * 9 / 16)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.white.opacity(0.85), lineWidth: 2))
+            .shadow(color: .black.opacity(0.55), radius: 12, y: 4)
+            Text(Format.clock(time))
+                .font(.footnote.weight(.bold).monospacedDigit())
+                .padding(.horizontal, 10).padding(.vertical, 3)
+                .background(.ultraThinMaterial, in: Capsule())
+        }
+        .fixedSize()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 struct PlayerControlsView<Player: PlayerControlling>: View {
     @ObservedObject var player: Player
     let title: String
@@ -375,6 +440,7 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
     let onDismissUpNext: () -> Void
     let canPictureInPicture: Bool
     let onPictureInPicture: () -> Void
+    @ObservedObject var previews: ScrubPreviews
     var canAirPlay = false
 
     @AppStorage(Pref.skipSeconds) private var skipSeconds = 10
@@ -601,7 +667,9 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
                     set: { scrubValue = $0 }
                 ), in: 0...max(player.duration, 1), onEditingChanged: { editing in
                     if editing {
+                        scrubValue = player.position
                         scrubbing = true
+                        if player.duration > 0 { previews.request(scrubValue) }
                     } else {
                         player.seek(to: scrubValue)
                         onSeek(scrubValue)
@@ -610,6 +678,24 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
                     poke()
                 })
                 .tint(Theme.accent)
+                .onChange(of: scrubValue) { _, value in
+                    if scrubbing, player.duration > 0 { previews.request(value) }
+                }
+                .overlay(alignment: .topLeading) {
+                    if scrubbing, previews.available, player.duration > 0 {
+                        GeometryReader { geo in
+                            let bubble: CGFloat = geo.size.width > 600 ? 240 : 168
+                            let inset: CGFloat = 14
+                            let fraction = min(1, max(0, scrubValue / max(player.duration, 1)))
+                            let x = inset + fraction * max(0, geo.size.width - inset * 2)
+                            ScrubPreviewBubble(image: previews.image, time: scrubValue, width: bubble)
+                                .position(x: min(max(x, bubble / 2), max(bubble / 2, geo.size.width - bubble / 2)),
+                                          y: -(bubble * 9 / 16) / 2 - 30)
+                        }
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                    }
+                }
                 HStack {
                     Text(Format.clock(scrubbing ? scrubValue : player.position))
                     Spacer()

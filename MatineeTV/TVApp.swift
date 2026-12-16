@@ -43,7 +43,13 @@ struct TVRootView: View {
                     }
             }
         }
-        .overlay(alignment: .top) { NoticeBanner().padding(.top, 30) }
+        .overlay(alignment: .top) {
+            VStack(spacing: 10) {
+                OfflineBanner()
+                NoticeBanner()
+            }
+            .padding(.top, 30)
+        }
         .overlay {
             if !revealed { LaunchReveal { revealed = true } }
         }

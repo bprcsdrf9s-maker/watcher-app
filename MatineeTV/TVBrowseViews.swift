@@ -31,7 +31,11 @@ struct TVSearchView: View {
             if typing && !upToDate {
                 ProgressView()
             } else if typing && shown.isEmpty {
-                ContentUnavailableView.search(text: trimmed)
+                EmptyStateView(symbol: Connectivity.shared.offline ? "wifi.slash" : "magnifyingglass",
+                               title: Connectivity.shared.offline ? "You're offline" : "No results for “\(trimmed)”",
+                               message: Connectivity.shared.offline
+                                   ? "Search needs a connection."
+                                   : "Check the spelling, or try the title's original name.")
             }
         }
         .background(Theme.background.ignoresSafeArea())
@@ -357,7 +361,7 @@ struct TVCatalogGridView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 HStack(spacing: 30) {
-                    Text(title).font(.title2.weight(.bold)).lineLimit(1)
+                    Text(title).font(.watcher(.title2)).lineLimit(1)
                     if !genres.isEmpty {
                         Menu {
                             Button(allGenres) { genre = nil }
@@ -424,7 +428,7 @@ struct TVLiveSportsView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: TVSize.rowSpacing) {
-                Text("Live Sports").font(.title2.weight(.bold))
+                Text("Live Sports").font(.watcher(.title2))
                 ForEach(sports.rows) { row in
                     TVPosterRow(
                         title: row.catalog.pickerName(addonName: row.addon.manifest.name),

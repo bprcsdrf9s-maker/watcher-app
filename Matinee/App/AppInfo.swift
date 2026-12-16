@@ -2,7 +2,7 @@ import Foundation
 
 /// The app's version, and the What's New notes shown once after each update.
 enum AppInfo {
-    /// "1.1" from the bundle's "1.1.137".
+    /// "1.2" from the bundle's "1.2.190".
     static var version: String {
         let full = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
         let parts = full.split(separator: ".")
@@ -26,24 +26,24 @@ enum AppInfo {
     }
 
     /// The release these notes describe; What's New shows once for it.
-    static let notesVersion = "1.1"
+    static let notesVersion = "1.2"
 
     static let notes: [Note] = [
-        Note(symbol: "sparkles.tv",
-             title: "A new look",
-             detail: "Navy and gold throughout, a new icon, Explore and Live Sports on Home, and art that gently moves."),
-        Note(symbol: "checkmark.seal",
-             title: "Smarter Play",
-             detail: "Watcher now opens the actual files before it plays, so it picks the real best version and skips broken links and downloads that aren't ready."),
-        Note(symbol: "4k.tv",
-             title: "Quality you can trust",
-             detail: "4K, Dolby Vision, HDR and Dolby Atmos badges come from the file itself, not its description."),
-        Note(symbol: "play.rectangle",
-             title: "One player",
-             detail: "The same Watcher controls whichever engine plays a file, with Picture in Picture and AirPlay."),
-        Note(symbol: "bolt.heart",
-             title: "Steadier playback",
-             detail: "Faster switching when a file won't show its picture, and fixes for closing the player early."),
+        Note(symbol: "arrow.down.circle",
+             title: "Downloads",
+             detail: "Save a movie or episode on your iPhone or iPad and watch it without internet. On a title's page, open ••• and choose Download."),
+        Note(symbol: "play.rectangle.on.rectangle",
+             title: "Trailer previews",
+             detail: "Title pages and the Home banner play the trailer silently after a moment. Tap the speaker for sound, or turn previews off in Profile."),
+        Note(symbol: "bell.badge",
+             title: "New episode alerts",
+             detail: "Turn them on in Profile to hear when a show in My List has a new episode. Posters show New Episode for a week."),
+        Note(symbol: "paintpalette",
+             title: "Pages that match the art",
+             detail: "Each title page takes its color from the artwork, shows its age rating, and headings use Watcher's own typeface."),
+        Note(symbol: "forward.frame",
+             title: "See where you're going",
+             detail: "Scrubbing on iPhone and iPad now shows a preview of the frame, like on Apple TV."),
     ]
 
     private static let seenKey = "watcher.whatsNewSeen"
@@ -64,6 +64,8 @@ enum AppInfo {
         ("TMDB", "Movie and TV details, artwork and recommendations."),
         ("mpv and FFmpeg", "The Universal Engine plays files with mpv and FFmpeg, used under the LGPL."),
         ("TheIntroDB", "Community-submitted intro and recap times for Skip Intro."),
+        ("Inter", "Watcher's typeface is Inter Display by Rasmus Andersson, used under the SIL Open Font License."),
+        ("YouTube", "Trailer previews play from YouTube."),
     ]
 
     static let privacy = "Watcher has no ads and no tracking. Your library, Continue Watching and progress sync through your Stremio or Watcher account; your profiles stay on this device."

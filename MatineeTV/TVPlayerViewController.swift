@@ -773,7 +773,7 @@ struct TVMPVControlsView: View {
         VStack(alignment: .leading, spacing: 18) {
             Spacer()
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.title3.weight(.bold)).lineLimit(1)
+                Text(title).font(.watcher(.title3)).lineLimit(1)
                 if let subtitle { Text(subtitle).font(.callout).opacity(0.8).lineLimit(1) }
             }
             GeometryReader { geo in

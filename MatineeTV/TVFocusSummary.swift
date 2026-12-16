@@ -22,7 +22,7 @@ struct TVFocusSummaryBar: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 24) {
                     Text(meta.name)
-                        .font(.title3.weight(.bold))
+                        .font(.watcher(.title3))
                         .lineLimit(1)
                     let line = TVText.metaLine(meta)
                     if !line.isEmpty {

@@ -6,6 +6,9 @@ const ALLOWED = [
   /^\/3\/find\/tt\d{1,10}$/,                                        // IMDb id -> TMDB id
   /^\/3\/(movie|tv)\/\d{1,10}\/(recommendations|external_ids)$/,   // "people who liked this" + TMDB id -> IMDb id
   /^\/3\/trending\/(all|movie|tv)\/(day|week)$/,
+  /^\/3\/movie\/\d{1,10}\/release_dates$/,                        // age rating (PG-13)
+  /^\/3\/tv\/\d{1,10}\/content_ratings$/,                         // age rating (TV-MA)
+  /^\/3\/(movie|tv)\/\d{1,10}\/videos$/,                           // trailers for previews
 ];
 const PARAMS = ["language", "page", "external_source"];
 const WEB_ORIGIN = "https://bprcsdrf9s-maker.github.io";
@@ -14,6 +17,7 @@ const WEB_ORIGIN = "https://bprcsdrf9s-maker.github.io";
 function maxAge(path) {
   if (path.includes("/find/") || path.endsWith("/external_ids")) return 30 * 86400;
   if (path.includes("/trending/")) return 3 * 3600;
+  if (path.endsWith("/release_dates") || path.endsWith("/content_ratings")) return 7 * 86400;
   return 86400;
 }
 

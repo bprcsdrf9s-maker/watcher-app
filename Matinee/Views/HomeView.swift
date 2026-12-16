@@ -12,6 +12,11 @@ struct HomeView: View {
     /// Artwork for Explore's Sports tile: the first game Live Sports shows.
     @State private var sportsArt: URL?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The featured title's trailer, playing muted behind the banner.
+    @State private var heroTrailer = TrailerState()
+    @State private var onScreen = false
+    @Environment(\.watcherTabVisible) private var tabVisible
+    @Environment(\.scenePhase) private var phase
 
     private var picks: [MetaItem] {
         // Titles this profile marked Not Interested never come back here, including through the catalog
@@ -71,8 +76,15 @@ struct HomeView: View {
                 if home.loading || recs.loading {
                     WatcherPlaceholders(width: sizing.posterWidth).padding(.leading, sizing.hPad)
                 } else if home.rows.isEmpty && model.continueWatching.isEmpty && recs.leadingRows.isEmpty && recs.trailingRows.isEmpty && recs.charts.isEmpty && model.savedLibrary.isEmpty && model.sportsCatalogs.isEmpty {
-                    if let error = model.errorMessage {
-                        EmptyStateView(symbol: "wifi.exclamationmark", title: "Couldn't load", message: error)
+                    if Connectivity.shared.offline {
+                        NavigationLink(value: Route.downloads) {
+                            EmptyStateView(symbol: "wifi.slash", title: "You're offline",
+                                           message: "Watcher will load as soon as you're connected. Your downloads play without internet.")
+                        }
+                        .buttonStyle(.plain)
+                    } else if let error = model.errorMessage {
+                        EmptyStateView(symbol: "wifi.exclamationmark", title: "Couldn't load", message: error,
+                                       actionTitle: "Try Again") { Task { await reload() } }
                     } else if !model.addons.isEmpty {
                         EmptyStateView(symbol: "square.stack.3d.up.slash", title: "No catalogs",
                                        message: "Add a catalog in Profile → Add-ons to see more titles.")
@@ -84,11 +96,16 @@ struct HomeView: View {
             }
             .padding(.bottom, 24)
         }
-        .refreshable {
-            await model.refresh()
-            async let a: Void = home.load(model.boardCatalogs, force: true)
-            async let b: Void = recs.load(library: model.library, profileId: model.activeProfileId, force: true)
-            _ = await (a, b)
+        .refreshable { await reload() }
+        .onAppear { onScreen = true }
+        .onDisappear { onScreen = false }
+        .task(id: model.savedLibrary.prefix(30).map(\.id) + model.continueWatching.prefix(20).map(\.id)) {
+            // Shows in My List and Continue Watching get their episode lists, for New Episode ribbons. After
+            // Home's own rows have had a head start.
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            let shows = (model.savedLibrary.prefix(30) + model.continueWatching.prefix(20)).map(\.asMeta)
+            await TitleDetails.shared.prefetchEpisodes(shows, addons: model.addons)
         }
         .scrollsToTopOnReselect()
         .background(Theme.background.ignoresSafeArea())
@@ -102,13 +119,26 @@ struct HomeView: View {
         }
     }
 
+    private func reload() async {
+        await model.refresh()
+        async let a: Void = home.load(model.boardCatalogs, force: true)
+        async let b: Void = recs.load(library: model.library, profileId: model.activeProfileId, force: true)
+        _ = await (a, b)
+    }
+
+    /// The banner's trailer plays while Home is on screen with nothing over it.
+    private func heroTrailerKey(_ meta: MetaItem?) -> String? {
+        guard let meta, onScreen, tabVisible, phase == .active, !PlaybackActivity.shared.playing else { return nil }
+        return meta.id
+    }
+
     private var featured: some View {
         let items = picks
         let index = items.firstIndex(where: { $0.id == featuredID }) ?? 0
         return VStack(spacing: 0) {
             HStack(spacing: 7) {
                 WatcherMark(size: 19, glow: false)
-                Text("Watcher").font(.title2.bold()).tracking(-0.7)
+                Text("Watcher").font(.watcher(size: 23, .semibold)).tracking(-0.5)
                 Spacer()
                 ProfileButton(size: 44)
             }
@@ -144,10 +174,14 @@ struct HomeView: View {
         }
         .background {
             if !items.isEmpty {
-                WatcherBackdrop(meta: items[index], drifts: true)
+                WatcherBackdrop(meta: items[index], drifts: true, trailer: AnyView(TrailerLayer(state: heroTrailer)))
                     .ignoresSafeArea(edges: .top)
                     .id(items[index].id).transition(.opacity)
             }
+        }
+        .task(id: heroTrailerKey(items.isEmpty ? nil : items[index])) {
+            guard !items.isEmpty, heroTrailerKey(items[index]) != nil else { heroTrailer.reset(); return }
+            await heroTrailer.start(for: TitleDetails.shared.enriched(items[index]), after: 3.5)
         }
         .contentShape(Rectangle())
         .simultaneousGesture(DragGesture(minimumDistance: 28).onEnded { swipe in
@@ -219,14 +253,18 @@ struct HeroBanner: View {
         let item = TitleDetails.shared.enriched(meta)
         let wide = sizing.regular || vertical == .compact
         let parts = [item.year, item.genres.first, item.runtime].compactMap { $0 }.filter { !$0.isEmpty }
+        let rating = ContentRatings.shared.rating(for: item)
         VStack(alignment: wide ? .leading : .center, spacing: 10) {
             Spacer(minLength: wide ? 70 : 150)
             WatcherTitle(meta: item, size: wide ? 44 : 34, logoHeight: wide ? 94 : 68, centered: !wide)
                 .frame(maxWidth: wide ? 410 : 290, alignment: wide ? .leading : .center)
-            if !parts.isEmpty {
-                Text(parts.joined(separator: "  •  "))
-                    .font(.subheadline.weight(.medium)).lineLimit(1)
-                    .foregroundStyle(.white.opacity(0.88))
+            if !parts.isEmpty || rating != nil {
+                HStack(spacing: 8) {
+                    if let rating { RatingBadge(rating: rating) }
+                    Text(parts.joined(separator: "  •  "))
+                        .font(.subheadline.weight(.medium)).lineLimit(1)
+                        .foregroundStyle(.white.opacity(0.88))
+                }
             }
             buttons.frame(maxWidth: 354)
         }
@@ -236,6 +274,7 @@ struct HeroBanner: View {
         .padding(.bottom, 4)
         // A series also needs its episode list, to know which episode Play starts.
         .task(id: meta.id) { await TitleDetails.shared.ensure(meta, addons: model.addons, episodes: true) }
+        .task(id: meta.id) { await ContentRatings.shared.load(meta) }
     }
 
     private var buttons: some View {

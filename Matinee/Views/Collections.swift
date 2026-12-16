@@ -47,7 +47,9 @@ struct CollectionGrid: View {
         }
         .background(Theme.background)
         .overlay {
-            if items.isEmpty { ContentUnavailableView("No titles yet", systemImage: "film") }
+            if items.isEmpty {
+                EmptyStateView(symbol: "film", title: "No titles yet", message: "Nothing's in this list right now.")
+            }
         }
         .navigationTitle(title)
     }

@@ -10,7 +10,7 @@ struct WhatsNewView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     WatcherMark(size: 34)
                     Text("What's New in Watcher \(AppInfo.notesVersion)")
-                        .font(.largeTitle.bold())
+                        .font(.watcher(.largeTitle))
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.top, 36)
@@ -70,7 +70,7 @@ struct AboutView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                         .shadow(color: .black.opacity(0.4), radius: 10, y: 4)
                         .accessibilityHidden(true)
-                    Text("Watcher").font(.title.bold())
+                    Text("Watcher").font(.watcher(.title))
                     Text(AppInfo.versionLine).font(.subheadline).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity)

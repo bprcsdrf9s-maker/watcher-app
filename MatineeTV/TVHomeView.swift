@@ -110,6 +110,17 @@ struct TVHomeView: View {
             await recs.load(library: model.library, profileId: model.activeProfileId)
             if focused == nil, let pick = recs.heroCandidates.randomElement() { hero = pick }
         }
+        .task(id: hero?.id) {
+            if let hero { await ContentRatings.shared.load(hero) }
+        }
+        .task(id: model.savedLibrary.prefix(30).map(\.id) + model.continueWatching.prefix(20).map(\.id)) {
+            // Shows in My List and Continue Watching get their episode lists, for New Episode ribbons. After
+            // Home's own rows have had a head start.
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            let shows = (model.savedLibrary.prefix(30) + model.continueWatching.prefix(20)).map(\.asMeta)
+            await TitleDetails.shared.prefetchEpisodes(shows, addons: model.addons)
+        }
         .task(id: focused?.id) {
             // Wait for focus to settle so quick scrolling doesn't flash every backdrop.
             try? await Task.sleep(for: .milliseconds(280))
@@ -131,8 +142,12 @@ struct TVHomeView: View {
                 WatcherTitle(meta: hero, size: 62, logoHeight: 142)
                     .frame(maxWidth: 590, alignment: .leading)
                 let line = TVText.metaLine(hero)
-                if !line.isEmpty {
-                    Text(line).font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                let rating = ContentRatings.shared.rating(for: hero)
+                if !line.isEmpty || rating != nil {
+                    HStack(spacing: 16) {
+                        if let rating { RatingBadge(rating: rating) }
+                        Text(line).font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                    }
                 }
                 if let active = model.entry(for: hero.id), active.isInContinueWatching {
                     let details = [active.episodeLabel, Optional(active.watcherTimeLabel)].compactMap { $0 }
@@ -160,7 +175,7 @@ struct TVHomeView: View {
 
     private var continueRow: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Continue Watching").font(.title3.weight(.semibold))
+            Text("Continue Watching").font(.watcher(.title3, .semibold))
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: TVSize.itemSpacing) {
                     ForEach(model.continueWatching) { entry in
@@ -222,7 +237,7 @@ private struct TVExploreRow: View {
         let sports = !model.sportsCatalogs.isEmpty
         if movies || shows || sports {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Explore").font(.title3.weight(.semibold))
+                Text("Explore").font(.watcher(.title3, .semibold))
                 HStack(spacing: TVSize.itemSpacing) {
                     if movies {
                         NavigationLink(value: TVRoute.discover(type: "movie")) {
@@ -350,7 +365,7 @@ struct TVLiveSportsLink: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Live Sports").font(.title3.weight(.semibold))
+            Text("Live Sports").font(.watcher(.title3, .semibold))
             HStack(spacing: TVSize.itemSpacing) {
                 NavigationLink(value: TVRoute.liveSports) {
                     HStack(spacing: 20) {

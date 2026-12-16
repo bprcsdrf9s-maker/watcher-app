@@ -18,11 +18,20 @@ struct DetailView: View {
     @State private var target: StreamTarget?
     @State private var quick: StreamTarget?
     @State private var restart = false
+    /// The trailer playing muted behind the header.
+    @State private var trailer = TrailerState()
+    @State private var headerVisible = true
+    @Environment(\.scenePhase) private var phase
     private func playTitle(_ choice: StreamTarget, fromStart: Bool = false) {
         // The schedule is checked again right before anything is looked up: a game never plays early.
         guard kickoff == nil, !choice.meta.startsLater else { return }
         // Whatever starts now replaces an Instant Play that was waiting on Check Again.
         waitingForSchedule = false
+        // Downloaded: plays from the device straight away, with or without internet.
+        if let local = Downloads.shared.completed(forVideo: choice.videoId) {
+            Downloads.shared.play(local, model: model, restart: fromStart)
+            return
+        }
         Haptics.play()
         restart = fromStart
         if Pref.manual || choice.video?.isUpcoming == true { target = choice }
@@ -144,7 +153,7 @@ struct DetailView: View {
             }
             .padding(.bottom, 40)
         }
-        .background(Theme.background)
+        .background { pageColor.animation(.easeInOut(duration: 0.6), value: pageColor) }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { pageWidth = $0 }
         .ignoresSafeArea(edges: .top)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -180,6 +189,12 @@ struct DetailView: View {
             }
         }
         .task { await load() }
+        .task(id: tintSource) { await ArtworkTint.shared.load(tintSource) }
+        .task(id: current.id) { await ContentRatings.shared.load(current) }
+        .task(id: trailerKey) {
+            guard trailerKey != nil else { trailer.reset(); return }
+            await trailer.start(for: current, after: 3)
+        }
         .task(id: loaded) {
             guard loaded, similar.isEmpty else { return }
             let known = Set(model.library.filter { $0.isWatched || $0.isInLibrary }.map(\.id))
@@ -218,9 +233,30 @@ struct DetailView: View {
         .padding(.horizontal, sizing.hPad)
         .padding(.bottom, 16)
         .frame(maxWidth: .infinity, minHeight: sizing.regular ? 450 : 430, alignment: centered ? .bottom : .bottomLeading)
-        .background { WatcherBackdrop(meta: current) }
+        .background {
+            WatcherBackdrop(meta: current, base: pageColor, trailer: AnyView(TrailerLayer(state: trailer)))
+        }
+        .overlay(alignment: .topTrailing) {
+            TrailerMuteButton(state: trailer)
+                .padding(.top, sizing.regular ? 120 : 104)
+                .padding(.trailing, sizing.hPad)
+        }
         .animation(.easeOut(duration: 0.25), value: badges)
+        .animation(.easeInOut(duration: 0.3), value: trailer.showing)
+        .onScrollVisibilityChange(threshold: 0.35) { headerVisible = $0 }
         .task(id: badgeKey) { await loadBadges() }
+    }
+
+    /// The artwork the page takes its color from.
+    private var tintSource: URL? { current.backdrop ?? current.poster }
+    /// The page's background: a deep version of the artwork's color once it's known.
+    private var pageColor: Color { ArtworkTint.shared.tint(for: tintSource) ?? Theme.background }
+
+    /// The trailer plays only while the page is on screen with nothing over it.
+    private var trailerKey: String? {
+        guard loaded, quick == nil, target == nil, headerVisible, phase == .active,
+              !PlaybackActivity.shared.playing, !current.isLive, !current.isSportsEvent else { return nil }
+        return current.id
     }
 
     /// The video Play would start, once the page knows it (a movie, or the episode to continue).
@@ -240,8 +276,15 @@ struct DetailView: View {
         badges = found
     }
 
-    /// "2026 • Adventure • 1 Season".
+    /// "PG-13  2026 • Adventure • 1 Season".
     private var metaLine: some View {
+        HStack(spacing: 8) {
+            if let rating = ContentRatings.shared.rating(for: current) { RatingBadge(rating: rating) }
+            metaText
+        }
+    }
+
+    private var metaText: some View {
         var parts: [String] = []
         if let year = current.year { parts.append(year) }
         if let genre = current.genres.first { parts.append(genre) }
@@ -302,6 +345,9 @@ struct DetailView: View {
                 Button("Start Over") { perform(.startOver) }
                 if let entry, entry.isInContinueWatching {
                     Button("Mark as Watched") { model.markFinished(entry) }
+                }
+                if canDownload(primaryTarget) {
+                    downloadButton(for: primaryTarget, label: current.hasEpisodes ? "Download Episode" : "Download")
                 }
             } label: { Image(systemName: "ellipsis").watcherGlass() }
             .buttonStyle(.plain)
@@ -371,14 +417,14 @@ struct DetailView: View {
                     }
                 } label: {
                     HStack(spacing: 8) {
-                        Text(current.seasonName(shown)).font(.title3.bold())
+                        Text(current.seasonName(shown)).font(.watcher(.title3))
                         Image(systemName: "chevron.down").font(.subheadline.weight(.semibold))
                     }
                     .foregroundStyle(.white)
                 }
                 .accessibilityLabel("Season, \(current.seasonName(shown))")
             } else {
-                Text(current.seasonName(shown)).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                Text(current.seasonName(shown)).font(.watcher(.title3)).accessibilityAddTraits(.isHeader)
             }
 
             LazyVStack(alignment: .leading, spacing: 16) {
@@ -389,7 +435,8 @@ struct DetailView: View {
                     } label: {
                         EpisodeRow(video: video,
                                    progress: savedEpisode == video.id ? entry?.progress : nil,
-                                   regular: sizing.regular, thumbWidth: thumbWidth)
+                                   regular: sizing.regular, thumbWidth: thumbWidth,
+                                   download: Downloads.shared.item(forVideo: video.id))
                     }
                     .buttonStyle(.plain)
                     .contextMenu {
@@ -398,11 +445,35 @@ struct DetailView: View {
                         } label: {
                             Label(video.isUpcoming ? "Find Streams" : "Play", systemImage: "play.fill")
                         }
+                        if canDownload(episodeTarget(video)) {
+                            downloadButton(for: episodeTarget(video), label: "Download Episode")
+                        }
                     } preview: {
                         EpisodePreview(video: video)
                     }
                 }
             }
+        }
+    }
+
+    // MARK: Downloads
+
+    private func canDownload(_ choice: StreamTarget) -> Bool {
+        !current.isLive && !current.isSportsEvent && choice.video?.isUpcoming != true
+            && (current.type == "movie" || choice.video != nil)
+    }
+
+    /// Download, or Remove Download once it's on the device (or on its way).
+    @ViewBuilder
+    private func downloadButton(for choice: StreamTarget, label: String) -> some View {
+        if let existing = Downloads.shared.item(forVideo: choice.videoId), existing.state != .failed {
+            Button(role: .destructive) { Downloads.shared.remove(existing) } label: {
+                Label(existing.state == .done ? "Remove Download" : "Cancel Download", systemImage: "trash")
+            }
+        } else {
+            Button {
+                Task { await Downloads.shared.download(choice, model: model) }
+            } label: { Label(label, systemImage: "arrow.down.circle") }
         }
     }
 
@@ -580,6 +651,8 @@ struct EpisodeRow: View {
     let regular: Bool
     /// The artwork's width, chosen by the page so the text always has room.
     var thumbWidth: CGFloat = 132
+    /// This episode's download, if it has one.
+    var download: DownloadItem? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private static let dateFormat: DateFormatter = {
@@ -630,10 +703,27 @@ struct EpisodeRow: View {
                 .font(.headline)
                 .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
                 .fixedSize(horizontal: false, vertical: true)
-            if let date = video.releasedDate {
-                Text(video.isUpcoming ? "Coming \(Self.dateFormat.string(from: date))" : Self.dateFormat.string(from: date))
-                    .font(.subheadline)
-                    .foregroundStyle(video.isUpcoming ? Theme.accent : .secondary)
+            HStack(spacing: 8) {
+                if let date = video.releasedDate {
+                    Text(video.isUpcoming ? "Coming \(Self.dateFormat.string(from: date))" : Self.dateFormat.string(from: date))
+                        .font(.subheadline)
+                        .foregroundStyle(video.isUpcoming ? Theme.accent : .secondary)
+                }
+                if let download {
+                    switch download.state {
+                    case .done:
+                        Label("Downloaded", systemImage: "arrow.down.circle.fill")
+                            .labelStyle(.iconOnly).foregroundStyle(Theme.accent)
+                            .accessibilityLabel("Downloaded")
+                    case .downloading:
+                        Text("\(Int(download.progress * 100))%")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(Theme.accent)
+                            .accessibilityLabel("Downloading, \(Int(download.progress * 100)) percent")
+                    case .failed:
+                        EmptyView()
+                    }
+                }
             }
             // The episode's story fits on iPad; on iPhone press and hold for it.
             if regular, let overview = video.overview, !overview.isEmpty {
