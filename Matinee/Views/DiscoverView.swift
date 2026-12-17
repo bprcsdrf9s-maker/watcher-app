@@ -99,7 +99,7 @@ struct DiscoverView: View {
                     ProgressView()
                 } else {
                     EmptyStateView(symbol: "square.grid.3x3", title: "Nothing to discover",
-                                   message: "None of your addons have browsable catalogs. Add Cinemeta in Profile → Add-ons.")
+                                   message: "None of your addons have browsable catalogs. Add Cinemeta in Profile → Advanced → Add-ons.")
                 }
                 Spacer()
             } else if currentSource == nil {
@@ -107,7 +107,7 @@ struct DiscoverView: View {
                 Spacer()
                 EmptyStateView(symbol: "square.grid.3x3",
                                title: type == "series" ? "No TV shows to browse" : "No movies to browse",
-                               message: "None of your addons list \(type == "series" ? "TV shows" : "movies"). Add one in Profile → Add-ons.")
+                               message: "None of your addons list \(type == "series" ? "TV shows" : "movies"). Add one in Profile → Advanced → Add-ons.")
                 Spacer()
             } else {
                 filters

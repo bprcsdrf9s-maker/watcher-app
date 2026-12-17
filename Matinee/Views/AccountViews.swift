@@ -266,9 +266,20 @@ struct SettingsView: View {
 
             BasicWatchOptions()
 
+            if model.usesWatcherAccount && !model.hasStreamSources && !model.addons.isEmpty {
+                Section {
+                    Button {
+                        model.showStreamSetup = true
+                    } label: {
+                        Label("Set Up Streaming", systemImage: "play.tv")
+                    }
+                } footer: {
+                    Text("Add a source so Play can start movies and shows.")
+                }
+            }
+
             Section {
                 NavigationLink("Watch History") { WatchHistory() }
-                NavigationLink("Add-ons") { AddonsView() }
                 NavigationLink("Advanced") { AdvancedSettingsView() }
             }
 
@@ -365,7 +376,10 @@ struct AdvancedSettingsView: View {
             }
 
             Section {
+                NavigationLink("Add-ons") { AddonsView() }
                 NavigationLink("Browse All Catalogs", value: Route.discover(type: nil))
+            } header: {
+                Text("Sources")
             }
 
             if model.usesWatcherAccount {

@@ -96,10 +96,10 @@ struct HomeView: View {
                                        actionTitle: "Try Again") { Task { await reload() } }
                     } else if !model.addons.isEmpty {
                         EmptyStateView(symbol: "square.stack.3d.up.slash", title: "No catalogs",
-                                       message: "Add a catalog in Profile → Add-ons to see more titles.")
+                                       message: "Add a catalog in Profile → Advanced → Add-ons to see more titles.")
                     } else {
                         EmptyStateView(symbol: "film", title: "Welcome to Watcher",
-                                       message: "Explore movies and shows above or add a catalog in Profile → Add-ons.")
+                                       message: "Explore movies and shows above or add a catalog in Profile → Advanced → Add-ons.")
                     }
                 }
             }

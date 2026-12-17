@@ -102,7 +102,7 @@ struct TVHomeView: View {
                         EmptyStateView(symbol: "wifi.exclamationmark", title: "Couldn't load", message: error)
                     } else if !model.addons.isEmpty {
                         EmptyStateView(symbol: "square.stack.3d.up.slash", title: "No catalogs",
-                                       message: "None of your addons have catalogs. Add Cinemeta from Watcher on your phone (Profile → Add-ons).")
+                                       message: "None of your addons have catalogs. Add Cinemeta from Watcher on your phone (Profile → Advanced → Add-ons).")
                     }
                 }
             }

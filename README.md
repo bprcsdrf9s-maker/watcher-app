@@ -13,6 +13,7 @@ A native iPhone and iPad app for your Stremio account.
   - **mpv** for MKV, AVI, WebM, DTS/TrueHD audio, and anything Apple's player can't open. It has audio and subtitle track menus, addon subtitles, playback speed, and double-tap to skip.
 
   If Apple's player can't open a file, mpv takes over at the same spot. To force one player, long-press a stream, or change the default in Settings.
+- **Set Up Streaming.** A new Watcher account (or one with no stream sources) gets a one-screen setup: copy add-ons from a Stremio account, or paste a source's link. Pressing Play with no sources opens it too. Add-ons themselves live under Profile → Advanced.
 - **Progress syncs to Stremio.** Continue Watching stays in step with your other devices, using Stremio's own rules: 70% counts as watched, and finishing an episode moves Continue Watching on to the next one.
 - **Play a File.** On the Library tab, opens any video from the Files app.
 - **Built for both devices.** A sidebar and two-column layouts on iPad, a tab bar on iPhone.

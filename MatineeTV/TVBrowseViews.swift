@@ -133,7 +133,7 @@ struct TVDiscoverView: View {
                         ProgressView().frame(maxWidth: .infinity).padding(.top, 200)
                     } else {
                         EmptyStateView(symbol: "square.grid.3x3", title: "Nothing to discover",
-                                       message: "None of your addons have browsable catalogs. Add Cinemeta from Watcher on your phone (Profile → Add-ons).")
+                                       message: "None of your addons have browsable catalogs. Add Cinemeta from Watcher on your phone (Profile → Advanced → Add-ons).")
                     }
                 } else {
                     filters
@@ -464,7 +464,7 @@ struct TVLiveSportsView: View {
                     } else {
                         EmptyStateView(symbol: "sportscourt", title: "No live sports",
                                        message: model.sportsCatalogs.isEmpty
-                                           ? "None of your addons list sports. Add a sports addon from Watcher on your phone (Profile → Add-ons)."
+                                           ? "None of your addons list sports. Add a sports addon from Watcher on your phone (Profile → Advanced → Add-ons)."
                                            : "Nothing is listed right now. Check back closer to game time.")
                     }
                     if !model.sportsCatalogs.isEmpty {

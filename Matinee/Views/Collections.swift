@@ -120,7 +120,7 @@ struct LiveSportsView: View {
                     } else {
                         EmptyStateView(symbol: "sportscourt", title: "No live sports",
                                        message: model.sportsCatalogs.isEmpty
-                                           ? "None of your addons list sports. Add a sports addon in Profile → Add-ons."
+                                           ? "None of your addons list sports. Add a sports addon in Profile → Advanced → Add-ons."
                                            : "Nothing is listed right now. Check back closer to game time.")
                             .padding(.top, 40)
                     }

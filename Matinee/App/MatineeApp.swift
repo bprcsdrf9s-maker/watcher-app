@@ -136,6 +136,10 @@ struct MainTabs: View {
             if AppInfo.shouldShowWhatsNew { showWhatsNew = true }
         }
         .sheet(isPresented: $showWhatsNew) { WhatsNewView() }
+        .sheet(isPresented: Binding(get: { model.showStreamSetup && !showWhatsNew },
+                                    set: { model.showStreamSetup = $0 })) {
+            StreamSetupView()
+        }
         .onChange(of: selection) { _, tab in opened.insert(tab) }
         .onChange(of: model.pendingDetail) { _, item in
             guard let item else { return }

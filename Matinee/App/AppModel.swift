@@ -346,6 +346,10 @@ final class AppModel {
         email = account.email
         choosingProfile = false
         await refresh()
+        // A new (or empty) Watcher account: walk through adding a source before the first Play.
+        #if os(iOS)
+        if activeProfileId == profileId { offerStreamSetupIfNeeded() }
+        #endif
     }
 
     /// The Stremio account playback progress belongs to. Captured when a video starts, so
@@ -373,6 +377,56 @@ final class AppModel {
 
     /// Watcher accounts keep their addons on Watcher's server, so they're managed in the app.
     var usesWatcherAccount: Bool { StremioAPI.isWatcherKey(authKey) }
+
+    /// Whether any installed addon can return streams. Cinemeta and OpenSubtitles alone can't.
+    var hasStreamSources: Bool {
+        addons.contains { $0.manifest.resources.contains { $0.name == "stream" } }
+    }
+
+    /// The Set Up Streaming sheet: shown after a Watcher sign-in when the account has nothing to play
+    /// from yet, and when Play is pressed with no stream sources.
+    var showStreamSetup = false
+
+    /// Opens Set Up Streaming when a Watcher account has no stream sources. Returns true when it did.
+    @discardableResult
+    func offerStreamSetupIfNeeded() -> Bool {
+        guard usesWatcherAccount, !addons.isEmpty, !hasStreamSources else { return false }
+        showStreamSetup = true
+        return true
+    }
+
+    /// Copies the addons of a Stremio account into this Watcher account, keeping the ones already here.
+    /// Signs in to Stremio once and signs out again; the password isn't stored. Returns how many were added.
+    func importAddonsFromStremio(email: String, password: String) async throws -> Int {
+        guard let key = authKey, usesWatcherAccount else { return 0 }
+        let stremio = try await StremioAPI.login(email: email, password: password)
+        let theirs: [[String: Any]]
+        do {
+            theirs = try await StremioAPI.addonDescriptors(authKey: stremio.authKey).items
+        } catch {
+            await StremioAPI.logout(authKey: stremio.authKey)
+            throw error
+        }
+        await StremioAPI.logout(authKey: stremio.authKey)
+        guard authKey == key else { return 0 }
+        var added = 0
+        try await editProviders(key: key) { list in
+            added = 0
+            var seen = Set(list.compactMap { $0["transportUrl"] as? String })
+            for var item in theirs {
+                guard list.count < 60,
+                      let url = item["transportUrl"] as? String, url.lowercased().hasPrefix("https://"),
+                      let manifest = item["manifest"] as? [String: Any],
+                      let id = manifest["id"] as? String, !id.isEmpty, manifest["name"] is String,
+                      !seen.contains(url) else { continue }
+                seen.insert(url)
+                item["flags"] = ["official": false, "protected": false]
+                list.append(item)
+                added += 1
+            }
+        }
+        return added
+    }
 
     /// Adds an addon by its link (https://… or stremio://…/manifest.json) to a Watcher account.
     func installAddon(from link: String) async throws {

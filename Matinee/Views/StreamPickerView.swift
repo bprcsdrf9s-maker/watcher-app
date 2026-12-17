@@ -97,8 +97,22 @@ struct StreamPickerView: View {
                 }
 
                 if streams.started && streams.groups.isEmpty {
-                    EmptyStateView(symbol: "antenna.radiowaves.left.and.right.slash", title: "No stream addons",
-                                   message: "Add a stream addon in Profile → Add-ons, then pull to refresh on Home.")
+                    if model.usesWatcherAccount {
+                        EmptyStateView(symbol: "antenna.radiowaves.left.and.right.slash", title: "Nothing to stream from yet",
+                                       message: "Add a source once and every title starts with one tap.",
+                                       actionTitle: "Set Up Streaming") {
+                            dismiss()
+                            // After this sheet has gone, so the setup sheet has somewhere to present from.
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(500))
+                                model.showStreamSetup = true
+                            }
+                        }
+                        .listRowBackground(Color.clear)
+                    } else {
+                        EmptyStateView(symbol: "antenna.radiowaves.left.and.right.slash", title: "No stream addons",
+                                       message: "Add a stream addon to your Stremio account, then pull to refresh on Home.")
+                    }
                 } else if streams.allLoaded && !streams.groups.isEmpty
                             && streams.groups.allSatisfy({ streams.visible($0, showAll: showAll).isEmpty }) {
                     EmptyStateView(symbol: "film.stack", title: "No working streams",

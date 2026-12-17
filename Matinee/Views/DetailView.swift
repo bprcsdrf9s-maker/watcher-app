@@ -34,6 +34,8 @@ struct DetailView: View {
             Downloads.shared.play(local, model: model, restart: fromStart, target: choice)
             return
         }
+        // A Watcher account with nothing to stream from: set that up instead of an empty stream list.
+        if model.offerStreamSetupIfNeeded() { return }
         Haptics.play()
         restart = fromStart
         if Pref.manual || choice.video?.isUpcoming == true { target = choice }
