@@ -384,6 +384,25 @@ do {
     let p7Claim: (StreamItem) -> ProbedFile? = { $0.url == claims4K.url ? p7 : really1080 }
     check(BestStream.pick([claims4K, modest], probe: p7Claim) == modest, "a real DV profile 7 file loses to one that shows its picture")
     check(BestStream.isStrong(modest, target: 2160, probe: really4K) == true, "strong by the real 4K frame")
+
+    // Ranking for the best picture: HDR or not, then the source, then the HDR format, then size, then sound.
+    let remuxHDR10 = stream("Torrentio\n4k HDR", "https://c.example/3.mkv", file: "Movie.2160p.UHD.BluRay.REMUX.HDR10.TrueHD.7.1.Atmos.mkv 62 GB")
+    let webDV = stream("Torrentio\n4k DV | HDR", "https://d.example/4.mkv", file: "Movie.2160p.WEB-DL.DV.HDR.DDP5.1.H.265.mkv 16 GB")
+    check(BestStream.pick([webDV, remuxHDR10]) == remuxHDR10, "a 4K HDR10 remux beats a 4K Dolby Vision web copy")
+    let sdrRemux = stream("Torrentio\n4k", "https://e.example/5.mkv", file: "Movie.2160p.BluRay.REMUX.HEVC.TrueHD.7.1.mkv 55 GB")
+    let hdrWeb = stream("Torrentio\n4k HDR", "https://f.example/6.mkv", file: "Movie.2160p.WEB-DL.HDR10.DDP5.1.H.265.mkv 16 GB")
+    check(BestStream.pick([sdrRemux, hdrWeb]) == hdrWeb, "any HDR beats SDR before the source counts")
+    let bigWeb = stream("Torrentio\n4k HDR", "https://g.example/7.mkv", file: "Movie.2160p.WEB-DL.HDR10.DDP5.1.H.265-A.mkv 28 GB")
+    let atmosWeb = stream("Torrentio\n4k HDR", "https://h.example/8.mkv", file: "Movie.2160p.WEB-DL.HDR10.DDP5.1.Atmos.H.265-B.mkv 12 GB")
+    check(BestStream.pick([atmosWeb, bigWeb]) == bigWeb, "a much bigger file (more bitrate) beats better sound")
+    let nearWeb = stream("Torrentio\n4k HDR", "https://i.example/9.mkv", file: "Movie.2160p.WEB-DL.HDR10.DDP5.1.H.265-A.mkv 21 GB")
+    let nearAtmos = stream("Torrentio\n4k HDR", "https://j.example/10.mkv", file: "Movie.2160p.WEB-DL.HDR10.DDP5.1.Atmos.H.265-B.mkv 20 GB")
+    check(BestStream.pick([nearWeb, nearAtmos]) == nearAtmos, "files within 25% count as the same bitrate; sound decides")
+    let sdr4K = stream("Torrentio\n4k", "https://k.example/11.mkv", file: "Movie.2160p.WEB-DL.DDP5.1.H.265.mkv")
+    check(!BestStream.isStrong(sdr4K, target: 2160), "4K SDR waits for slower sources that may have HDR")
+    check(BestStream.isStrong(webDV, target: 2160), "4K Dolby Vision starts right away")
+    check(BestStream.isStrong(stream("Comet\n1080p WEB-DL DDP5.1", "https://l.example/12.mkv"), target: 1080),
+          "at a 1080p target, SDR still starts right away")
 }
 
 // MARK: Quality badges from the file

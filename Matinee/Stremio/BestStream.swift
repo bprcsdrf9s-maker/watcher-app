@@ -14,8 +14,10 @@ import UIKit
 /// HDR10+), or everything for a file that couldn't be opened in time.
 ///
 /// Rank clean copies first, then decoder support and picture compatibility. Within a compatible
-/// group, prefer files that were checked. Next compare target resolution, HDR, source, sound,
-/// channels and size. Preserve provider order for ties.
+/// group, prefer files that were checked. Next compare target resolution, then HDR or not, then the
+/// source (a disc remux carries several times a web release's bitrate), then the HDR format, then the
+/// file size in 25% steps (a bitrate stand-in), then sound and channels, then exact size.
+/// Preserve provider order for ties.
 enum BestStream {
     /// A12-era Apple TVs and older iPhones/iPads decode AV1 in software, which stutters at 4K.
     static let hardwareAV1 = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
@@ -31,11 +33,13 @@ enum BestStream {
 
     /// Good enough to start without waiting for slower providers: target resolution, no camera copy
     /// or upscale, a WEB-DL/Blu-ray/remux source, a labeled 5.1 or 7.1 layout, and a picture Apple
-    /// devices show. Unlabeled, mono or stereo audio waits for the 5-second window instead.
+    /// devices show. At 4K it must also be HDR: a slower provider often has the HDR or Dolby Vision
+    /// version of a title whose first answer is SDR. Anything else waits for the 5-second window.
     static func isStrong(_ stream: StreamItem, target: Int, probe: ProbedFile? = nil) -> Bool {
         let score = Score(stream, target: target, probe: probe)
         return score.notJunk == 1 && score.decodable == 1 && score.showsPicture == 1
             && (probe?.heightClass ?? Labels.of(stream).height) == target && score.source >= 4 && score.channels >= 2
+            && (target < 2160 || score.hdrClass == 1)
     }
 
     /// The picture height a stream's text names, for ranking, badges and when to start. Explicit
@@ -88,14 +92,19 @@ enum BestStream {
         let decodable: Int
         let resolution: Int
         let showsPicture: Int
+        /// 1 for any HDR picture (HDR10, HDR10+, HLG, Dolby Vision), 0 for SDR.
+        let hdrClass: Int
         let hdr: Int
         let source: Int
+        /// The size in 25% steps: files this close count as the same bitrate, so sound decides between them.
+        let sizeStep: Int
         let audio: Int
         let channels: Int
         let bytes: Int64
 
         private var tuple: [Int64] {
-            [Int64(notJunk), Int64(decodable), Int64(showsPicture), Int64(verified), Int64(resolution), Int64(hdr), Int64(source), Int64(audio), Int64(channels), bytes]
+            [Int64(notJunk), Int64(decodable), Int64(showsPicture), Int64(verified), Int64(resolution),
+             Int64(hdrClass), Int64(source), Int64(hdr), Int64(sizeStep), Int64(audio), Int64(channels), bytes]
         }
 
         static func < (a: Score, b: Score) -> Bool {
@@ -120,6 +129,7 @@ enum BestStream {
             if let height, let i = order.firstIndex(of: height) { resolution = order.count - i } else { resolution = 0 }
 
             hdr = probe?.hdrRank(saysHDR10Plus: labels.saysHDR10Plus) ?? labels.hdr
+            hdrClass = hdr >= 2 ? 1 : 0
 
             if probe?.audioOnlyFile == true {
                 showsPicture = 0
@@ -141,6 +151,7 @@ enum BestStream {
             } else {
                 bytes = labels.bytes
             }
+            sizeStep = bytes > 0 ? Int((log(Double(bytes)) / log(1.25)).rounded(.down)) : 0
         }
     }
 
