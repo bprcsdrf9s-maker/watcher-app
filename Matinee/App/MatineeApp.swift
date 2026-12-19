@@ -143,7 +143,7 @@ struct MainTabs: View {
         .onChange(of: selection) { _, tab in opened.insert(tab) }
         .onChange(of: model.pendingDetail) { _, item in
             guard let item else { return }
-            paths[selection, default: NavigationPath()].append(Route.meta(item))
+            paths[selection, default: NavigationPath()].append(Route.meta(item, autoplayVideoId: model.takePendingAutoplay()))
             model.pendingDetail = nil
         }
         // A new-episode alert was tapped: open that show.

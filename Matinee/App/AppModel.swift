@@ -85,7 +85,16 @@ final class AppModel {
         }
     }
 
-    func openDetail(_ item: MetaItem) { pendingDetail = item }
+    func openDetail(_ item: MetaItem, play: Bool = false) {
+        pendingAutoplay = play ? (item.type == "series" ? "first" : item.playableVideoId) : nil
+        pendingDetail = item
+    }
+    /// With `pendingDetail`: the video to start once its page opens ("first" for a show), from Watch Now.
+    private(set) var pendingAutoplay: String?
+    func takePendingAutoplay() -> String? {
+        defer { pendingAutoplay = nil }
+        return pendingAutoplay
+    }
     /// Same entries keyed by id, for quick lookups from every poster.
     private(set) var libraryById: [String: LibraryEntry] = [:]
 

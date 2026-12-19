@@ -600,8 +600,9 @@ struct TVMPVControlsView: View {
                                     HeadphoneControls.noteLocalPress()
                                     onPlayNext()
                                 } label: {
-                                    Label("Next Episode in \(upNext.secondsLeft)", systemImage: "play.fill").monospacedDigit()
+                                    NextEpisodeLabel(episode: upNext.episode, progress: upNext.progress, ringSize: 40, font: .body)
                                 }
+                                .accessibilityValue("Starts in \(upNext.secondsLeft) seconds")
                                 .buttonStyle(SkipButtonStyle())
                                 .focused($focus, equals: .upNextPlay)
                             }

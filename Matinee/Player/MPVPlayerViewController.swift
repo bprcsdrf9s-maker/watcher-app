@@ -25,6 +25,11 @@ final class MPVPlayerViewController: UIViewController {
     private var rotating = false
     private var headphones: HeadphoneControls?
     private let moreButton = PostPlayButton.make()
+    private var controlsView: UIView?
+    /// More Like This over the player, with the credits in a small window.
+    private lazy var showcase = InPlayerShowcase(player: self, video: videoView, session: session) { [weak self] in
+        [self?.controlsView].compactMap { $0 }
+    }
     private lazy var pip: MPVPictureInPicture? = MPVPictureInPicture(player: player)
     private let keyEvents = PassthroughSubject<PlayerKey, Never>()
     private lazy var previews = ScrubPreviews(url: session.request.url, headers: session.request.headers,
@@ -103,9 +108,17 @@ final class MPVPlayerViewController: UIViewController {
         host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(host.view)
         host.didMove(toParent: self)
+        controlsView = host.view
         moreButton.pin(in: view)
         moreButton.onTap = { [weak self] in self?.session.openMoreLikeThis() }
         moreButton.onDismiss = { [weak self] in self?.session.dismissMoreLikeThis() }
+        session.showShowcase = { [weak self] creditsWindow in
+            // Not while the video is in Picture in Picture: the player closes to the showcase instead.
+            guard let self, !self.closed, self.pip?.isActive != true, !self.player.isRenderingForPip else { return false }
+            self.moreButton.setShown(false)
+            return self.showcase.show(creditsWindow: creditsWindow)
+        }
+        session.creditsWindowEnded = { [weak self] in self?.showcase.creditsEnded() }
         if let pip {
             pip.displayLayer.frame = videoView.bounds
             // Under the Metal layer: out of sight, but on screen with a recent frame, so iOS can
@@ -186,6 +199,7 @@ final class MPVPlayerViewController: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         fitVideoToView()
+        showcase.layout()
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
@@ -525,31 +539,29 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
                 if upNext.visible, player.errorMessage == nil {
                     VStack {
                         Spacer()
-                        HStack {
+                        HStack(spacing: 10) {
                             Spacer()
-                            VStack(alignment: .trailing, spacing: 8) {
-                                Text(upNext.title)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.white.opacity(0.85))
-                                    .lineLimit(1)
-                                HStack(spacing: 8) {
-                                    Button(action: onDismissUpNext) {
-                                        Text("Watch Credits")
-                                            .font(.subheadline.weight(.semibold))
-                                            .padding(.horizontal, 14).padding(.vertical, 10)
-                                            .background(.ultraThinMaterial, in: Capsule())
-                                    }
-                                    Button { Haptics.play(); onPlayNext() } label: {
-                                        Label("Next Episode in \(upNext.secondsLeft)", systemImage: "play.fill")
-                                            .font(.subheadline.weight(.semibold))
-                                            .monospacedDigit()
-                                            .padding(.horizontal, 16).padding(.vertical, 10)
-                                            .foregroundStyle(Color.black)
-                                            .background(Color.white, in: Capsule())
-                                    }
-                                }
+                            // ✕, or a swipe on the button: watch the credits instead.
+                            Button(action: onDismissUpNext) {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 36, height: 36)
+                                    .background(.black.opacity(0.55), in: Circle())
                             }
-                            .frame(maxWidth: 380, alignment: .trailing)
+                            .accessibilityLabel("Watch Credits")
+                            Button { Haptics.play(); onPlayNext() } label: {
+                                NextEpisodeLabel(episode: upNext.episode, progress: upNext.progress)
+                                    .foregroundStyle(Color.black)
+                                    .padding(.leading, 12).padding(.trailing, 16).padding(.vertical, 9)
+                                    .background(Color(white: 0.86), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            }
+                            .accessibilityLabel("Next Episode, \(upNext.title)")
+                            .accessibilityValue("Starts in \(upNext.secondsLeft) seconds")
+                            .accessibilityAction(named: "Watch Credits", onDismissUpNext)
+                            .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { drag in
+                                if drag.translation.width > 40 || drag.translation.height > 40 { onDismissUpNext() }
+                            })
                         }
                     }
                     .padding(.trailing, 20)

@@ -2,8 +2,10 @@ import SwiftUI
 import UIKit
 
 /// "More Like This" at the end of a movie: a button while the credits roll, and a full screen of
-/// similar titles when the movie ends or is closed during the credits. Series go on to the next
-/// episode instead, so this is for movies only.
+/// similar titles when the movie ends or is closed during the credits. On iPhone and iPad that screen
+/// comes up inside the player by itself when the credits start, with the credits rolling on in a small
+/// window at the top left. Series go on to the next episode
+/// instead, so this is for movies only.
 enum PostPlay {
     static func eligible(_ request: PlaybackRequest) -> Bool {
         guard let seed = request.seed else { return false }
@@ -21,17 +23,28 @@ enum PostPlay {
     }
 }
 
-/// Full-screen list of similar titles. Picking one opens its page; Close goes back where you were.
+/// What comes after a movie. iPhone and iPad: a full-screen showcase of up to five titles (sequels first),
+/// turning every few seconds, each with Watch Now and More Info. Apple TV: a row of posters.
+/// ✕ (or Back to Browse) goes back where you were.
 struct PostPlayView: View {
     let finishedTitle: String
     let backdrop: URL?
     let load: () async -> [MetaItem]
+    /// Opens the title's page and starts it.
+    var onPlay: (MetaItem) -> Void = { _ in }
+    /// Opens the title's page.
     let onPick: (MetaItem) -> Void
     let onClose: () -> Void
 
     @State private var items: [MetaItem]? = nil
 
     var body: some View {
+        #if os(iOS)
+        PostPlayShowcase(finishedTitle: finishedTitle, items: items, onPlay: onPlay, onPick: onPick, onClose: onClose)
+            .task {
+                if items == nil { items = await load() }
+            }
+        #else
         ZStack {
             Theme.background.ignoresSafeArea()
             if let art = backdrop ?? items?.first?.background {
@@ -46,6 +59,7 @@ struct PostPlayView: View {
         .task {
             if items == nil { items = await load() }
         }
+        #endif
     }
 
     @ViewBuilder private var content: some View {
@@ -145,6 +159,310 @@ struct PostPlayView: View {
     private let rowSpacing: CGFloat = 12
     private let rowVerticalPadding: CGFloat = 0
     #endif
+}
+
+#if os(iOS)
+/// The end-of-movie showcase: one title at a time over its full-screen artwork, with its logo, rating, year,
+/// genre and story, Watch Now and More Info. Swipe for the next; it also moves on by itself every 8 seconds
+/// (not with Reduce Motion or VoiceOver on). The dots show where you are.
+struct PostPlayShowcase: View {
+    let finishedTitle: String
+    let items: [MetaItem]?
+    let onPlay: (MetaItem) -> Void
+    let onPick: (MetaItem) -> Void
+    let onClose: () -> Void
+
+    @State private var page = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    private var shown: [MetaItem] { Array((items ?? []).prefix(5)) }
+    private var turnsByItself: Bool { !reduceMotion && !UIAccessibility.isVoiceOverRunning && shown.count > 1 }
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+            if items == nil {
+                ProgressView().tint(.white).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if shown.isEmpty {
+                VStack(spacing: 18) {
+                    Text("Nothing similar found right now.").foregroundStyle(.secondary)
+                    Button("Back to Browse", action: onClose)
+                        .font(.headline)
+                        .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                TabView(selection: $page) {
+                    ForEach(Array(shown.enumerated()), id: \.element.id) { index, item in
+                        slide(item).tag(index)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .ignoresSafeArea()
+                .overlay(alignment: .bottom) { dots.padding(.bottom, 18) }
+                .task(id: page) {
+                    // Each swipe restarts the wait, so a title you just moved to stays a while.
+                    guard turnsByItself else { return }
+                    try? await Task.sleep(for: .seconds(8))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.easeInOut(duration: 0.6)) { page = (page + 1) % shown.count }
+                }
+            }
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close")
+            .padding(.top, 12)
+            .padding(.trailing, 20)
+        }
+        .preferredColorScheme(.dark)
+        .accessibilityAction(named: "Close") { onClose() }
+    }
+
+    private func slide(_ item: MetaItem) -> some View {
+        let wide = sizeClass == .regular
+        return ZStack(alignment: .bottomLeading) {
+            Color.clear
+                .overlay { RemoteImage(url: item.background ?? item.poster, fallback: item.poster) }
+                .clipped()
+                .accessibilityHidden(true)
+            // Dark toward the bottom and left, so the text stays readable over any artwork.
+            LinearGradient(stops: [.init(color: .clear, location: 0.35), .init(color: .black.opacity(0.75), location: 0.7),
+                                   .init(color: .black, location: 1)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .leading, endPoint: .center)
+            VStack(alignment: .leading, spacing: 12) {
+                WatcherTitle(meta: item, size: wide ? 44 : 32, logoHeight: wide ? 110 : 80)
+                    .frame(maxWidth: wide ? 440 : 300, alignment: .leading)
+                metaLine(item)
+                if let story = item.description, !story.isEmpty {
+                    Text(story)
+                        .font(wide ? .body : .subheadline)
+                        .foregroundStyle(.white.opacity(0.9))
+                        .lineLimit(3)
+                        .frame(maxWidth: 560, alignment: .leading)
+                }
+                HStack(spacing: 12) {
+                    Button { onPlay(item) } label: {
+                        Label("Watch Now", systemImage: "play.fill")
+                            .font(.headline)
+                            .padding(.horizontal, 20)
+                            .frame(height: 46)
+                            .foregroundStyle(.black)
+                            .background(.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    Button { onPick(item) } label: {
+                        Label("More Info", systemImage: "info.circle")
+                            .font(.headline)
+                            .padding(.horizontal, 20)
+                            .frame(height: 46)
+                            .foregroundStyle(.white)
+                            .background(.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+            }
+            .padding(.horizontal, wide ? 48 : 24)
+            .padding(.bottom, 56)
+        }
+        .task { await ContentRatings.shared.load(item) }
+    }
+
+    /// "PG-13  2024  Action", or "TV-MA  Series  Drama".
+    private func metaLine(_ item: MetaItem) -> some View {
+        HStack(spacing: 10) {
+            if let rating = ContentRatings.shared.rating(for: item) { Text(rating) }
+            if item.type == "series" { Text("Series") }
+            if let year = item.year { Text(year) }
+            if let genre = item.genres.first { Text(genre) }
+        }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(.white.opacity(0.85))
+    }
+
+    private var dots: some View {
+        HStack(spacing: 9) {
+            ForEach(shown.indices, id: \.self) { i in
+                Circle()
+                    .fill(i == page ? Color.white : Color.white.opacity(0.35))
+                    .frame(width: 8, height: 8)
+                    .onTapGesture { withAnimation { page = i } }
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Title \(page + 1) of \(shown.count)")
+        .accessibilityHint("Swipe left or right to see the others.")
+    }
+}
+#endif
+
+#if os(iOS)
+/// The showcase inside the player, the way it comes up while the credits roll: it fills the screen, and
+/// the movie goes on in a small window at the top left. Tap the window to go back to the movie; it goes
+/// away by itself when the movie ends. The player keeps playing underneath the whole time, so nothing
+/// reloads; the video view is only scaled down (a transform), which neither player has to redraw for.
+@MainActor
+final class InPlayerShowcase {
+    private weak var player: UIViewController?
+    private let video: UIView
+    private let session: PlaybackSession
+    /// What the player shows over the video (its controls, the More Like This button): hidden meanwhile.
+    private let covering: () -> [UIView]
+    private var host: UIHostingController<PostPlayView>?
+    private var hidden: [UIView] = []
+    private var videoIndex: Int?
+    private var hasWindow = false
+    /// Over the small window: takes the tap (and VoiceOver), and draws its rounded border.
+    private lazy var windowButton: UIButton = {
+        let b = UIButton(type: .custom)
+        b.backgroundColor = .clear
+        b.layer.cornerRadius = Self.corner
+        b.layer.borderWidth = 1
+        b.layer.borderColor = UIColor.white.withAlphaComponent(0.28).cgColor
+        b.accessibilityLabel = "Credits"
+        b.accessibilityHint = "Goes back to the movie."
+        b.addAction(UIAction { [weak self] _ in self?.backToMovie() }, for: .touchUpInside)
+        return b
+    }()
+
+    private static let corner: CGFloat = 12
+
+    var isShown: Bool { host != nil }
+
+    init(player: UIViewController, video: UIView, session: PlaybackSession, covering: @escaping () -> [UIView]) {
+        self.player = player
+        self.video = video
+        self.session = session
+        self.covering = covering
+    }
+
+    /// Shows it over the player; false when it can't (no screen to show it on).
+    func show(creditsWindow: Bool) -> Bool {
+        guard let player, player.viewIfLoaded?.window != nil, host == nil else { return false }
+        let root = player.view!
+        let session = self.session
+        let view = PostPlayView(
+            finishedTitle: session.request.title,
+            backdrop: nil,
+            load: { await session.similarTitles() },
+            onPlay: { item in session.closeShowcase(choosing: .play(item)) },
+            onPick: { item in session.closeShowcase(choosing: .info(item)) },
+            onClose: { session.closeShowcase(choosing: nil) }
+        )
+        let host = UIHostingController(rootView: view)
+        host.view.backgroundColor = .black
+        host.view.frame = root.bounds
+        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        host.view.alpha = 0
+        player.addChild(host)
+        root.addSubview(host.view)
+        host.didMove(toParent: player)
+        self.host = host
+
+        hidden = covering().filter { !$0.isHidden }
+        hidden.forEach { $0.isHidden = true }
+
+        if creditsWindow {
+            hasWindow = true
+            videoIndex = root.subviews.firstIndex(of: video)
+            // Above the showcase, then down into its corner.
+            root.bringSubviewToFront(video)
+            root.addSubview(windowButton)
+            windowButton.frame = windowFrame(in: root)
+            windowButton.alpha = 0
+            video.layer.cornerRadius = Self.corner / miniScale(in: root)
+            video.clipsToBounds = true
+        }
+        UIView.animate(withDuration: 0.45, delay: 0, options: [.curveEaseInOut]) {
+            host.view.alpha = 1
+            if creditsWindow {
+                self.layout()
+                self.windowButton.alpha = 1
+            }
+        }
+        UIAccessibility.post(notification: .screenChanged, argument: host.view)
+        return true
+    }
+
+    /// Keeps the window in its corner after a rotation or a size change; the player calls it on layout.
+    func layout() {
+        guard hasWindow, let root = player?.viewIfLoaded else { return }
+        let scale = miniScale(in: root)
+        let window = windowFrame(in: root)
+        // Full screen underneath the transform, which scales around the view's center: that center moves
+        // to the small window's.
+        if video.bounds.size != root.bounds.size {
+            video.transform = .identity
+            video.frame = root.bounds
+        }
+        video.transform = CGAffineTransform(translationX: window.midX - root.bounds.midX, y: window.midY - root.bounds.midY)
+            .scaledBy(x: scale, y: scale)
+        video.layer.cornerRadius = Self.corner / scale
+        windowButton.frame = window
+    }
+
+    /// Where the small window sits: the top left, inside the safe area.
+    private func windowFrame(in root: UIView) -> CGRect {
+        let scale = miniScale(in: root)
+        let insets = root.safeAreaInsets
+        return CGRect(x: insets.left + 20, y: max(insets.top, 12) + 8,
+                      width: (root.bounds.width * scale).rounded(), height: (root.bounds.height * scale).rounded())
+    }
+
+    /// About a third of the screen across on iPhone, a quarter on iPad.
+    private func miniScale(in root: UIView) -> CGFloat {
+        let fraction: CGFloat = root.traitCollection.horizontalSizeClass == .regular && root.bounds.width > 900 ? 0.26 : 0.34
+        let width = min(root.bounds.width * fraction, 460)
+        return max(0.1, width / max(root.bounds.width, 1))
+    }
+
+    /// The movie ended under the showcase: the window goes, the showcase stays.
+    func creditsEnded() {
+        guard hasWindow else { return }
+        hasWindow = false
+        windowButton.removeFromSuperview()
+        UIView.animate(withDuration: 0.3) { self.video.alpha = 0 }
+    }
+
+    /// The window was tapped: the movie grows back to full screen with its controls, and the showcase goes.
+    private func backToMovie() {
+        guard hasWindow, let host else { return }
+        session.backToMovie()
+        hasWindow = false
+        windowButton.removeFromSuperview()
+        UIView.animate(withDuration: 0.4, delay: 0, options: [.curveEaseInOut]) {
+            self.video.transform = .identity
+            self.video.layer.cornerRadius = 0
+            host.view.alpha = 0
+        } completion: { _ in
+            self.restoreVideo()
+            host.willMove(toParent: nil)
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+            self.host = nil
+            self.hidden.forEach { $0.isHidden = false }
+            self.hidden = []
+        }
+    }
+
+    private func restoreVideo() {
+        guard let root = player?.viewIfLoaded else { return }
+        video.transform = .identity
+        video.layer.cornerRadius = 0
+        video.alpha = 1
+        if let videoIndex, videoIndex < root.subviews.count {
+            root.insertSubview(video, at: videoIndex)
+        } else {
+            root.sendSubviewToBack(video)
+        }
+        videoIndex = nil
+    }
 }
 
 #if os(iOS)

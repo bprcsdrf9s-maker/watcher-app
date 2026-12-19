@@ -891,3 +891,40 @@ struct LaunchReveal: View {
         }
     }
 }
+
+/// The Next Episode button's label: a play icon inside a ring that fills as the countdown runs, then
+/// "Next Episode S1 E2". The ring and text take the button's foreground color.
+struct NextEpisodeLabel: View {
+    let episode: String
+    /// 0 to 1.
+    let progress: Double
+    var ringSize: CGFloat = 26
+    var font: Font = .subheadline
+
+    var body: some View {
+        HStack(spacing: ringSize * 0.4) {
+            ZStack {
+                Circle().stroke(lineWidth: ringSize * 0.1).opacity(0.3)
+                Circle()
+                    .trim(from: 0, to: max(0, min(1, progress)))
+                    .stroke(style: StrokeStyle(lineWidth: ringSize * 0.1, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    // One second per step: the ring moves smoothly between the countdown's ticks.
+                    .animation(.linear(duration: 1), value: progress)
+                Image(systemName: "play.fill")
+                    .font(.system(size: ringSize * 0.38, weight: .bold))
+                    .offset(x: ringSize * 0.03)
+            }
+            .frame(width: ringSize, height: ringSize)
+            Group {
+                if episode.isEmpty {
+                    Text("Next Episode").bold()
+                } else {
+                    Text("\(Text("Next Episode").bold())  \(episode)")
+                }
+            }
+            .font(font)
+            .lineLimit(1)
+        }
+    }
+}

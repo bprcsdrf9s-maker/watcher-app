@@ -143,17 +143,67 @@ final class PlaybackSession {
     private(set) var moreLikeThisDismissed = false
     func dismissMoreLikeThis() { moreLikeThisDismissed = true }
     /// Whether the player should show its "More Like This" button right now.
-    var showsMoreLikeThisButton: Bool { isMovie && !finished && !moreLikeThisDismissed && inCredits }
+    var showsMoreLikeThisButton: Bool { isMovie && !finished && !moreLikeThisDismissed && !showcaseInPlayer && inCredits }
     /// Closing the player now goes to the More Like This screen: during the credits (unless the button was
     /// closed to watch them), at the very end, or when the button was tapped.
     var closesToPostPlay: Bool { wantsPostPlay || (inCredits && !moreLikeThisDismissed) }
 
     func similarTitles() async -> [MetaItem] { await similarTask?.value ?? [] }
 
-    /// Leaves the player for the "More Like This" screen.
-    func openMoreLikeThis() {
-        guard isMovie, !wantsPostPlay else { return }
+    // MARK: Showcase in the player (iPhone and iPad)
+
+    /// Set by a player that can show the showcase over itself, with the credits going on in a small
+    /// window (creditsWindow true) or, once the movie is over, without it. False when it can't right
+    /// now (in Picture in Picture), and then the player closes to the showcase as before.
+    var showShowcase: ((_ creditsWindow: Bool) -> Bool)?
+    /// Set by the player: the movie ended under the showcase, so its credits window goes away.
+    var creditsWindowEnded: (() -> Void)?
+    /// The player is showing the showcase over the movie: closing it doesn't show the showcase again.
+    private(set) var showcaseInPlayer = false
+    /// What was picked in the showcase in the player; PlayerPresenter does it once the player has closed.
+    enum ShowcaseChoice { case play(MetaItem), info(MetaItem) }
+    private(set) var showcaseChoice: ShowcaseChoice?
+
+    /// Leaves the movie for "More Like This": the showcase over the player when it can show it there,
+    /// else the player closes to it. movieOver: the movie reached its very end.
+    func openMoreLikeThis(movieOver: Bool = false) {
+        guard isMovie else { return }
+        if showcaseInPlayer {
+            if movieOver { creditsWindowEnded?() }
+            return
+        }
+        guard !wantsPostPlay else { return }
         wantsPostPlay = true
+        if showShowcase?(!movieOver) == true {
+            showcaseInPlayer = true
+        } else {
+            requestClose?()
+        }
+    }
+
+    /// The credits started: the showcase comes up by itself, with the credits rolling on in the small window.
+    /// Their real start when the file's chapters or TheIntroDB know it, else the cautious guess near the end
+    /// (see PostPlay.inCredits). Not again after the window was tapped or the button closed.
+    private func showcaseAtCreditsIfNeeded(playing: Bool) {
+        guard isMovie, playing, !finished, !moreLikeThisDismissed, !wantsPostPlay, inCredits,
+              let showShowcase else { return }
+        // Tried every second until the player can show it (it can't in Picture in Picture).
+        if showShowcase(true) {
+            wantsPostPlay = true
+            showcaseInPlayer = true
+        }
+    }
+
+    /// The credits window was tapped: back to the movie, full screen, for the rest of the credits.
+    func backToMovie() {
+        showcaseInPlayer = false
+        wantsPostPlay = false
+        moreLikeThisDismissed = true
+    }
+
+    /// Watch Now, More Info or ✕ in the showcase in the player: the player closes, then it's done.
+    func closeShowcase(choosing choice: ShowcaseChoice?) {
+        showcaseChoice = choice
         requestClose?()
     }
 
@@ -285,7 +335,10 @@ final class PlaybackSession {
         guard !upNextDismissed, let next = nextRequest else { return }
         if position >= duration - 1.5 { playNext(); return }   // reached the very end
         if !upNext.visible {
-            upNext.show(title: next.subtitle ?? "Next Episode", seconds: 5)
+            // The episode starts by itself once the ring around the button fills: 15 seconds of playback,
+            // or the end of this episode, whichever is first.
+            upNext.show(title: next.subtitle ?? "Next Episode", episode: Self.shortEpisodeLabel(request.nextTarget?.video),
+                        seconds: 15)
         } else if playing {
             upNext.countDown()
             if upNext.secondsLeft <= 0 { playNext() }
@@ -298,6 +351,15 @@ final class PlaybackSession {
         nextRequest = nil
         upNext.hide()
         onPlayNext(next)
+    }
+
+    /// "S1 E2" (no dot, it sits right after "Next Episode"); "Special 3"; "E4"; empty when unknown.
+    static func shortEpisodeLabel(_ video: Video?) -> String {
+        switch (video?.season, video?.episode) {
+        case let (s?, e?): return s == 0 ? "Special \(e)" : "S\(s) E\(e)"
+        case let (nil, e?): return "E\(e)"
+        default: return ""
+        }
     }
 
     /// "Watch Credits": hide the card for the rest of this episode.
@@ -415,7 +477,11 @@ final class PlaybackSession {
         updateUpNext(position: position, playing: playing)
         if Date().timeIntervalSince(lastSync) > 60 { sync(closing: false) }
         // The movie reached its end: go to More Like This.
-        if isMovie, !playing, self.duration > 300, position >= self.duration - 2 { openMoreLikeThis() }
+        if isMovie, !playing, self.duration > 300, position >= self.duration - 2 {
+            openMoreLikeThis(movieOver: true)
+        } else {
+            showcaseAtCreditsIfNeeded(playing: playing)
+        }
     }
 
     func seeked(to position: Double) {
@@ -577,9 +643,13 @@ final class PlayerPresenter {
     // MARK: Helpers
 
     private func end(_ session: PlaybackSession) {
-        // Closing during the credits, or at the very end, of a movie shows More Like This.
-        let postPlay = !session.recovering && session.isMovie && session.closesToPostPlay
+        // Closing during the credits, or at the very end, of a movie shows More Like This, unless the player
+        // was already showing it.
+        let shownInPlayer = session.showcaseInPlayer
+        let postPlay = !shownInPlayer && !session.recovering && session.isMovie && session.closesToPostPlay
         session.requestClose = nil
+        session.showShowcase = nil
+        session.creditsWindowEnded = nil
         session.finish()
         if self.session === session {
             self.session = nil
@@ -587,6 +657,15 @@ final class PlayerPresenter {
             PlaybackActivity.shared.playing = false
         }
         if postPlay { presentPostPlay(for: session) }
+        if shownInPlayer, let choice = session.showcaseChoice {
+            // Wait for the player to finish closing, then open what was picked.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+                switch choice {
+                case .play(let item): self?.model?.openDetail(item, play: true)
+                case .info(let item): self?.model?.openDetail(item)
+                }
+            }
+        }
         if let next = pendingNext {
             pendingNext = nil
             // Wait for the player to finish closing, then start the next episode.
@@ -609,6 +688,9 @@ final class PlayerPresenter {
                 finishedTitle: session.request.title,
                 backdrop: nil,
                 load: { await session.similarTitles() },
+                onPlay: { [weak self] item in
+                    host?.dismiss(animated: true) { self?.model?.openDetail(item, play: true) }
+                },
                 onPick: { [weak self] item in
                     host?.dismiss(animated: true) { self?.model?.openDetail(item) }
                 },
@@ -685,6 +767,11 @@ final class ApplePlayerViewController: ApplePlayerBase {
     private let moreButton = PostPlayButton.make()
     private lazy var previews = ScrubPreviews(url: session.request.url, headers: session.request.headers,
                                               enabled: !session.request.isLive)
+    private var controlsView: UIView?
+    /// More Like This over the player, with the credits in a small window.
+    private lazy var showcase = InPlayerShowcase(player: self, video: videoView, session: session) { [weak self] in
+        [self?.controlsView].compactMap { $0 }
+    }
     #endif
     private var endObserver: NSObjectProtocol?
 
@@ -774,13 +861,22 @@ final class ApplePlayerViewController: ApplePlayerBase {
         }
         if session.isMovie {
             endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.session.openMoreLikeThis() }
+                MainActor.assumeIsolated { self?.session.openMoreLikeThis(movieOver: true) }
             }
         }
         #if os(iOS)
         moreButton.pin(in: view)
         moreButton.onTap = { [weak self] in self?.session.openMoreLikeThis() }
         moreButton.onDismiss = { [weak self] in self?.session.dismissMoreLikeThis() }
+        session.showShowcase = { [weak self] creditsWindow in
+            // Not in Picture in Picture or on AirPlay, where the small window would be empty: the player
+            // closes to the showcase instead.
+            guard let self, self.pip?.isPictureInPictureActive != true,
+                  self.player?.isExternalPlaybackActive != true else { return false }
+            self.moreButton.setShown(false)
+            return self.showcase.show(creditsWindow: creditsWindow)
+        }
+        session.creditsWindowEnded = { [weak self] in self?.showcase.creditsEnded() }
         #endif
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1, preferredTimescale: 600),
                                                       queue: .main) { [weak self] _ in
@@ -826,6 +922,12 @@ final class ApplePlayerViewController: ApplePlayerBase {
         host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(host.view)
         host.didMove(toParent: self)
+        controlsView = host.view
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        showcase.layout()
     }
 
     private func openIn(_ app: ExternalPlayerApp) {
@@ -1256,11 +1358,18 @@ enum IntroDB {
 /// What the Next Episode card shows right now.
 final class UpNextState: ObservableObject {
     @Published private(set) var visible = false
-    @Published private(set) var secondsLeft = 10
+    @Published private(set) var secondsLeft = 15
     @Published private(set) var title = ""
+    /// Short, for the button: "S1 E2".
+    @Published private(set) var episode = ""
+    private(set) var totalSeconds = 15
+    /// How far the countdown has run, 0 to 1: the ring around the button's play icon.
+    var progress: Double { totalSeconds > 0 ? Double(totalSeconds - secondsLeft) / Double(totalSeconds) : 1 }
 
-    func show(title: String, seconds: Int) {
+    func show(title: String, episode: String, seconds: Int) {
         self.title = title
+        self.episode = episode
+        totalSeconds = seconds
         secondsLeft = seconds
         withAnimation(.easeInOut(duration: 0.25)) { visible = true }
     }
