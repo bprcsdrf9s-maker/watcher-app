@@ -48,7 +48,8 @@ enum AddonClient {
         guard let url = resourceURL(addon, resource: "catalog", type: catalog.type, id: catalog.id, extra: extra) else {
             return []
         }
-        return try await fetch(CatalogResponse.self, from: url).metas
+        // Each title once: some addons list one more than once.
+        return MetaItem.unique(try await fetch(CatalogResponse.self, from: url).metas)
     }
 
     // MARK: Meta
@@ -153,10 +154,10 @@ enum AddonClient {
 }
 
 extension ManifestCatalog {
-    /// Stremio's row title: "Trending Movies - Movie".
+    /// The row title: "Popular – Movie", or just "Trending Movies" when the name already says what's in it.
     func title(addonName: String) -> String {
         let base = (name?.isEmpty == false ? name! : addonName)
-        return "\(base) – \(Format.typeName(type))"
+        return Self.rowTitle(name: base, type: type, typeName: Format.typeName(type))
     }
 
     /// Name for the Discover catalog picker.

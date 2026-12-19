@@ -555,5 +555,26 @@ do {
     check(ProgressRules.lastWatched(gone) == ProgressRules.lastWatched(both), "dismissal leaves the watch time alone")
 }
 
+// Catalog rows: each title once, and no doubled type in the title.
+do {
+    var a = MetaItem(id: "tt0838283", type: "movie", name: "Step Brothers", poster: nil)
+    a.releaseInfo = "2008"
+    var b = MetaItem(id: "tmdb:12133", type: "movie", name: "Step Brothers ", poster: nil)
+    b.releaseInfo = "2008"
+    var remake = MetaItem(id: "tt1", type: "movie", name: "Step Brothers", poster: nil)
+    remake.releaseInfo = "2030"
+    let other = MetaItem(id: "tt2", type: "movie", name: "Avengers", poster: nil)
+    let list = MetaItem.unique([a, other, a, b, other, remake])
+    check(list.map(\.id) == ["tt0838283", "tt2", "tt1"], "catalog: each title once, a remake kept")
+    check(ManifestCatalog.rowTitle(name: "Trending Movies", type: "movie", typeName: "Movie") == "Trending Movies",
+          "row title: no doubled type")
+    check(ManifestCatalog.rowTitle(name: "Popular TV Shows", type: "series", typeName: "Series") == "Popular TV Shows",
+          "row title: shows")
+    check(ManifestCatalog.rowTitle(name: "Popular", type: "movie", typeName: "Movie") == "Popular – Movie",
+          "row title: type added when the name doesn't say it")
+    check(ManifestCatalog.rowTitle(name: "Moviemania", type: "movie", typeName: "Movie") == "Moviemania – Movie",
+          "row title: whole words only")
+}
+
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

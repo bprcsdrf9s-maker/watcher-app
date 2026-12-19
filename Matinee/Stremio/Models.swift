@@ -768,3 +768,36 @@ struct WatcherEvent: Decodable {
         return Date(timeIntervalSince1970: text.count == 13 ? n / 1000 : n)
     }
 }
+
+extension MetaItem {
+    /// Each title once, in the order given. Some catalogs list a title more than once, under the same id or
+    /// under another id (an IMDb id and a TMDB one): same type, name and year counts as the same title.
+    static func unique(_ items: [MetaItem]) -> [MetaItem] {
+        var ids = Set<String>()
+        var titles = Set<String>()
+        return items.filter { item in
+            guard ids.insert(item.id).inserted else { return false }
+            guard let year = item.year else { return true }
+            let name = item.name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            return titles.insert("\(item.type)|\(name)|\(year)").inserted
+        }
+    }
+}
+
+extension ManifestCatalog {
+    /// A row's title, Stremio style ("Popular – Movie"), without the type when the name already says it:
+    /// "Trending Movies", not "Trending Movies – Movie".
+    static func rowTitle(name: String, type: String, typeName: String) -> String {
+        let words = Set(name.lowercased().split { !$0.isLetter }.map(String.init))
+        let saying: Set<String>
+        switch type {
+        case "movie": saying = ["movie", "movies", "film", "films", "cinema"]
+        case "series": saying = ["series", "show", "shows", "tv"]
+        case "tv": saying = ["tv", "channel", "channels", "live"]
+        default:
+            let t = typeName.lowercased()
+            saying = [t, t + "s"]
+        }
+        return words.isDisjoint(with: saying) ? "\(name) – \(typeName)" : name
+    }
+}
