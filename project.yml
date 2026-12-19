@@ -32,6 +32,10 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.daniel.matinee
         PRODUCT_NAME: Matinee
         TARGETED_DEVICE_FAMILY: "1,2"
+        # A real Mac app too (Mac Catalyst): built on the Mac and signed to run locally, so it can live
+        # in Applications. (An iPad app installed on a Mac is stopped by Gatekeeper without the App Store.)
+        SUPPORTS_MACCATALYST: YES
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         ENABLE_BITCODE: NO
