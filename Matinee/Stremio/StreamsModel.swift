@@ -15,6 +15,14 @@ final class StreamsModel {
 
     private(set) var groups: [AddonStreams] = []
     private(set) var started = false
+    /// The movie or show these streams are for, so the version picked for it (Theatrical, Unrated) applies.
+    private(set) var titleId = ""
+
+    /// The cuts the working streams come in, theatrical first. One or none means there's nothing to pick.
+    var editions: [Edition] { Edition.available(in: groups.flatMap(\.streams).filter(\.isWorking)) }
+
+    /// The cut Play uses: the one picked for this title, else the theatrical cut. Nil when there's no choice.
+    var edition: Edition? { EditionChoice.shared.current(for: titleId, available: editions) }
 
     var allLoaded: Bool { groups.allSatisfy { !$0.loading } }
 
@@ -22,14 +30,17 @@ final class StreamsModel {
     /// Files that were opened count by what they really contain, and dead ones are left out.
     var best: StreamItem? {
         let probes = ProbeCache.shared
-        return BestStream.pick(groups.flatMap(\.streams).filter {
+        let pool = groups.flatMap(\.streams).filter {
             $0.isWorking && !probes.isUnplayable($0, isTitle: true, isLive: false)
-        }, probe: { probes.file(for: $0) })
+        }
+        return BestStream.pick(EditionChoice.shared.filter(pool, for: titleId), probe: { probes.file(for: $0) })
     }
 
     /// The streams to list for an addon: only working ones unless everything is being shown.
     func visible(_ group: AddonStreams, showAll: Bool) -> [StreamItem] {
-        showAll ? group.streams : group.streams.filter(\.isWorking)
+        let list = showAll ? group.streams : group.streams.filter(\.isWorking)
+        guard let edition else { return list }
+        return list.filter { Edition.of($0) == edition }
     }
 
     /// How many streams the filter is hiding across all addons.
@@ -47,6 +58,7 @@ final class StreamsModel {
             return
         }
         started = true
+        titleId = EditionChoice.titleId(videoId)
         let targets = AddonClient.streamAddons(addons, type: type, videoId: videoId)
         groups = targets.map { AddonStreams(addon: $0) }
         let task = Task { @MainActor [weak self] in

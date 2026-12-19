@@ -210,44 +210,48 @@ enum TMDB {
         return youtube.filter { score($0) >= 0 }.max { score($0) < score($1) }?.key
     }
 
-    static func recommendations(kind: String, id: Int) async -> [Item] {
-        let page: Page? = try? await get("/\(kind)/\(id)/recommendations", ["language": "en-US", "page": "1"])
-        return (page?.results ?? []).map { $0.with(kind: kind) }
-    }
-
-    // MARK: Sequels and prequels
+    // MARK: Sequels and prequels (a movie's TMDB collection)
 
     private struct MovieDetails: Decodable {
         struct Collection: Decodable { let id: Int }
         let belongsToCollection: Collection?
-        enum CodingKeys: String, CodingKey { case belongsToCollection = "belongs_to_collection" }
+        let releaseDate: String?
+        enum CodingKeys: String, CodingKey { case belongsToCollection = "belongs_to_collection", releaseDate = "release_date" }
     }
     private struct CollectionParts: Decodable { let parts: [Item] }
 
-    /// The other released films in a movie's series (TMDB "collection"), in release order.
-    /// Empty when the movie isn't part of one, or the proxy doesn't pass these requests yet.
-    static func collection(imdb: String) async -> [MetaItem] {
-        guard imdb.hasPrefix("tt"), let (kind, id) = await tmdbId(imdb: imdb, type: "movie"), kind == "movie",
+    /// The other released movies in a movie's collection: the ones after it first (in order), then the
+    /// ones before it. Empty for a movie in no collection, a series, or when TMDB can't be reached.
+    static func collectionParts(imdb: String) async -> [MetaItem] {
+        guard let (kind, id) = await tmdbId(imdb: imdb, type: "movie"), kind == "movie",
               let details: MovieDetails = try? await get("/movie/\(id)", ["language": "en-US"]),
-              let collectionId = details.belongsToCollection?.id,
-              let answer: CollectionParts = try? await get("/collection/\(collectionId)", ["language": "en-US"]) else { return [] }
-        let today = String(ISO8601DateFormatter().string(from: Date()).prefix(10))
-        let parts = answer.parts
+              let collection = details.belongsToCollection,
+              let answer: CollectionParts = try? await get("/collection/\(collection.id)", ["language": "en-US"])
+        else { return [] }
+        let today = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate])
+        // Released ones only: an announced sequel can't be played yet.
+        let released = answer.parts
             .filter { $0.id != id }
             .filter { if let d = $0.releaseDate, !d.isEmpty { return d <= today } else { return false } }
             .sorted { ($0.releaseDate ?? "") < ($1.releaseDate ?? "") }
-            .prefix(8)
+        let mine = details.releaseDate ?? ""
+        let ordered = released.filter { ($0.releaseDate ?? "") > mine } + released.filter { ($0.releaseDate ?? "") <= mine }
         return await withTaskGroup(of: (Int, MetaItem?).self) { group in
-            for (index, part) in parts.enumerated() {
+            for (index, part) in ordered.prefix(10).enumerated() {
                 group.addTask {
                     guard let key = await imdbId(kind: "movie", id: part.id) else { return (index, nil) }
                     return (index, part.with(kind: "movie").meta(imdb: key))
                 }
             }
-            var ordered: [(Int, MetaItem?)] = []
-            for await row in group { ordered.append(row) }
-            return ordered.sorted { $0.0 < $1.0 }.compactMap(\.1)
+            var rows: [(Int, MetaItem?)] = []
+            for await row in group { rows.append(row) }
+            return rows.sorted { $0.0 < $1.0 }.compactMap(\.1)
         }
+    }
+
+    static func recommendations(kind: String, id: Int) async -> [Item] {
+        let page: Page? = try? await get("/\(kind)/\(id)/recommendations", ["language": "en-US", "page": "1"])
+        return (page?.results ?? []).map { $0.with(kind: kind) }
     }
 
     static func chart(_ kind: String) async -> [MetaItem] {

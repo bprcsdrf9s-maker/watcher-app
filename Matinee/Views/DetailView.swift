@@ -17,6 +17,8 @@ struct DetailView: View {
     @State private var season = 1
     /// "4K", "Dolby Vision", "Dolby Atmos": read from the file Play would choose.
     @State private var badges: [String] = []
+    /// The cuts Play could use ("Theatrical", "Unrated"), when the streams come in more than one.
+    @State private var editions: [Edition] = []
     @State private var target: StreamTarget?
     @State private var quick: StreamTarget?
     @State private var restart = false
@@ -233,6 +235,7 @@ struct DetailView: View {
                 .frame(maxWidth: sizing.regular ? 420 : 300, alignment: centered ? .center : .leading)
             metaLine
             if !badges.isEmpty { QualityBadges(badges: badges) }
+            if editions.count > 1 { editionMenu }
             if let kickoff {
                 Label("Starts \(kickoff.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute()))",
                       systemImage: "clock")
@@ -255,9 +258,52 @@ struct DetailView: View {
                 .padding(.trailing, sizing.hPad)
         }
         .animation(.easeOut(duration: 0.25), value: badges)
+        .animation(.easeOut(duration: 0.25), value: editions)
         .animation(.easeInOut(duration: 0.3), value: trailer.showing)
         .onScrollVisibilityChange(threshold: 0.35) { headerVisible = $0 }
         .task(id: badgeKey) { await loadBadges() }
+        .task(id: editionKey) { await loadEditions() }
+    }
+
+    /// "Version: Theatrical ▾": which cut Play starts. Saved for the title (a show's covers its episodes).
+    private var editionMenu: some View {
+        let chosen = EditionChoice.shared.current(for: current.id, available: editions) ?? editions[0]
+        return Menu {
+            Picker("Version", selection: Binding(get: { chosen },
+                                                 set: { EditionChoice.shared.pick($0, for: current.id) })) {
+                ForEach(editions) { Text($0.label).tag($0) }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text("Version: \(chosen.label)")
+                Image(systemName: "chevron.down").font(.caption2.weight(.bold))
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.white.opacity(0.16), in: Capsule())
+        }
+        .accessibilityLabel("Version, \(chosen.label)")
+    }
+
+    /// Reads which cuts the streams come in. Uses the same lookup Play starts from, so it also gets Play ready.
+    /// The video Play would start, without the version picked: changing the version keeps the menu.
+    private var editionKey: String? {
+        guard let key = badgeKey, !key.hasPrefix("local:") else { return nil }
+        return primaryTarget.videoId + "|" + model.addons.map(\.transportUrl).joined(separator: ",")
+    }
+
+    private func loadEditions() async {
+        editions = []
+        guard editionKey != nil else { return }
+        try? await Task.sleep(for: .milliseconds(900))
+        guard !Task.isCancelled else { return }
+        let target = primaryTarget
+        let streams = StreamPrefetch.shared.model(for: target, addons: model.addons)
+        await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId)
+        guard !Task.isCancelled else { return }
+        editions = streams.editions
     }
 
     /// The artwork the page takes its color from.

@@ -60,6 +60,20 @@ struct TVStreamPickerView: View {
                     Text("Resume from \(Format.clock(resumeAt))")
                 }
             }
+            if streams.editions.count > 1 {
+                let chosen = streams.edition ?? streams.editions[0]
+                Menu {
+                    Picker("Version", selection: Binding(get: { chosen },
+                                                         set: { EditionChoice.shared.pick($0, for: target.meta.id) })) {
+                        ForEach(streams.editions) { Text($0.label).tag($0) }
+                    }
+                } label: {
+                    Label("Version: \(chosen.label)", systemImage: "film.stack")
+                }
+                Text("This title comes in more than one cut. Play uses the one you pick from now on.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
             Text("Hold the Select button on a stream to choose the engine.")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)

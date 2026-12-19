@@ -2,7 +2,7 @@
 
 A Cloudflare Worker that holds the TMDB API key, so Watcher on iPhone, Apple TV and the web gets
 TMDB recommendations without anyone entering a key. It only forwards the requests Watcher makes
-(find by IMDb id, recommendations, external ids, trending, age ratings, trailers) and caches them.
+(find by IMDb id, recommendations, external ids, trending, age ratings, trailers, a movie's collection for sequels) and caches them.
 
 Deploy from this folder (on the Mac, already signed in to Cloudflare):
 

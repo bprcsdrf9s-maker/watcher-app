@@ -132,15 +132,21 @@ final class PlaybackSession {
         }
     }
 
-    var inCredits: Bool {
-        PostPlay.inCredits(position: position, duration: duration, creditsStart: chapterCredits ?? introDBCredits)
+    /// When this movie's end credits start: the file's own chapters, then TheIntroDB. Nil when neither knows.
+    private var knownCreditsStart: Double? {
+        guard let credits = chapterCredits ?? introDBCredits, duration > 300,
+              credits > duration * 0.5, credits < duration - 5 else { return nil }
+        return credits
     }
-    /// Whether the player should show its "More Like This" button right now.
-    var showsMoreLikeThisButton: Bool { isMovie && !finished && inCredits && !moreLikeThisDismissed }
-    /// The viewer closed or swiped away the button to watch the credits. Seeking back before the
-    /// credits offers it again; closing the player while it's hidden doesn't open More Like This.
+    var inCredits: Bool { PostPlay.inCredits(position: position, duration: duration, creditsStart: knownCreditsStart) }
+    /// Closed (✕ or a swipe) to watch the credits: stays hidden for the rest of this movie.
     private(set) var moreLikeThisDismissed = false
     func dismissMoreLikeThis() { moreLikeThisDismissed = true }
+    /// Whether the player should show its "More Like This" button right now.
+    var showsMoreLikeThisButton: Bool { isMovie && !finished && !moreLikeThisDismissed && inCredits }
+    /// Closing the player now goes to the More Like This screen: during the credits (unless the button was
+    /// closed to watch them), at the very end, or when the button was tapped.
+    var closesToPostPlay: Bool { wantsPostPlay || (inCredits && !moreLikeThisDismissed) }
 
     func similarTitles() async -> [MetaItem] { await similarTask?.value ?? [] }
 
@@ -345,8 +351,8 @@ final class PlaybackSession {
     private func loadIntroDB() {
         guard !introDBRequested else { return }
         let durationMs = duration > 0 ? Int(duration * 1000) : nil
-        // A movie: only when its end credits start, for More Like This.
         if isMovie, let imdb = request.seed?.id, imdb.hasPrefix("tt") {
+            // Movies: only the end credits matter (when More Like This appears).
             introDBRequested = true
             Task { [weak self] in
                 let found = await IntroDB.movieCredits(imdb: imdb, durationMs: durationMs)
@@ -406,7 +412,6 @@ final class PlaybackSession {
         self.position = position
         if duration.isFinite, duration > 0 { self.duration = duration }
         if self.duration > 0 { loadIntroDB() }
-        if moreLikeThisDismissed, !inCredits { moreLikeThisDismissed = false }
         updateUpNext(position: position, playing: playing)
         if Date().timeIntervalSince(lastSync) > 60 { sync(closing: false) }
         // The movie reached its end: go to More Like This.
@@ -573,8 +578,7 @@ final class PlayerPresenter {
 
     private func end(_ session: PlaybackSession) {
         // Closing during the credits, or at the very end, of a movie shows More Like This.
-        let postPlay = !session.recovering && session.isMovie
-            && (session.wantsPostPlay || (session.inCredits && !session.moreLikeThisDismissed))
+        let postPlay = !session.recovering && session.isMovie && session.closesToPostPlay
         session.requestClose = nil
         session.finish()
         if self.session === session {
@@ -1189,7 +1193,7 @@ enum IntroDB {
         return nil
     }
 
-    /// When a movie's end credits start, from TheIntroDB, or nil when it doesn't have the movie.
+    /// When a movie's end credits start, from TheIntroDB. Nil when nobody has submitted this movie.
     static func movieCredits(imdb: String, durationMs: Int?) async -> Double? {
         await theIntroDB(imdb: imdb, season: nil, episode: nil, durationMs: durationMs).creditsStart
     }
@@ -1294,9 +1298,9 @@ enum UpNext {
     /// contain. Different files only (the same release from two addons is the same file).
     static func contenders(_ target: StreamTarget, streams: StreamsModel, count: Int) -> [StreamItem] {
         let probes = ProbeCache.shared
-        var pool = streams.groups.flatMap(\.streams).filter {
+        var pool = EditionChoice.shared.filter(streams.groups.flatMap(\.streams).filter {
             $0.isWorking && !probes.isUnplayable($0, isTitle: true, isLive: target.meta.isLive)
-        }
+        }, for: target.meta.id)
         var out: [StreamItem] = []
         while out.count < count, let stream = BestStream.pick(pool, probe: { probes.file(for: $0) }) {
             let file = stream.filename?.lowercased()
@@ -1332,9 +1336,10 @@ enum UpNext {
         let renamedFrom = target.savedVideoId == videoId ? nil : target.savedVideoId
         let probes = ProbeCache.shared
         // A file that was opened and found dead, or a debrid "not cached yet" clip, is never chosen.
-        var candidates = streams.groups.flatMap(\.streams).filter {
+        // Only the version picked for this title (Theatrical, Unrated…) when it comes in more than one.
+        var candidates = EditionChoice.shared.filter(streams.groups.flatMap(\.streams).filter {
             $0.isWorking && !probes.isUnplayable($0, isTitle: true, isLive: live)
-        }
+        }, for: target.meta.id)
         var choices: [PlaybackRequest] = []
         while choices.count < 4, let stream = BestStream.pick(candidates, probe: { probes.file(for: $0) }),
               let url = stream.playURL {

@@ -405,6 +405,24 @@ do {
           "at a 1080p target, SDR still starts right away")
 }
 
+// MARK: Editions (Theatrical, Unrated, Extended…)
+
+do {
+    func e(_ text: String) -> Edition { Edition.of(text: text) }
+    check(e("Step.Brothers.2008.UNRATED.2160p.BluRay.REMUX.HEVC.mkv") == .unrated, "UNRATED in a file name")
+    check(e("Step.Brothers.2008.2160p.BluRay.REMUX.HEVC.mkv") == .theatrical, "no tag is the theatrical cut")
+    check(e("Step Brothers 2008 Theatrical 1080p") == .theatrical, "Theatrical named outright")
+    check(e("The.Lord.of.the.Rings.2001.EXTENDED.2160p.mkv") == .extended, "EXTENDED")
+    check(e("Kingdom.of.Heaven.2005.Directors.Cut.1080p.mkv") == .directorsCut, "Directors.Cut")
+    check(e("Blade Runner 1982 Director's Cut") == .directorsCut, "Director's Cut")
+    check(e("Blade.Runner.1982.The.Final.Cut.2160p.mkv") == .finalCut, "Final Cut")
+    check(e("Movie.2009.Unrated.Extended.Cut.1080p") == .extended, "Unrated Extended reads as Extended")
+    check(e("Dawn.of.the.Dead.UNCUT.1080p") == .uncut, "UNCUT")
+    check(e("Oppenheimer.2023.IMAX.2160p.mkv") == .imax, "IMAX")
+    check(e("Movie.2010.1080p.Extendedaudio.mkv") == .theatrical, "a word that only starts with \"extended\" isn't a cut")
+    check(e("The.Uncutables.2020.1080p") == .theatrical, "a title containing \"uncut\" isn't a cut")
+}
+
 // MARK: Quality badges from the file
 
 do {

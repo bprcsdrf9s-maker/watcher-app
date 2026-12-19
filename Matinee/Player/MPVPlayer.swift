@@ -774,64 +774,63 @@ final class MPVPlayer: ObservableObject {
             let lang = getString(h, "\(p)/lang")
             let title = getString(h, "\(p)/title")
             let selected = getFlag(h, "\(p)/selected")
+            let external = getFlag(h, "\(p)/external")
             let forced = getFlag(h, "\(p)/forced")
             switch type {
             case "audio":
-                audio.append(MPVTrack(id: id, title: Self.label(lang: lang, title: title, fallback: "Audio"),
+                audio.append(MPVTrack(id: id, title: Self.label(lang: lang, title: title, forced: false, fallback: "Audio"),
                                       selected: selected))
             case "sub":
-                subs.append(MPVTrack(id: id, title: Self.label(lang: lang, title: title, forced: forced, fallback: "Subtitles"),
+                // Addon subtitles arrive titled "English 1", "English 2": the language says it all.
+                subs.append(MPVTrack(id: id, title: Self.label(lang: lang, title: external ? nil : title, forced: forced,
+                                                               fallback: "Subtitles"),
                                      selected: selected))
             default:
                 break
             }
         }
-        let audioList = Self.numbered(audio), subList = Self.numbered(subs)
+        audio = Self.numbered(audio)
+        subs = Self.numbered(subs)
         onMain {
-            self.audioTracks = audioList
-            self.subtitleTracks = subList
+            self.audioTracks = audio
+            self.subtitleTracks = subs
         }
     }
 
-    /// A plain menu name: the language ("English", "Spanish"), plus a word only when the track is
-    /// something other than the main one (Commentary, SDH, Forced). File names, codecs and channel
-    /// counts are left out; two tracks that would still read the same are numbered by `numbered`.
-    static func label(lang: String?, title: String?, forced: Bool = false, fallback: String) -> String {
-        let text = (title ?? "").lowercased()
-        var name: String?
-        if let lang, !lang.isEmpty, lang != "und" {
-            name = Locale.current.localizedString(forLanguageCode: lang) ?? lang.uppercased()
-        } else if let title, !title.isEmpty, let code = languageCode(named: title) {
-            name = Locale.current.localizedString(forLanguageCode: code)
-        }
-        var kind: String?
-        if forced || text.contains("forced") { kind = "Forced" }
-        else if text.contains("commentary") { kind = "Commentary" }
-        else if text.contains("sdh") || text.contains("hearing impaired") { kind = "SDH" }
-        else if text.contains("descriptive") || text.contains("audio description") { kind = "Audio Description" }
-        guard let name else { return kind.map { "\(fallback) (\($0))" } ?? fallback }
-        return kind.map { "\(name) (\($0))" } ?? name
-    }
-
-    /// The language code for a track title that is just a language's name ("English", "Español", "eng").
-    private static func languageCode(named title: String) -> String? {
-        let t = title.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !t.isEmpty, t.count <= 20 else { return nil }
-        for code in Locale.LanguageCode.isoLanguageCodes.map(\.identifier) {
-            if code == t { return code }
-            if Locale.current.localizedString(forLanguageCode: code)?.lowercased() == t { return code }
-            if Locale(identifier: code).localizedString(forLanguageCode: code)?.lowercased() == t { return code }
-        }
-        return nil
-    }
-
-    /// Numbers tracks whose names repeat: "English", "English 2", "English 3".
-    static func numbered(_ tracks: [MPVTrack]) -> [MPVTrack] {
+    /// "English", "English 2", "English 3" where several tracks would read the same.
+    private static func numbered(_ tracks: [MPVTrack]) -> [MPVTrack] {
+        let totals = Dictionary(tracks.map { ($0.title, 1) }, uniquingKeysWith: +)
         var seen: [String: Int] = [:]
         return tracks.map { track in
-            let count = seen[track.title, default: 0] + 1
-            seen[track.title] = count
-            return count > 1 ? MPVTrack(id: track.id, title: "\(track.title) \(count)", selected: track.selected) : track
+            guard totals[track.title, default: 0] > 1 else { return track }
+            let n = seen[track.title, default: 0] + 1
+            seen[track.title] = n
+            return MPVTrack(id: track.id, title: n == 1 ? track.title : "\(track.title) \(n)", selected: track.selected)
         }
+    }
+
+    /// A track's menu name: just its language ("English", "Spanish"). The embedded title is often the
+    /// release's file name, so it's only read for a few words that matter: Commentary, Forced, SDH.
+    /// A track with no language uses a short title when it has one, otherwise `fallback`.
+    static func label(lang: String?, title: String?, forced: Bool, fallback: String) -> String {
+        let lower = (title ?? "").lowercased()
+        var tags: [String] = []
+        if lower.contains("commentary") { tags.append("Commentary") }
+        if forced || lower.contains("forced") { tags.append("Forced") }
+        if lower.contains("sdh") || lower.contains("hearing impaired") || lower.range(of: #"(^|[^a-z])cc([^a-z]|$)"#, options: .regularExpression) != nil {
+            tags.append("SDH")
+        }
+        var name: String
+        if let lang, !lang.isEmpty, !["und", "unk", "mis", "zxx"].contains(lang.lowercased()) {
+            // "pt-BR" keeps its region ("Portuguese (Brazil)") so two variants stay apart.
+            let regional = lang.contains("-") || lang.contains("_") ? Locale.current.localizedString(forIdentifier: lang) : nil
+            name = regional ?? Locale.current.localizedString(forLanguageCode: lang) ?? lang.uppercased()
+        } else if let title, !title.isEmpty, title.count <= 24, !title.contains("."), tags.isEmpty {
+            name = title
+        } else {
+            name = fallback
+        }
+        if !tags.isEmpty { name += " (" + tags.joined(separator: ", ") + ")" }
+        return name
     }
 }

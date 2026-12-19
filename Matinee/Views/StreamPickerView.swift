@@ -33,6 +33,22 @@ struct StreamPickerView: View {
                     }
                 }
 
+                if streams.editions.count > 1 {
+                    Section {
+                        Picker(selection: Binding(
+                            get: { streams.edition ?? streams.editions[0] },
+                            set: { EditionChoice.shared.pick($0, for: target.meta.id) }
+                        )) {
+                            ForEach(streams.editions) { Text($0.label).tag($0) }
+                        } label: {
+                            Label("Version", systemImage: "film.stack")
+                        }
+                        .pickerStyle(.menu)
+                    } footer: {
+                        Text("This title comes in more than one cut. Play uses the one you pick here from now on.")
+                    }
+                }
+
                 if let best = streams.best {
                     Section {
                         Button {

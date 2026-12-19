@@ -17,6 +17,8 @@ struct TVDetailView: View {
     @State private var season = 1
     /// "4K", "Dolby Vision", "Dolby Atmos": read from the file Play would choose.
     @State private var badges: [String] = []
+    /// The cuts Play could use ("Theatrical", "Unrated"), when the streams come in more than one.
+    @State private var editions: [Edition] = []
     @State private var target: StreamTarget?
     @State private var quick: StreamTarget?
     @State private var restart = false
@@ -107,6 +109,8 @@ struct TVDetailView: View {
         .background { TVBackdrop(meta: current, dim: 0.6, base: pageColor) }
         .animation(.easeOut(duration: 0.25), value: badges)
         .task(id: badgeKey) { await loadBadges() }
+        .task(id: editionKey) { await loadEditions() }
+        .animation(.easeOut(duration: 0.25), value: editions)
         .task(id: current.backdrop ?? current.poster) { await ArtworkTint.shared.load(current.backdrop ?? current.poster) }
         .task(id: current.id) { await ContentRatings.shared.load(current) }
         .fullScreenCover(item: $target) { t in
@@ -237,6 +241,8 @@ struct TVDetailView: View {
                 } label: { Label("More", systemImage: "ellipsis").labelStyle(.iconOnly) }
                 .accessibilityLabel("More playback options")
                 .disabled(playDisabled)
+
+                if editions.count > 1 { editionMenu }
             }
             .padding(.top, 10)
 
@@ -340,6 +346,40 @@ struct TVDetailView: View {
               !current.hasEpisodes || resumeVideo != nil else { return nil }
         guard !current.missingEpisodes, !model.addons.isEmpty else { return nil }
         return TitleQuality.shared.key(primaryTarget, addons: model.addons)
+    }
+
+    /// "Version: Theatrical": which cut Play starts. Saved for the title (a show's covers its episodes).
+    private var editionMenu: some View {
+        let chosen = EditionChoice.shared.current(for: current.id, available: editions) ?? editions[0]
+        return Menu {
+            Picker("Version", selection: Binding(get: { chosen },
+                                                 set: { EditionChoice.shared.pick($0, for: current.id) })) {
+                ForEach(editions) { Text($0.label).tag($0) }
+            }
+        } label: {
+            Label("Version: \(chosen.label)", systemImage: "film.stack")
+        }
+        .accessibilityLabel("Version, \(chosen.label)")
+        .disabled(playDisabled)
+    }
+
+    /// The video Play would start, without the version picked: changing the version keeps the menu.
+    private var editionKey: String? {
+        guard badgeKey != nil else { return nil }
+        return primaryTarget.videoId + "|" + model.addons.map(\.transportUrl).joined(separator: ",")
+    }
+
+    /// Reads which cuts the streams come in. Uses the same lookup Play starts from, so it also gets Play ready.
+    private func loadEditions() async {
+        editions = []
+        guard editionKey != nil else { return }
+        try? await Task.sleep(for: .milliseconds(900))
+        guard !Task.isCancelled else { return }
+        let target = primaryTarget
+        let streams = StreamPrefetch.shared.model(for: target, addons: model.addons)
+        await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId)
+        guard !Task.isCancelled else { return }
+        editions = streams.editions
     }
 
     private func loadBadges() async {

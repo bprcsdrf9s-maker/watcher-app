@@ -138,16 +138,19 @@ struct PosterRow: View {
                     let width = meta.posterShape == "landscape" ? sizing.landscapeWidth : sizing.posterWidth
                     NavigationLink(value: destination) {
                         VStack(alignment: .leading, spacing: 6) {
+                            // A set height from the width, so the whole poster shows even with a title under it.
                             PosterCard(meta: meta, width: width)
+                                .frame(width: width, height: (width * meta.posterAspect).rounded())
                                 .matchedTransitionSource(id: meta.id, in: artwork)
-                            // Top 10 rows name each title under its poster.
+                            // Chart artwork is often textless, so ranked rows name each title.
                             if ranked {
                                 Text(meta.name)
                                     .font(.footnote.weight(.semibold))
                                     .foregroundStyle(.primary)
                                     .lineLimit(2, reservesSpace: true)
                                     .multilineTextAlignment(.leading)
-                                    .frame(width: width, alignment: .leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(width: width, alignment: .topLeading)
                                     .accessibilityHidden(true)
                             }
                         }

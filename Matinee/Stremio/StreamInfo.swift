@@ -8,6 +8,8 @@ struct StreamInfo {
     let audio: String?
     let size: String?
     let container: String?
+    /// "Unrated", "Extended", "Director's Cut"; nil for the theatrical cut.
+    let edition: String?
     let isCached: Bool
     /// Lower is better. ("Play Best Match" uses BestStream instead.)
     let rank: Int
@@ -55,6 +57,9 @@ struct StreamInfo {
             size = nil
         }
 
+        let cut = Edition.of(stream)
+        edition = cut == .theatrical ? nil : cut.label
+
         let file = (stream.filename ?? stream.url?.lastPathComponent ?? "").lowercased()
         let ext = (file as NSString).pathExtension
         container = ext.isEmpty || ext.count > 4 ? nil : ext.uppercased()
@@ -78,7 +83,7 @@ struct StreamInfo {
     }
 
     var badges: [String] {
-        [resolution, hdr, codec, audio].compactMap { $0 }
+        [resolution, hdr, codec, audio, edition].compactMap { $0 }
     }
 
     /// The addon's own name line, minus line breaks: "[TB+] Torrentio 4k DV".

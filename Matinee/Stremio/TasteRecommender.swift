@@ -297,17 +297,21 @@ enum TasteRecommender {
         }
     }
 
-    /// "More Like This" for one title: its sequels and prequels first, then titles with its own
+    /// "More Like This" for one title: a movie's sequels and prequels first, then titles with its own
     /// genres and people, with a nudge toward your taste.
     static func similar(to meta: MetaItem, known: Set<String>, limit: Int = 15) async -> [MetaItem] {
-        async let series = Franchise.titles(for: meta)
-        let others = await sameKind(as: meta, known: known, limit: limit)
-        let family = await series
-        let familyIds = Set(family.map(\.id))
-        return Array((family + others.filter { !familyIds.contains($0.id) }).prefix(limit))
+        let base = String(meta.id.split(separator: ":").first ?? Substring(meta.id))
+        guard meta.type == "movie", base.hasPrefix("tt") else { return await lookalikes(to: meta, known: known, limit: limit) }
+        // Sequels show even when watched or in My List: they belong with this movie.
+        async let franchise = TMDB.collectionParts(imdb: base)
+        async let others = lookalikes(to: meta, known: known, limit: limit)
+        let parts = await franchise
+        var seen = Set(parts.map(\.id))
+        seen.insert(base)
+        return Array((parts + (await others).filter { seen.insert($0.id).inserted }).prefix(max(limit, parts.count)))
     }
 
-    private static func sameKind(as meta: MetaItem, known: Set<String>, limit: Int) async -> [MetaItem] {
+    private static func lookalikes(to meta: MetaItem, known: Set<String>, limit: Int) async -> [MetaItem] {
         var f = meta.directors.isEmpty && meta.cast.isEmpty ? nil : Cinemeta.Features(meta)
         if f == nil || f?.genres.isEmpty == true { f = await Cinemeta.features(type: meta.type, id: meta.id) ?? f }
         guard let f, !f.genres.isEmpty else { return [] }
@@ -320,70 +324,5 @@ enum TasteRecommender {
         var exclude = known
         exclude.insert(String(meta.id.split(separator: ":").first ?? Substring(meta.id)))
         return rank(candidates, taste: t, excluding: exclude, limit: limit, perGenre: limit)
-    }
-}
-
-/// The other films in a movie's series (sequels and prequels), in release order. From TMDB's
-/// collections when the proxy passes them, plus a title match on Cinemeta ("The Descent" and
-/// "The Descent: Part 2") so it works without TMDB too. Watched or saved ones are kept: a sequel
-/// belongs in More Like This either way.
-enum Franchise {
-    static func titles(for meta: MetaItem, limit: Int = 8) async -> [MetaItem] {
-        guard meta.type == "movie" else { return [] }
-        let imdb = String(meta.id.split(separator: ":").first ?? Substring(meta.id))
-        async let fromTMDB = TMDB.collection(imdb: imdb)
-        async let fromName = byName(meta)
-        let (a, b) = await (fromTMDB, fromName)
-        var seen: Set<String> = [imdb]
-        let all = (a + b).filter { seen.insert($0.id).inserted }
-        // Release order; titles without a year go last.
-        return Array(all.enumerated().sorted { l, r in
-            let ly = year(l.element) ?? 9999, ry = year(r.element) ?? 9999
-            return ly != ry ? ly < ry : l.offset < r.offset
-        }.map(\.element).prefix(limit))
-    }
-
-    private static func year(_ meta: MetaItem) -> Int? {
-        guard let info = meta.releaseInfo, info.count >= 4 else { return nil }
-        return Int(info.prefix(4))
-    }
-
-    /// Cinemeta movies whose series name matches this one's.
-    private static func byName(_ meta: MetaItem) async -> [MetaItem] {
-        let key = seriesName(meta.name)
-        guard key.count >= 2,
-              let query = key.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
-              let url = URL(string: "\(Cinemeta.base)/catalog/movie/top/search=\(query).json") else { return [] }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 10
-        struct Response: Decodable { let metas: [Lossy<MetaItem>]? }
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let decoded = try? JSONDecoder().decode(Response.self, from: data) else { return [] }
-        return (decoded.metas ?? []).compactMap(\.value)
-            .filter { $0.type == "movie" && $0.id.hasPrefix("tt") && $0.poster != nil && seriesName($0.name) == key }
-    }
-
-    /// A movie's name without its sequel marker, for matching: "The Descent: Part 2", "Toy Story 3",
-    /// "John Wick: Chapter 4" and "Mission: Impossible - Fallout" become "the descent", "toy story",
-    /// "john wick" and "mission impossible".
-    static func seriesName(_ name: String) -> String {
-        var s = name.lowercased()
-        s = s.replacingOccurrences(of: #"\s*\((19|20)\d\d\)\s*$"#, with: "", options: .regularExpression)
-        let numbers = "[0-9]{1,2}|[ivx]{1,4}|one|two|three|four|five|six|seven|eight|nine|ten"
-        s = s.replacingOccurrences(of: #"(\s*[:\-–]\s*|\s+)(part|chapter|vol\.?|volume|episode)\s+(\#(numbers))\b.*$"#,
-                                   with: "", options: .regularExpression)
-        s = s.replacingOccurrences(of: #"\s+([2-9]|ii|iii|iv|v|vi|vii|viii|ix|x)$"#, with: "", options: .regularExpression)
-        for dash in [" - ", " – ", " — "] {
-            if let r = s.range(of: dash) { s = String(s[..<r.lowerBound]) }
-        }
-        // "Dune: Part Two" is handled above; "Kill Bill: Vol. 2" too. A colon after two or more words
-        // starts a subtitle ("Harry Potter: …"); after one word it's part of the name ("Mission: Impossible").
-        if let r = s.range(of: ":"), s[..<r.lowerBound].split(separator: " ").count >= 2 {
-            s = String(s[..<r.lowerBound])
-        }
-        s = s.replacingOccurrences(of: "&", with: " and ")
-        let kept = s.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : " " }
-        return String(kept).split(separator: " ").joined(separator: " ")
     }
 }

@@ -10,13 +10,13 @@ enum PostPlay {
         return seed.type == "movie" && request.nextVideoId == nil && seed.id.hasPrefix("tt")
     }
 
-    /// Whether the end credits are rolling. `creditsStart` is the real time when it's known (the file's
-    /// chapters or TheIntroDB). Without it, only the last 2½% of the movie counts (1 to 2½ minutes):
-    /// late enough to stay off the final scene, since most credits run well past that.
+    /// The credits: from their real start when the file's chapters or TheIntroDB give it. Otherwise a
+    /// cautious guess, the last 2.5% of the movie (at least 45 seconds, at most 3 minutes), so the
+    /// button never covers the ending itself; most films' credits run longer than that.
     static func inCredits(position: Double, duration: Double, creditsStart: Double? = nil) -> Bool {
         guard duration > 300, position.isFinite else { return false }
-        if let start = creditsStart, start > duration * 0.5, start < duration - 5 { return position >= start }
-        let window = max(60, min(150, duration * 0.025))
+        if let creditsStart { return position >= creditsStart }
+        let window = max(45, min(180, duration * 0.025))
         return duration - position <= window
     }
 }
@@ -148,23 +148,27 @@ struct PostPlayView: View {
 }
 
 #if os(iOS)
-/// The "More Like This" button that shows in the player while the credits roll, with an × beside it.
-/// The × or a swipe (right or down) puts it away, for watching the credits.
-final class PostPlayButton: UIView {
+/// The "More Like This" button that shows in the player while the credits roll. The ✕ beside it, or a
+/// swipe right or down on it, puts it away to keep watching the credits.
+final class PostPlayButton: UIButton {
     var onTap: (() -> Void)?
-    /// The viewer put the button away.
     var onDismiss: (() -> Void)?
-
-    static func make() -> PostPlayButton {
-        let b = PostPlayButton(frame: .zero)
+    private let closeButton: UIButton = {
+        var config = UIButton.Configuration.filled()
+        config.image = UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold))
+        config.cornerStyle = .capsule
+        config.baseBackgroundColor = UIColor.black.withAlphaComponent(0.55)
+        config.baseForegroundColor = .white
+        config.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)
+        let b = UIButton(configuration: config)
+        b.accessibilityLabel = "Hide More Like This"
         b.isHidden = true
         b.alpha = 0
         b.translatesAutoresizingMaskIntoConstraints = false
         return b
-    }
+    }()
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    static func make() -> PostPlayButton {
         var config = UIButton.Configuration.filled()
         config.title = "More Like This"
         config.image = UIImage(systemName: "square.grid.2x2.fill")
@@ -178,78 +182,52 @@ final class PostPlayButton: UIView {
             a.font = .systemFont(ofSize: 16, weight: .semibold)
             return a
         }
-        let main = UIButton(configuration: config)
-        main.addAction(UIAction { [weak self] _ in self?.onTap?() }, for: .touchUpInside)
-
-        var closeConfig = UIButton.Configuration.filled()
-        closeConfig.image = UIImage(systemName: "xmark",
-                                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold))
-        closeConfig.cornerStyle = .capsule
-        closeConfig.baseBackgroundColor = UIColor.black.withAlphaComponent(0.55)
-        closeConfig.baseForegroundColor = .white
-        closeConfig.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)
-        let close = UIButton(configuration: closeConfig)
-        close.accessibilityLabel = "Hide More Like This"
-        close.addAction(UIAction { [weak self] _ in self?.putAway(toward: CGPoint(x: 0, y: 40)) }, for: .touchUpInside)
-
-        let stack = UIStackView(arrangedSubviews: [main, close])
-        stack.axis = .horizontal
-        stack.alignment = .center
-        stack.spacing = 10
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-            close.widthAnchor.constraint(equalTo: close.heightAnchor),
-        ])
-
-        for direction in [UISwipeGestureRecognizer.Direction.right, .down] {
-            let swipe = UISwipeGestureRecognizer(target: self, action: #selector(swiped(_:)))
+        let b = PostPlayButton(configuration: config)
+        b.isHidden = true
+        b.alpha = 0
+        b.translatesAutoresizingMaskIntoConstraints = false
+        b.addAction(UIAction { [weak b] _ in b?.onTap?() }, for: .touchUpInside)
+        b.closeButton.addAction(UIAction { [weak b] _ in b?.dismissByUser() }, for: .touchUpInside)
+        for direction: UISwipeGestureRecognizer.Direction in [.right, .down] {
+            let swipe = UISwipeGestureRecognizer(target: b, action: #selector(PostPlayButton.swiped))
             swipe.direction = direction
-            addGestureRecognizer(swipe)
+            b.addGestureRecognizer(swipe)
         }
-        accessibilityElements = [main, close]
+        b.accessibilityCustomActions = [UIAccessibilityCustomAction(name: "Hide") { [weak b] _ in
+            b?.dismissByUser()
+            return true
+        }]
+        return b
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    @objc private func swiped() { dismissByUser() }
 
-    @objc private func swiped(_ swipe: UISwipeGestureRecognizer) {
-        putAway(toward: swipe.direction == .right ? CGPoint(x: 160, y: 0) : CGPoint(x: 0, y: 80))
-    }
-
-    /// Slides out and stays hidden until the player shows it again.
-    private func putAway(toward offset: CGPoint) {
-        guard !isHidden else { return }
+    private func dismissByUser() {
         onDismiss?()
-        UIView.animate(withDuration: 0.25, animations: {
-            self.alpha = 0
-            self.transform = CGAffineTransform(translationX: offset.x, y: offset.y)
-        }) { _ in
-            self.isHidden = true
-            self.transform = .identity
-        }
+        setShown(false)
     }
 
     /// Bottom-right, above the player's own controls.
     func pin(in view: UIView) {
         view.addSubview(self)
+        view.addSubview(closeButton)
         NSLayoutConstraint.activate([
             trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
             bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -96),
+            closeButton.trailingAnchor.constraint(equalTo: leadingAnchor, constant: -10),
+            closeButton.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
 
     func setShown(_ shown: Bool) {
         guard shown == isHidden else { return }
-        if shown {
-            transform = .identity
-            isHidden = false
-        }
-        UIView.animate(withDuration: 0.25, animations: { self.alpha = shown ? 1 : 0 }) { _ in
-            if !shown { self.isHidden = true }
+        if shown { isHidden = false; closeButton.isHidden = false }
+        UIView.animate(withDuration: 0.25, animations: {
+            self.alpha = shown ? 1 : 0
+            self.closeButton.alpha = shown ? 1 : 0
+        }) { _ in
+            // A quick show right after a hide can land here late: only hide if still meant to be hidden.
+            if !shown && self.alpha == 0 { self.isHidden = true; self.closeButton.isHidden = true }
         }
     }
 }
