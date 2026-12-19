@@ -115,7 +115,7 @@ struct DiscoverView: View {
                     LazyVGrid(columns: posterColumns(for: items, sizing: sizing), spacing: 10) {
                         ForEach(items) { meta in
                             NavigationLink(value: Route.poster(meta)) {
-                                PosterCard(meta: meta)
+                                TitledPoster(meta: meta)
                             }
                             .buttonStyle(.plain)
                             .titlePreviewMenu(meta, model: model)

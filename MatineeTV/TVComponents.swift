@@ -135,24 +135,17 @@ struct TVPosterRow: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: TVSize.itemSpacing) {
                     ForEach(items) { meta in
-                        if title.hasPrefix("Top 10"), let rank = items.firstIndex(where: { $0.id == meta.id }) {
-                            // One view per title (rank, poster and name), so the row takes the poster's height.
-                            HStack(alignment: .top, spacing: TVSize.itemSpacing) {
+                        // One view per title (rank, poster and name), so the row takes the poster's height.
+                        HStack(alignment: .top, spacing: TVSize.itemSpacing) {
+                            if title.hasPrefix("Top 10"), let rank = items.firstIndex(where: { $0.id == meta.id }) {
                                 RankNumber(number: rank + 1)
-                                // Top 10 rows name each title under its poster.
-                                VStack(alignment: .leading, spacing: 24) {
-                                    TVPosterLink(meta: meta, width: TVSize.width(for: meta), onFocus: onFocus,
-                                                 sports: sports, memory: memory, onNotInterested: onNotInterested)
-                                    Text(meta.name)
-                                        .font(.callout.weight(.semibold))
-                                        .lineLimit(2, reservesSpace: true)
-                                        .frame(width: TVSize.width(for: meta), alignment: .leading)
-                                        .accessibilityHidden(true)
-                                }
                             }
-                        } else {
-                            TVPosterLink(meta: meta, width: TVSize.width(for: meta), onFocus: onFocus,
-                                         sports: sports, memory: memory, onNotInterested: onNotInterested)
+                            VStack(alignment: .leading, spacing: 24) {
+                                TVPosterLink(meta: meta, width: TVSize.width(for: meta), onFocus: onFocus,
+                                             sports: sports, memory: memory, onNotInterested: onNotInterested)
+                                // Every row names each title under its poster; sports art already shows the teams.
+                                if !sports { TVPosterName(meta: meta, width: TVSize.width(for: meta)) }
+                            }
                         }
                     }
                     if let seeAll, let first = items.first {
@@ -293,5 +286,20 @@ private struct WatcherTVEvent: View {
                     onFocus(meta)
                 }
             }
+    }
+}
+
+/// A title's name under its poster, as every poster row and grid shows it: two lines at most, always
+/// taking two lines' room so posters stay lined up.
+struct TVPosterName: View {
+    let meta: MetaItem
+    var width: CGFloat? = nil
+
+    var body: some View {
+        Text(meta.name)
+            .font(.callout.weight(.semibold))
+            .lineLimit(2, reservesSpace: true)
+            .frame(maxWidth: width ?? .infinity, alignment: .leading)
+            .accessibilityHidden(true)
     }
 }

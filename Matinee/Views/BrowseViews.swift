@@ -41,7 +41,7 @@ struct SearchView: View {
                                          count: sizing.bigGridColumns), spacing: 12) {
                     ForEach(items) { item in
                         NavigationLink(value: Route.poster(item)) {
-                            PosterCard(meta: item)
+                            TitledPoster(meta: item)
                         }
                         .buttonStyle(.plain)
                         .titlePreviewMenu(item, model: model)
@@ -132,7 +132,7 @@ struct LibraryView: View {
                 ForEach(items) { entry in
                     let meta = entry.asMeta
                     NavigationLink(value: Route.poster(meta)) {
-                        PosterCard(meta: meta, progress: entry.progress > 0 ? entry.progress : nil)
+                        TitledPoster(meta: meta, progress: entry.progress > 0 ? entry.progress : nil)
                     }
                     .buttonStyle(.plain)
                     .titlePreviewMenu(meta, model: model, showsLibraryToggle: false) {
@@ -254,7 +254,7 @@ struct CatalogGridView: View {
                                         WatcherEventArt(meta: meta, width: geo.size.width)
                                     }
                                 }
-                        } else { PosterCard(meta: meta) }
+                        } else { TitledPoster(meta: meta) }
                     }
                     .buttonStyle(.plain)
                     .titlePreviewMenu(meta, model: model)

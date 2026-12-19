@@ -242,10 +242,13 @@ struct TVPosterGrid: View {
         let columns = Array(repeating: GridItem(.flexible(), spacing: TVSize.itemSpacing), count: 3)
         LazyVGrid(columns: sports ? columns : tvPosterColumns(for: items), spacing: 60) {
             ForEach(items) { meta in
-                TVPosterLink(meta: meta, sports: sports)
-                    .onAppear {
-                        if meta == items.last { onLastAppear?() }
-                    }
+                VStack(alignment: .leading, spacing: 24) {
+                    TVPosterLink(meta: meta, sports: sports)
+                    if !sports { TVPosterName(meta: meta) }
+                }
+                .onAppear {
+                    if meta == items.last { onLastAppear?() }
+                }
             }
         }
         .padding(.vertical, 20)
@@ -294,14 +297,17 @@ struct TVLibraryView: View {
                 LazyVGrid(columns: tvPosterColumns(for: metas), spacing: 60) {
                     ForEach(items) { entry in
                         let meta = entry.asMeta
-                        TVPosterLink(meta: meta, progress: entry.progress > 0 ? entry.progress : nil)
-                            .contextMenu {
-                                Button(role: .destructive) {
-                                    model.toggleLibrary(LibrarySeed(meta))
-                                } label: {
-                                    Label("Remove from My List", systemImage: "trash")
+                        VStack(alignment: .leading, spacing: 24) {
+                            TVPosterLink(meta: meta, progress: entry.progress > 0 ? entry.progress : nil)
+                                .contextMenu {
+                                    Button(role: .destructive) {
+                                        model.toggleLibrary(LibrarySeed(meta))
+                                    } label: {
+                                        Label("Remove from My List", systemImage: "trash")
+                                    }
                                 }
-                            }
+                            TVPosterName(meta: meta)
+                        }
                     }
                 }
                 .padding(.vertical, 20)

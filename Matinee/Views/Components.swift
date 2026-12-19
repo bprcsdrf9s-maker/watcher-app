@@ -81,6 +81,37 @@ struct PosterCard: View {
     }
 }
 
+/// The title's name under a poster: every poster row and grid shows it, two lines at most,
+/// always taking two lines' room so posters in a row stay lined up.
+struct PosterName: View {
+    let meta: MetaItem
+    var width: CGFloat? = nil
+
+    var body: some View {
+        Text(meta.name)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.primary)
+            .lineLimit(2, reservesSpace: true)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: width ?? .infinity, alignment: .topLeading)
+            .accessibilityHidden(true)   // PosterCard already reads the name out
+    }
+}
+
+/// A poster with its name under it, for poster grids.
+struct TitledPoster: View {
+    let meta: MetaItem
+    var progress: Double? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            PosterCard(meta: meta, progress: progress)
+            PosterName(meta: meta)
+        }
+    }
+}
+
 /// Grid columns for a set of posters: 3 across on iPhone (2 for wide channel art), more on iPad.
 func posterColumns(for items: [MetaItem], sizing: Sizing) -> [GridItem] {
     let landscape = !items.isEmpty && items.prefix(6).allSatisfy { $0.posterShape == "landscape" }
@@ -157,17 +188,8 @@ struct PosterRow: View {
                 PosterCard(meta: meta, width: width)
                     .frame(width: width, height: (width * meta.posterAspect).rounded())
                     .matchedTransitionSource(id: meta.id, in: artwork)
-                // Chart artwork is often textless, so ranked rows name each title.
-                if ranked {
-                    Text(meta.name)
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(2, reservesSpace: true)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(width: width, alignment: .topLeading)
-                        .accessibilityHidden(true)
-                }
+                // Every row names each title under its poster (artwork is often textless).
+                PosterName(meta: meta, width: width)
             }
         }
         .buttonStyle(.plain)

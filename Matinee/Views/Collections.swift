@@ -40,7 +40,7 @@ struct CollectionGrid: View {
             LazyVGrid(columns: posterColumns(for: items, sizing: sizing), spacing: 12) {
                 ForEach(items) { item in
                     NavigationLink(value: Route.poster(item)) {
-                        PosterCard(meta: item)
+                        TitledPoster(meta: item)
                     }.buttonStyle(.plain).titlePreviewMenu(item, model: model)
                 }
             }.padding(.horizontal, sizing.hPad)
