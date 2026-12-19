@@ -642,10 +642,14 @@ final class AppModel {
         libraryById[id]
     }
 
-    /// Catalogs shown as rows on Home, in addon order.
+    /// Catalogs shown as rows on Home, in addon order. An addon's "Trending…" list stays off Home, which
+    /// has its own Trending Now (from TMDB); it's still in Browse All Catalogs.
     var boardCatalogs: [(addon: AddonDescriptor, catalog: ManifestCatalog)] {
         addons.flatMap { addon in
-            addon.manifest.catalogs.filter { $0.isBoard && !$0.isSports }.map { (addon: addon, catalog: $0) }
+            addon.manifest.catalogs.filter { catalog in
+                catalog.isBoard && !catalog.isSports
+                    && !(catalog.name ?? "").lowercased().trimmingCharacters(in: .whitespaces).hasPrefix("trending")
+            }.map { (addon: addon, catalog: $0) }
         }
     }
 
