@@ -464,6 +464,7 @@ final class InPlayerShowcase {
         videoIndex = nil
     }
 }
+#endif
 
 #if os(iOS)
 /// The "More Like This" button that shows in the player while the credits roll. The ✕ beside it, or a
