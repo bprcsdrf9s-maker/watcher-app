@@ -135,10 +135,22 @@ struct PosterRow: View {
                         RankNumber(number: index + 1)
                     }
                     let destination = reduceMotion ? Route.poster(meta) : Route.zoomPoster(meta, artwork)
+                    let width = meta.posterShape == "landscape" ? sizing.landscapeWidth : sizing.posterWidth
                     NavigationLink(value: destination) {
-                        PosterCard(meta: meta,
-                                   width: meta.posterShape == "landscape" ? sizing.landscapeWidth : sizing.posterWidth)
-                            .matchedTransitionSource(id: meta.id, in: artwork)
+                        VStack(alignment: .leading, spacing: 6) {
+                            PosterCard(meta: meta, width: width)
+                                .matchedTransitionSource(id: meta.id, in: artwork)
+                            // Top 10 rows name each title under its poster.
+                            if ranked {
+                                Text(meta.name)
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(2, reservesSpace: true)
+                                    .multilineTextAlignment(.leading)
+                                    .frame(width: width, alignment: .leading)
+                                    .accessibilityHidden(true)
+                            }
+                        }
                     }
                     .buttonStyle(.plain)
                     .titlePreviewMenu(meta, model: model) {

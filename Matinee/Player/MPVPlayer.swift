@@ -773,52 +773,65 @@ final class MPVPlayer: ObservableObject {
             let id = getInt(h, "\(p)/id")
             let lang = getString(h, "\(p)/lang")
             let title = getString(h, "\(p)/title")
-            let codec = getString(h, "\(p)/codec")
             let selected = getFlag(h, "\(p)/selected")
-            let external = getFlag(h, "\(p)/external")
             let forced = getFlag(h, "\(p)/forced")
             switch type {
             case "audio":
-                let channels = getInt(h, "\(p)/demux-channel-count")
-                audio.append(MPVTrack(id: id, title: Self.label(lang: lang, title: title, codec: codec,
-                                                                channels: channels, extra: nil, fallback: "Track \(id)"),
+                audio.append(MPVTrack(id: id, title: Self.label(lang: lang, title: title, fallback: "Audio"),
                                       selected: selected))
             case "sub":
-                var extra: [String] = []
-                if forced { extra.append("Forced") }
-                if external { extra.append("Addon") }
-                subs.append(MPVTrack(id: id, title: Self.label(lang: lang, title: title, codec: nil, channels: 0,
-                                                               extra: extra.isEmpty ? nil : extra.joined(separator: ", "),
-                                                               fallback: "Subtitle \(id)"),
+                subs.append(MPVTrack(id: id, title: Self.label(lang: lang, title: title, forced: forced, fallback: "Subtitles"),
                                      selected: selected))
             default:
                 break
             }
         }
+        let audioList = Self.numbered(audio), subList = Self.numbered(subs)
         onMain {
-            self.audioTracks = audio
-            self.subtitleTracks = subs
+            self.audioTracks = audioList
+            self.subtitleTracks = subList
         }
     }
 
-    private static func label(lang: String?, title: String?, codec: String?, channels: Int,
-                              extra: String?, fallback: String) -> String {
-        var parts: [String] = []
+    /// A plain menu name: the language ("English", "Spanish"), plus a word only when the track is
+    /// something other than the main one (Commentary, SDH, Forced). File names, codecs and channel
+    /// counts are left out; two tracks that would still read the same are numbered by `numbered`.
+    static func label(lang: String?, title: String?, forced: Bool = false, fallback: String) -> String {
+        let text = (title ?? "").lowercased()
+        var name: String?
         if let lang, !lang.isEmpty, lang != "und" {
-            parts.append(Locale.current.localizedString(forLanguageCode: lang) ?? lang.uppercased())
+            name = Locale.current.localizedString(forLanguageCode: lang) ?? lang.uppercased()
+        } else if let title, !title.isEmpty, let code = languageCode(named: title) {
+            name = Locale.current.localizedString(forLanguageCode: code)
         }
-        if let title, !title.isEmpty, !parts.contains(title) { parts.append(title) }
-        var tech: [String] = []
-        if let codec, !codec.isEmpty { tech.append(codec.uppercased()) }
-        switch channels {
-        case 1: tech.append("Mono")
-        case 2: tech.append("Stereo")
-        case 6: tech.append("5.1")
-        case 8: tech.append("7.1")
-        default: break
+        var kind: String?
+        if forced || text.contains("forced") { kind = "Forced" }
+        else if text.contains("commentary") { kind = "Commentary" }
+        else if text.contains("sdh") || text.contains("hearing impaired") { kind = "SDH" }
+        else if text.contains("descriptive") || text.contains("audio description") { kind = "Audio Description" }
+        guard let name else { return kind.map { "\(fallback) (\($0))" } ?? fallback }
+        return kind.map { "\(name) (\($0))" } ?? name
+    }
+
+    /// The language code for a track title that is just a language's name ("English", "Español", "eng").
+    private static func languageCode(named title: String) -> String? {
+        let t = title.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !t.isEmpty, t.count <= 20 else { return nil }
+        for code in Locale.LanguageCode.isoLanguageCodes.map(\.identifier) {
+            if code == t { return code }
+            if Locale.current.localizedString(forLanguageCode: code)?.lowercased() == t { return code }
+            if Locale(identifier: code).localizedString(forLanguageCode: code)?.lowercased() == t { return code }
         }
-        if !tech.isEmpty { parts.append(tech.joined(separator: " ")) }
-        if let extra { parts.append(extra) }
-        return parts.isEmpty ? fallback : parts.joined(separator: " · ")
+        return nil
+    }
+
+    /// Numbers tracks whose names repeat: "English", "English 2", "English 3".
+    static func numbered(_ tracks: [MPVTrack]) -> [MPVTrack] {
+        var seen: [String: Int] = [:]
+        return tracks.map { track in
+            let count = seen[track.title, default: 0] + 1
+            seen[track.title] = count
+            return count > 1 ? MPVTrack(id: track.id, title: "\(track.title) \(count)", selected: track.selected) : track
+        }
     }
 }

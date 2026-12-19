@@ -105,6 +105,7 @@ final class MPVPlayerViewController: UIViewController {
         host.didMove(toParent: self)
         moreButton.pin(in: view)
         moreButton.onTap = { [weak self] in self?.session.openMoreLikeThis() }
+        moreButton.onDismiss = { [weak self] in self?.session.dismissMoreLikeThis() }
         if let pip {
             pip.displayLayer.frame = videoView.bounds
             // Under the Metal layer: out of sight, but on screen with a recent frame, so iOS can

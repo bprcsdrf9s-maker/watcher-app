@@ -9,6 +9,8 @@ const ALLOWED = [
   /^\/3\/movie\/\d{1,10}\/release_dates$/,                        // age rating (PG-13)
   /^\/3\/tv\/\d{1,10}\/content_ratings$/,                         // age rating (TV-MA)
   /^\/3\/(movie|tv)\/\d{1,10}\/videos$/,                           // trailers for previews
+  /^\/3\/movie\/\d{1,10}$/,                                       // which series (collection) a movie is in
+  /^\/3\/collection\/\d{1,10}$/,                                  // that series' films: sequels in More Like This
 ];
 const PARAMS = ["language", "page", "external_source"];
 const WEB_ORIGIN = "https://bprcsdrf9s-maker.github.io";

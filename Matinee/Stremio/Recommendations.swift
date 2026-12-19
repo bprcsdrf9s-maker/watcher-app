@@ -215,6 +215,41 @@ enum TMDB {
         return (page?.results ?? []).map { $0.with(kind: kind) }
     }
 
+    // MARK: Sequels and prequels
+
+    private struct MovieDetails: Decodable {
+        struct Collection: Decodable { let id: Int }
+        let belongsToCollection: Collection?
+        enum CodingKeys: String, CodingKey { case belongsToCollection = "belongs_to_collection" }
+    }
+    private struct CollectionParts: Decodable { let parts: [Item] }
+
+    /// The other released films in a movie's series (TMDB "collection"), in release order.
+    /// Empty when the movie isn't part of one, or the proxy doesn't pass these requests yet.
+    static func collection(imdb: String) async -> [MetaItem] {
+        guard imdb.hasPrefix("tt"), let (kind, id) = await tmdbId(imdb: imdb, type: "movie"), kind == "movie",
+              let details: MovieDetails = try? await get("/movie/\(id)", ["language": "en-US"]),
+              let collectionId = details.belongsToCollection?.id,
+              let answer: CollectionParts = try? await get("/collection/\(collectionId)", ["language": "en-US"]) else { return [] }
+        let today = String(ISO8601DateFormatter().string(from: Date()).prefix(10))
+        let parts = answer.parts
+            .filter { $0.id != id }
+            .filter { if let d = $0.releaseDate, !d.isEmpty { return d <= today } else { return false } }
+            .sorted { ($0.releaseDate ?? "") < ($1.releaseDate ?? "") }
+            .prefix(8)
+        return await withTaskGroup(of: (Int, MetaItem?).self) { group in
+            for (index, part) in parts.enumerated() {
+                group.addTask {
+                    guard let key = await imdbId(kind: "movie", id: part.id) else { return (index, nil) }
+                    return (index, part.with(kind: "movie").meta(imdb: key))
+                }
+            }
+            var ordered: [(Int, MetaItem?)] = []
+            for await row in group { ordered.append(row) }
+            return ordered.sorted { $0.0 < $1.0 }.compactMap(\.1)
+        }
+    }
+
     static func chart(_ kind: String) async -> [MetaItem] {
         let page: Page? = try? await get("/trending/\(kind)/day", ["language": "en-US"])
         let candidates = Array((page?.results ?? []).prefix(10))

@@ -132,9 +132,15 @@ final class PlaybackSession {
         }
     }
 
-    var inCredits: Bool { PostPlay.inCredits(position: position, duration: duration) }
+    var inCredits: Bool {
+        PostPlay.inCredits(position: position, duration: duration, creditsStart: chapterCredits ?? introDBCredits)
+    }
     /// Whether the player should show its "More Like This" button right now.
-    var showsMoreLikeThisButton: Bool { isMovie && !finished && inCredits }
+    var showsMoreLikeThisButton: Bool { isMovie && !finished && inCredits && !moreLikeThisDismissed }
+    /// The viewer closed or swiped away the button to watch the credits. Seeking back before the
+    /// credits offers it again; closing the player while it's hidden doesn't open More Like This.
+    private(set) var moreLikeThisDismissed = false
+    func dismissMoreLikeThis() { moreLikeThisDismissed = true }
 
     func similarTitles() async -> [MetaItem] { await similarTask?.value ?? [] }
 
@@ -337,9 +343,19 @@ final class PlaybackSession {
     }
 
     private func loadIntroDB() {
-        guard !introDBRequested, let ep = IntroDB.episode(from: request.videoId) else { return }
-        introDBRequested = true
+        guard !introDBRequested else { return }
         let durationMs = duration > 0 ? Int(duration * 1000) : nil
+        // A movie: only when its end credits start, for More Like This.
+        if isMovie, let imdb = request.seed?.id, imdb.hasPrefix("tt") {
+            introDBRequested = true
+            Task { [weak self] in
+                let found = await IntroDB.movieCredits(imdb: imdb, durationMs: durationMs)
+                await MainActor.run { self?.introDBCredits = found }
+            }
+            return
+        }
+        guard let ep = IntroDB.episode(from: request.videoId) else { return }
+        introDBRequested = true
         Task { [weak self] in
             let found = await IntroDB.segments(imdb: ep.imdb, season: ep.season, episode: ep.episode, durationMs: durationMs)
             await MainActor.run {
@@ -390,6 +406,7 @@ final class PlaybackSession {
         self.position = position
         if duration.isFinite, duration > 0 { self.duration = duration }
         if self.duration > 0 { loadIntroDB() }
+        if moreLikeThisDismissed, !inCredits { moreLikeThisDismissed = false }
         updateUpNext(position: position, playing: playing)
         if Date().timeIntervalSince(lastSync) > 60 { sync(closing: false) }
         // The movie reached its end: go to More Like This.
@@ -556,7 +573,8 @@ final class PlayerPresenter {
 
     private func end(_ session: PlaybackSession) {
         // Closing during the credits, or at the very end, of a movie shows More Like This.
-        let postPlay = !session.recovering && session.isMovie && (session.wantsPostPlay || session.inCredits)
+        let postPlay = !session.recovering && session.isMovie
+            && (session.wantsPostPlay || (session.inCredits && !session.moreLikeThisDismissed))
         session.requestClose = nil
         session.finish()
         if self.session === session {
@@ -758,6 +776,7 @@ final class ApplePlayerViewController: ApplePlayerBase {
         #if os(iOS)
         moreButton.pin(in: view)
         moreButton.onTap = { [weak self] in self?.session.openMoreLikeThis() }
+        moreButton.onDismiss = { [weak self] in self?.session.dismissMoreLikeThis() }
         #endif
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1, preferredTimescale: 600),
                                                       queue: .main) { [weak self] _ in
@@ -1170,11 +1189,18 @@ enum IntroDB {
         return nil
     }
 
-    private static func theIntroDB(imdb: String, season: Int, episode: Int, durationMs: Int?) async -> Result {
+    /// When a movie's end credits start, from TheIntroDB, or nil when it doesn't have the movie.
+    static func movieCredits(imdb: String, durationMs: Int?) async -> Double? {
+        await theIntroDB(imdb: imdb, season: nil, episode: nil, durationMs: durationMs).creditsStart
+    }
+
+    private static func theIntroDB(imdb: String, season: Int?, episode: Int?, durationMs: Int?) async -> Result {
         guard var components = URLComponents(string: "https://api.theintrodb.org/v4/media") else { return Result() }
-        var query = [URLQueryItem(name: "imdb_id", value: imdb),
-                     URLQueryItem(name: "season", value: String(season)),
-                     URLQueryItem(name: "episode", value: String(episode))]
+        var query = [URLQueryItem(name: "imdb_id", value: imdb)]
+        if let season, let episode {
+            query += [URLQueryItem(name: "season", value: String(season)),
+                      URLQueryItem(name: "episode", value: String(episode))]
+        }
         // The file's length picks the right cut when an episode has more than one version.
         if let durationMs, durationMs >= 300_000 { query.append(URLQueryItem(name: "duration_ms", value: String(durationMs))) }
         components.queryItems = query

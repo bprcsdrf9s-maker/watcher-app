@@ -137,9 +137,20 @@ struct TVPosterRow: View {
                     ForEach(items) { meta in
                         if title.hasPrefix("Top 10"), let rank = items.firstIndex(where: { $0.id == meta.id }) {
                             RankNumber(number: rank + 1)
+                            // Top 10 rows name each title under its poster.
+                            VStack(alignment: .leading, spacing: 24) {
+                                TVPosterLink(meta: meta, width: TVSize.width(for: meta), onFocus: onFocus,
+                                             sports: sports, memory: memory, onNotInterested: onNotInterested)
+                                Text(meta.name)
+                                    .font(.callout.weight(.semibold))
+                                    .lineLimit(2, reservesSpace: true)
+                                    .frame(width: TVSize.width(for: meta), alignment: .leading)
+                                    .accessibilityHidden(true)
+                            }
+                        } else {
+                            TVPosterLink(meta: meta, width: TVSize.width(for: meta), onFocus: onFocus,
+                                         sports: sports, memory: memory, onNotInterested: onNotInterested)
                         }
-                        TVPosterLink(meta: meta, width: TVSize.width(for: meta), onFocus: onFocus,
-                                     sports: sports, memory: memory, onNotInterested: onNotInterested)
                     }
                     if let seeAll, let first = items.first {
                         TVSeeAllCard(route: seeAll, width: sports ? TVSize.landscapeWidth : TVSize.width(for: first),
