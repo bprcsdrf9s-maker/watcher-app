@@ -772,15 +772,56 @@ struct WatcherEvent: Decodable {
 extension MetaItem {
     /// Each title once, in the order given. Some catalogs list a title more than once, under the same id or
     /// under another id (an IMDb id and a TMDB one): same type, name and year counts as the same title.
+    /// Some addons list files, not titles ("Step.Brothers.2008.UNRATED.2160p.UHD.BluRay…"), one entry
+    /// per file: those count as one title, by the name and year inside the file name.
     static func unique(_ items: [MetaItem]) -> [MetaItem] {
         var ids = Set<String>()
         var titles = Set<String>()
         return items.filter { item in
             guard ids.insert(item.id).inserted else { return false }
-            guard let year = item.year else { return true }
-            let name = item.name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-            return titles.insert("\(item.type)|\(name)|\(year)").inserted
+            let release = releaseTitle(item.name)
+            let releaseYear: String? = release.flatMap { $0.year }
+            let found: String? = item.year ?? releaseYear ?? (release != nil ? "-" : nil)
+            guard let year = found else { return true }
+            let name = (release?.title ?? item.name).lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            return titles.insert("\(item.type)|\(name)|\(year.prefix(4))").inserted
         }
+    }
+
+    /// The name to show under a poster: "Step Brothers" for an addon entry named after a file
+    /// ("Step.Brothers.2008.UNRATED.2160p…"), otherwise the name as it is.
+    var displayName: String { Self.releaseTitle(name)?.title ?? name }
+
+    /// The title and year inside a release file name ("Step.Brothers.2008.UNRATED.2160p.UHD.BluRay" is
+    /// "Step Brothers", 2008), or nil for an ordinary title ("Blade Runner 2049", "Apollo 13").
+    static func releaseTitle(_ name: String) -> (title: String, year: String?)? {
+        let text = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tags = #"2160p|1080p|720p|576p|480p|4k|uhd|bluray|blu-ray|bdrip|brrip|remux|web-?dl|webrip|hdrip|dvdrip|hdtv|x264|x265|hevc|h\.?26[45]|av1"#
+        let joined = !text.contains(" ") && text.filter({ $0 == "." || $0 == "_" }).count >= 2
+        let tagged = text.range(of: #"(^|[ ._\-\[\(])(\#(tags))($|[ ._\-\]\)])"#,
+                                options: [.regularExpression, .caseInsensitive]) != nil
+        guard joined || tagged else { return nil }
+        func clean(_ s: Substring) -> String {
+            s.replacingOccurrences(of: #"[._]+"#, with: " ", options: .regularExpression)
+                .trimmingCharacters(in: CharacterSet(charactersIn: " -([")).trimmingCharacters(in: .whitespaces)
+        }
+        let ns = text as NSString
+        let tag = text.range(of: #"[ ._\-\[\(]+(\#(tags))(?=$|[ ._\-\]\)])"#, options: [.regularExpression, .caseInsensitive])
+        let tagStart = tag.map { NSRange($0, in: text).location } ?? ns.length
+        // The name ends at the year ("…2008.UNRATED…"): the last one before the quality tags, so
+        // "Blade.Runner.2049.2017.2160p" is "Blade Runner 2049" from 2017.
+        if let years = try? NSRegularExpression(pattern: #"[ ._\-\(\[]+((?:19|20)\d{2})(?=$|[ ._\-\)\]])"#),
+           let hit = years.matches(in: text, range: NSRange(location: 0, length: ns.length))
+               .last(where: { $0.range.location > 0 && $0.range.location < tagStart }) {
+            let title = clean(Substring(ns.substring(to: hit.range.location)))
+            if !title.isEmpty { return (title, ns.substring(with: hit.range(at: 1))) }
+        }
+        // No year: the name ends at the first quality tag.
+        if let tag, tag.lowerBound > text.startIndex {
+            let title = clean(text[..<tag.lowerBound])
+            if !title.isEmpty { return (title, nil) }
+        }
+        return joined ? (clean(Substring(text)), nil) : nil
     }
 }
 

@@ -88,7 +88,7 @@ struct PosterName: View {
     var width: CGFloat? = nil
 
     var body: some View {
-        Text(meta.name)
+        Text(meta.displayName)
             .font(.footnote.weight(.semibold))
             .foregroundStyle(.primary)
             .lineLimit(2, reservesSpace: true)

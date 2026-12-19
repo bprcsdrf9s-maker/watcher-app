@@ -49,7 +49,7 @@ struct SearchView: View {
                 }
             }
             .padding(.horizontal, sizing.hPad)
-            .padding(.bottom, 16)
+            .padding(.bottom, 16 + Theme.lastRowRoom)
         }
         .scrollDismissesKeyboard(.interactively)
         .scrollsToTopOnReselect()
@@ -146,7 +146,7 @@ struct LibraryView: View {
             }
             .padding(.horizontal, sizing.hPad)
             .padding(.top, 4)
-            .padding(.bottom, 16)
+            .padding(.bottom, 16 + Theme.lastRowRoom)
         }
         .refreshable { await model.refreshLibrary() }
         .scrollsToTopOnReselect()

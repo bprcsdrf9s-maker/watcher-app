@@ -576,5 +576,22 @@ do {
           "row title: whole words only")
 }
 
+// Addons that list files: one title per movie, named without the file details.
+do {
+    var a = MetaItem(id: "x:1", type: "movie", name: "Step.Brothers.2008.UNRATED.2160p.UHD.BluRay.REMUX", poster: nil)
+    var b = MetaItem(id: "x:2", type: "movie", name: "Step.Brothers.2008.1080p.BluRay.x264", poster: nil)
+    var c = MetaItem(id: "tt0838283", type: "movie", name: "Step Brothers", poster: nil)
+    c.releaseInfo = "2008"
+    let d = MetaItem(id: "x:3", type: "movie", name: "The.Descent.Part.2.2009.1080p.BluRay", poster: nil)
+    a.releaseInfo = nil; b.releaseInfo = nil
+    check(MetaItem.unique([a, b, c, d]).map(\.id) == ["x:1", "x:3"], "file names: one title per movie")
+    check(a.displayName == "Step Brothers", "file names: shown as the title")
+    check(d.displayName == "The Descent Part 2", "file names: sequel number kept")
+    check(MetaItem.releaseTitle("Blade.Runner.2049.2017.2160p.WEB-DL")?.title == "Blade Runner 2049"
+          && MetaItem.releaseTitle("Blade.Runner.2049.2017.2160p.WEB-DL")?.year == "2017", "file names: year in the title kept")
+    check(MetaItem.releaseTitle("Blade Runner 2049") == nil && MetaItem.releaseTitle("Apollo 13") == nil
+          && MetaItem.releaseTitle("Mr. & Mrs. Smith") == nil, "ordinary titles left alone")
+}
+
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

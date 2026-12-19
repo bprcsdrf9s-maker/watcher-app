@@ -296,7 +296,7 @@ struct TVPosterName: View {
     var width: CGFloat? = nil
 
     var body: some View {
-        Text(meta.name)
+        Text(meta.displayName)
             .font(.callout.weight(.semibold))
             .lineLimit(2, reservesSpace: true)
             .frame(maxWidth: width ?? .infinity, alignment: .leading)

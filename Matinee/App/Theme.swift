@@ -107,6 +107,9 @@ enum Theme {
     static let cardRadius: CGFloat = 12
     /// Room left at the bottom of every screen for the floating tab bar.
     static let tabBarClearance: CGFloat = 84
+    /// More room at the end of a tab's main screen, so the names under the last row of posters
+    /// sit above the floating tab bar when scrolled all the way down.
+    static let lastRowRoom: CGFloat = 60
 }
 
 /// Places the app navigates to from any tab.

@@ -103,7 +103,7 @@ struct HomeView: View {
                     }
                 }
             }
-            .padding(.bottom, 24)
+            .padding(.bottom, 24 + Theme.lastRowRoom)
         }
         .refreshable { await reload() }
         .onAppear { onScreen = true }
