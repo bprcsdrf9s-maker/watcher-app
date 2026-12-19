@@ -131,37 +131,13 @@ struct PosterRow: View {
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(alignment: .top, spacing: 10) {
                 ForEach(items) { meta in
-                    if ranked, let index = items.firstIndex(where: { $0.id == meta.id }) {
-                        RankNumber(number: index + 1)
-                    }
-                    let destination = reduceMotion ? Route.poster(meta) : Route.zoomPoster(meta, artwork)
-                    let width = meta.posterShape == "landscape" ? sizing.landscapeWidth : sizing.posterWidth
-                    NavigationLink(value: destination) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            // A set height from the width, so the whole poster shows even with a title under it.
-                            PosterCard(meta: meta, width: width)
-                                .frame(width: width, height: (width * meta.posterAspect).rounded())
-                                .matchedTransitionSource(id: meta.id, in: artwork)
-                            // Chart artwork is often textless, so ranked rows name each title.
-                            if ranked {
-                                Text(meta.name)
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(2, reservesSpace: true)
-                                    .multilineTextAlignment(.leading)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .frame(width: width, alignment: .topLeading)
-                                    .accessibilityHidden(true)
-                            }
+                    // One view per title: the rank and the poster together, so the row takes the poster's
+                    // height. (As two views, the row took the rank number's and the posters spilled over.)
+                    HStack(alignment: .top, spacing: 10) {
+                        if ranked, let index = items.firstIndex(where: { $0.id == meta.id }) {
+                            RankNumber(number: index + 1)
                         }
-                    }
-                    .buttonStyle(.plain)
-                    .titlePreviewMenu(meta, model: model) {
-                        if let onNotInterested {
-                            Button { withAnimation { onNotInterested(meta) } } label: {
-                                Label("Not Interested", systemImage: "hand.thumbsdown")
-                            }
-                        }
+                        card(meta)
                     }
                 }
             }
@@ -170,6 +146,38 @@ struct PosterRow: View {
         }
         .scrollPosition(id: $leadingItem, anchor: .leading)
         .scrollClipDisabled()
+    }
+
+    private func card(_ meta: MetaItem) -> some View {
+        let destination = reduceMotion ? Route.poster(meta) : Route.zoomPoster(meta, artwork)
+        let width = meta.posterShape == "landscape" ? sizing.landscapeWidth : sizing.posterWidth
+        return NavigationLink(value: destination) {
+            VStack(alignment: .leading, spacing: 6) {
+                // A set height from the width, so the whole poster shows even with a title under it.
+                PosterCard(meta: meta, width: width)
+                    .frame(width: width, height: (width * meta.posterAspect).rounded())
+                    .matchedTransitionSource(id: meta.id, in: artwork)
+                // Chart artwork is often textless, so ranked rows name each title.
+                if ranked {
+                    Text(meta.name)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2, reservesSpace: true)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(width: width, alignment: .topLeading)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .titlePreviewMenu(meta, model: model) {
+            if let onNotInterested {
+                Button { withAnimation { onNotInterested(meta) } } label: {
+                    Label("Not Interested", systemImage: "hand.thumbsdown")
+                }
+            }
+        }
     }
 }
 
