@@ -25,6 +25,8 @@ final class MPVPlayerViewController: UIViewController {
     private var rotating = false
     private var headphones: HeadphoneControls?
     private let moreButton = PostPlayButton.make()
+    /// Mac: the pointer goes away after 8 seconds still.
+    private let idleCursor = IdleCursor()
     private var controlsView: UIView?
     /// More Like This over the player, with the credits in a small window.
     private lazy var showcase = InPlayerShowcase(player: self, video: videoView, session: session) { [weak self] in
@@ -110,6 +112,7 @@ final class MPVPlayerViewController: UIViewController {
         host.didMove(toParent: self)
         controlsView = host.view
         moreButton.pin(in: view)
+        idleCursor.attach(to: view)
         moreButton.onTap = { [weak self] in self?.session.openMoreLikeThis() }
         moreButton.onDismiss = { [weak self] in self?.session.dismissMoreLikeThis() }
         session.showShowcase = { [weak self] creditsWindow in
@@ -334,6 +337,7 @@ final class MPVPlayerViewController: UIViewController {
         pip?.stop()
         introDetector?.stop()
         previews.close()
+        idleCursor.detach()
         player.shutdown()
         onClose?()
         dismiss(animated: true)

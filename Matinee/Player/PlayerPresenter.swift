@@ -765,6 +765,8 @@ final class ApplePlayerViewController: ApplePlayerBase {
     private var pip: AVPictureInPictureController?
     private var headphones: HeadphoneControls?
     private let moreButton = PostPlayButton.make()
+    /// Mac: the pointer goes away after 8 seconds still.
+    private let idleCursor = IdleCursor()
     private lazy var previews = ScrubPreviews(url: session.request.url, headers: session.request.headers,
                                               enabled: !session.request.isLive)
     private var controlsView: UIView?
@@ -866,6 +868,7 @@ final class ApplePlayerViewController: ApplePlayerBase {
         }
         #if os(iOS)
         moreButton.pin(in: view)
+        idleCursor.attach(to: view)
         moreButton.onTap = { [weak self] in self?.session.openMoreLikeThis() }
         moreButton.onDismiss = { [weak self] in self?.session.dismissMoreLikeThis() }
         session.showShowcase = { [weak self] creditsWindow in
@@ -1164,6 +1167,7 @@ final class ApplePlayerViewController: ApplePlayerBase {
         headphones = nil
         playback.detach()
         previews.close()
+        idleCursor.detach()
         if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() }
         #endif
         if let timeObserver { player?.removeTimeObserver(timeObserver) }
