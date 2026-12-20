@@ -277,8 +277,10 @@ final class MPVPlayerViewController: UIViewController {
 
     /// Intro/recap chapters in the file itself (common in MKVs), as a fallback for TheIntroDB.
     private func loadChapterSkips() {
-        guard !session.isMovie else { return }
-        session.addChapterSegments(IntroDB.segments(fromChapters: player.chapters(), duration: player.duration))
+        let found = IntroDB.segments(fromChapters: player.chapters(), duration: player.duration)
+        // A movie only uses its credits chapter (for More Like This).
+        if session.isMovie { session.setChapterCredits(found.creditsStart); return }
+        session.addChapterSegments(found)
     }
 
     /// Listens for the show's theme music in what the player has already downloaded, so

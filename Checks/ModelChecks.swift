@@ -593,5 +593,47 @@ do {
           && MetaItem.releaseTitle("Mr. & Mrs. Smith") == nil, "ordinary titles left alone")
 }
 
+// End credits found in the frames: light, colorless text on black; the movie itself; a fade.
+do {
+    let w = 64, h = 36
+    func frame(_ pixel: (Int, Int) -> (UInt8, UInt8, UInt8)) -> [UInt8] {
+        var p: [UInt8] = []
+        for y in 0..<h { for x in 0..<w { let (r, g, b) = pixel(x, y); p += [r, g, b, 0] } }
+        return p
+    }
+    // Two lines of white "text" (every other row 18–19 and 24–25, a third of the width) on black.
+    let crawl = frame { x, y in ((y == 18 || y == 24) && x > 20 && x < 44) ? (235, 235, 235) : (6, 6, 6) }
+    let movie = frame { x, y in (UInt8(40 + x * 3), UInt8(60 + y * 4), 120) }
+    let black = frame { _, _ in (2, 2, 2) }
+    let nightWindow = frame { x, y in (x < 24 && y < 18) ? (250, 200, 120) : (30, 30, 40) }
+    check(CreditsFinder.classify(rgbx: crawl, width: w, height: h) == .credits, "credits frame: text on black")
+    check(CreditsFinder.classify(rgbx: movie, width: w, height: h) == .picture, "credits frame: the movie")
+    check(CreditsFinder.classify(rgbx: black, width: w, height: h) == .dark, "credits frame: a fade to black")
+    check(CreditsFinder.classify(rgbx: nightWindow, width: w, height: h) == .picture, "credits frame: a lit window at night")
+}
+
+// Where the credits start, from judged frames along the end of a two-hour movie.
+do {
+    func run(_ timeline: @escaping (Double) -> CreditsFinder.Frame) -> Double? {
+        let semaphore = DispatchSemaphore(value: 0)
+        let box = LockedResult()
+        // Detached, never on the main thread this waits on.
+        Task.detached {
+            box.value = await CreditsFinder.find(duration: 7200) { timeline($0) }
+            semaphore.signal()
+        }
+        semaphore.wait()
+        return box.value
+    }
+    let plain = run { t in t >= 6812 ? .credits : (t >= 6806 ? .dark : .picture) }
+    check(plain.map { $0 >= 6812 && $0 <= 6817 } == true, "credits found: within a few seconds of the start")
+    let stinger = run { t in t >= 7020 ? .picture : (t >= 6630 ? .credits : .picture) }
+    check(stinger.map { $0 >= 6630 && $0 <= 6635 } == true, "credits found: before a scene after the credits")
+    check(run { t in t >= 7170 ? .credits : .picture } == nil, "credits found: not from a few frames at the very end")
+    check(run { _ in .picture } == nil, "credits found: none in a movie without a crawl")
+}
+
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)
+
+final class LockedResult: @unchecked Sendable { var value: Double? }

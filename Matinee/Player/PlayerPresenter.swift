@@ -132,9 +132,10 @@ final class PlaybackSession {
         }
     }
 
-    /// When this movie's end credits start: the file's own chapters, then TheIntroDB. Nil when neither knows.
+    /// When this movie's end credits start: the file's own chapters, then TheIntroDB, then what the frames show.
+    /// Nil when none knows.
     private var knownCreditsStart: Double? {
-        guard let credits = chapterCredits ?? introDBCredits, duration > 300,
+        guard let credits = chapterCredits ?? introDBCredits ?? detectedCredits, duration > 300,
               credits > duration * 0.5, credits < duration - 5 else { return nil }
         return credits
     }
@@ -182,11 +183,13 @@ final class PlaybackSession {
     }
 
     /// The credits started: the showcase comes up by itself, with the credits rolling on in the small window.
-    /// Their real start when the file's chapters or TheIntroDB know it, else the cautious guess near the end
-    /// (see PostPlay.inCredits). Not again after the window was tapped or the button closed.
+    /// 5 seconds after their real start when the file's chapters, TheIntroDB or the frames themselves show it,
+    /// else at the cautious guess near the end (see PostPlay.inCredits). Not again after the window was tapped
+    /// or the button closed.
     private func showcaseAtCreditsIfNeeded(playing: Bool) {
         guard isMovie, playing, !finished, !moreLikeThisDismissed, !wantsPostPlay, inCredits,
               let showShowcase else { return }
+        if let start = knownCreditsStart, position < start + Self.showcaseDelay { return }
         // Tried every second until the player can show it (it can't in Picture in Picture).
         if showShowcase(true) {
             wantsPostPlay = true
@@ -215,6 +218,16 @@ final class PlaybackSession {
     var onPlayNext: ((PlaybackRequest) -> Void)?
     private var introDBCredits: Double?
     private var chapterCredits: Double?
+    /// Movies: where the credits start, found in the file's own frames (CreditsDetector).
+    private var detectedCredits: Double?
+    /// The movie's TheIntroDB lookup has answered (with or without a time).
+    private var introDBAnswered = false
+    #if os(iOS)
+    private var creditsDetector: CreditsDetector?
+    private var creditsDetectionStarted = false
+    #endif
+    /// How long after the credits start the showcase comes up.
+    static let showcaseDelay: Double = 5
     private(set) var recovering = false
     /// Backups from providers that answered after playback started (this playback only).
     private var lateBackups: [PlaybackRequest] = []
@@ -390,6 +403,27 @@ final class PlaybackSession {
     private(set) var detectedIntro: SkipSegment?
     func setDetectedIntro(_ segment: SkipSegment) { detectedIntro = segment }
 
+    /// Movies: the credits chapter in the file, if it has one (its other chapters aren't skipped in a movie).
+    func setChapterCredits(_ start: Double?) { chapterCredits = start }
+
+    /// A movie whose credits time nobody knows: from about half an hour before the end, a second, silent
+    /// player looks at its last frames for where the credits start. Once per playback.
+    private func detectCreditsIfNeeded() {
+        #if os(iOS)
+        let askedIntroDB = request.seed?.id.hasPrefix("tt") == true
+        guard isMovie, !creditsDetectionStarted, !finished, !request.isLive, duration > 600,
+              chapterCredits == nil, introDBCredits == nil, introDBAnswered || !askedIntroDB,
+              position >= max(duration * 0.6, duration - 35 * 60) else { return }
+        creditsDetectionStarted = true
+        let detector = CreditsDetector()
+        creditsDetector = detector
+        detector.start(url: request.url, headers: request.headers, duration: duration) { [weak self] start in
+            self?.detectedCredits = start
+            self?.creditsDetector = nil
+        }
+        #endif
+    }
+
     func addChapterSegments(_ result: IntroDB.Result) {
         chapterSegments = result.segments
         chapterCredits = result.creditsStart
@@ -418,7 +452,10 @@ final class PlaybackSession {
             introDBRequested = true
             Task { [weak self] in
                 let found = await IntroDB.movieCredits(imdb: imdb, durationMs: durationMs)
-                await MainActor.run { self?.introDBCredits = found }
+                await MainActor.run {
+                    self?.introDBCredits = found
+                    self?.introDBAnswered = true
+                }
             }
             return
         }
@@ -473,7 +510,10 @@ final class PlaybackSession {
         lastPosition = position
         self.position = position
         if duration.isFinite, duration > 0 { self.duration = duration }
-        if self.duration > 0 { loadIntroDB() }
+        if self.duration > 0 {
+            loadIntroDB()
+            detectCreditsIfNeeded()
+        }
         updateUpNext(position: position, playing: playing)
         if Date().timeIntervalSince(lastSync) > 60 { sync(closing: false) }
         // The movie reached its end: go to More Like This.
@@ -494,6 +534,10 @@ final class PlaybackSession {
     func finish() {
         guard !finished else { return }
         finished = true
+        #if os(iOS)
+        creditsDetector?.stop()
+        creditsDetector = nil
+        #endif
         UIApplication.shared.isIdleTimerDisabled = false
         nextLookup?.cancel()
         if let account, model?.ownsSession(account.key, profileId: account.profileId) != true { return }
