@@ -52,6 +52,15 @@ jobs:
           test -s Watcher.ipa
           test -s Watcher-AppleTV-Xcode.zip || { echo "::error::Apple TV build missing"; exit 1; }
 
+      - name: Build the Mac app (temporary check)
+        run: |
+          set -o pipefail
+          xcodebuild -project Matinee.xcodeproj -scheme Matinee -configuration Release \
+            -destination 'generic/platform=macOS,variant=Mac Catalyst' -derivedDataPath build-mac \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > mac.log 2>&1 \
+            || { grep -E "error:" mac.log | sed "s|$PWD/||" | sort -u | head -40 | sed 's/^/::error::Mac /'; tail -30 mac.log; exit 1; }
+          echo "::notice::Mac Catalyst build OK"
+
       - name: Certificate bundle is packaged in both apps
         run: |
           for platform in iphoneos appletvos; do
