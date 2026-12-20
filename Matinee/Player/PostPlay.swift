@@ -4,7 +4,7 @@ import UIKit
 /// "More Like This" at the end of a movie: a button while the credits roll, and a full screen of
 /// similar titles when the movie ends or is closed during the credits. On iPhone and iPad that screen
 /// comes up inside the player by itself when the credits start, with the credits rolling on in a small
-/// window at the top left. Series go on to the next episode
+/// window at the top right. Series go on to the next episode
 /// instead, so this is for movies only.
 enum PostPlay {
     static func eligible(_ request: PlaybackRequest) -> Bool {
@@ -180,7 +180,8 @@ struct PostPlayShowcase: View {
     private var turnsByItself: Bool { !reduceMotion && !UIAccessibility.isVoiceOverRunning && shown.count > 1 }
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
+        // ✕ at the top left: the top right is the credits window's, away from the title and its logo.
+        ZStack(alignment: .topLeading) {
             Color.black.ignoresSafeArea()
             if items == nil {
                 ProgressView().tint(.white).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -219,7 +220,7 @@ struct PostPlayShowcase: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Close")
             .padding(.top, 12)
-            .padding(.trailing, 20)
+            .padding(.leading, 20)
         }
         .preferredColorScheme(.dark)
         .accessibilityAction(named: "Close") { onClose() }
@@ -304,7 +305,7 @@ struct PostPlayShowcase: View {
 
 #if os(iOS)
 /// The showcase inside the player, the way it comes up while the credits roll: it fills the screen, and
-/// the movie goes on in a small window at the top left. Tap the window to go back to the movie; it goes
+/// the movie goes on in a small window at the top right. Tap the window to go back to the movie; it goes
 /// away by itself when the movie ends. The player keeps playing underneath the whole time, so nothing
 /// reloads; the video view is only scaled down (a transform), which neither player has to redraw for.
 @MainActor
@@ -407,12 +408,13 @@ final class InPlayerShowcase {
         windowButton.frame = window
     }
 
-    /// Where the small window sits: the top left, inside the safe area.
+    /// Where the small window sits: the top right, inside the safe area (clear of the title on the left).
     private func windowFrame(in root: UIView) -> CGRect {
         let scale = miniScale(in: root)
         let insets = root.safeAreaInsets
-        return CGRect(x: insets.left + 20, y: max(insets.top, 12) + 8,
-                      width: (root.bounds.width * scale).rounded(), height: (root.bounds.height * scale).rounded())
+        let width = (root.bounds.width * scale).rounded()
+        return CGRect(x: root.bounds.width - insets.right - 20 - width, y: max(insets.top, 12) + 8,
+                      width: width, height: (root.bounds.height * scale).rounded())
     }
 
     /// About a third of the screen across on iPhone, a quarter on iPad.
