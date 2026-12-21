@@ -769,23 +769,119 @@ struct WatcherEvent: Decodable {
     }
 }
 
-extension MetaItem {
-    /// Each title once, in the order given. Some catalogs list a title more than once, under the same id or
-    /// under another id (an IMDb id and a TMDB one): same type, name and year counts as the same title.
-    /// Some addons list files, not titles ("Step.Brothers.2008.UNRATED.2160p.UHD.BluRay…"), one entry
-    /// per file: those count as one title, by the name and year inside the file name.
-    static func unique(_ items: [MetaItem]) -> [MetaItem] {
-        var ids = Set<String>()
-        var titles = Set<String>()
-        return items.filter { item in
-            guard ids.insert(item.id).inserted else { return false }
-            let release = releaseTitle(item.name)
-            let releaseYear: String? = release.flatMap { $0.year }
-            let found: String? = item.year ?? releaseYear ?? (release != nil ? "-" : nil)
-            guard let year = found else { return true }
-            let name = (release?.title ?? item.name).lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-            return titles.insert("\(item.type)|\(name)|\(year.prefix(4))").inserted
+/// Lets each title through once. Some catalogs list a title more than once: under the same id, under another
+/// one (an IMDb id and a TMDB one), or once per file ("Step.Brothers.2008.UNRATED.2160p.UHD.BluRay…"), each
+/// spelled its own way ("Spider-Man: Brand New Day" and "Spider-Man Brand New Day", "Vol. 3" and "vol 3").
+struct TitleFilter {
+    private struct Seen { var year: Int?; let imdb: String? }
+    private var ids = Set<String>()
+    private var titles: [String: [Seen]] = [:]
+    private var artwork = Set<String>()
+
+    /// False when this title was already let through.
+    mutating func isNew(_ item: MetaItem) -> Bool {
+        guard ids.insert(item.id).inserted else { return false }
+        // Movies with the very same artwork in the movie databases are the same movie, whatever they're called.
+        // (Not shows: some addons list a show's seasons separately, all with its one poster.)
+        var sameArtwork = false
+        if item.type == "movie", let art = Self.artworkId(item.poster) { sameArtwork = !artwork.insert(art).inserted }
+
+        let release = MetaItem.releaseTitle(item.name)
+        let (name, namedYear) = Self.splitYear(release?.title ?? item.name)
+        let year = Self.year(in: item.year) ?? Self.year(in: release?.year) ?? namedYear
+        // Games and channels often share a name; without a year they're only told apart by id.
+        let isTitle = item.type == "movie" || item.type == "series"
+        guard !name.isEmpty, isTitle || year != nil || release != nil else { return !sameArtwork }
+
+        let key = item.type + "|" + Self.key(name)
+        let imdb = Self.imdbId(item.id) ?? Self.imdbId(item.poster?.absoluteString)
+        var seen = titles[key] ?? []
+        let match = seen.firstIndex { other in
+            // Two known years decide it: a remake has another year.
+            if let year, let theirs = other.year { return year == theirs }
+            // Otherwise the name does, unless IMDb says they're two different titles.
+            if let imdb, let theirs = other.imdb { return imdb == theirs }
+            return true
         }
+        if let match {
+            if seen[match].year == nil { seen[match].year = year }
+        } else {
+            seen.append(Seen(year: year, imdb: imdb))
+        }
+        titles[key] = seen
+        return match == nil && !sameArtwork
+    }
+
+    /// A name without what differs between listings: capitals, accents, punctuation, spaces, "&" for "and",
+    /// "Volume" for "Vol", "II" for "2".
+    static func key(_ name: String) -> String {
+        let words = name.replacingOccurrences(of: "&", with: " and ")
+            .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil).lowercased()
+            .split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        let numerals = ["ii": "2", "iii": "3", "iv": "4", "vi": "6", "vii": "7", "viii": "8", "ix": "9"]
+        let key = words.enumerated().map { i, word -> String in
+            if word == "volume" { return "vol" }
+            guard i > 0 else { return word }
+            if word == "i", ["part", "vol", "volume", "chapter"].contains(words[i - 1]) { return "1" }
+            return numerals[word] ?? word
+        }.joined()
+        return key.isEmpty ? name.lowercased() : key
+    }
+
+    /// "Dune (2021)" is "Dune", 2021.
+    private static func splitYear(_ name: String) -> (String, Int?) {
+        let text = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let tail = text.range(of: #"\s*[\(\[](19|20)\d{2}[\)\]]$"#, options: .regularExpression),
+              tail.lowerBound > text.startIndex else { return (text, nil) }
+        return (String(text[..<tail.lowerBound]), year(in: String(text[tail])))
+    }
+
+    private static func year(in text: String?) -> Int? {
+        guard let text, let hit = text.range(of: #"(19|20)\d{2}"#, options: .regularExpression) else { return nil }
+        return Int(text[hit])
+    }
+
+    private static func imdbId(_ text: String?) -> String? {
+        guard let text, let hit = text.range(of: #"(?<![A-Za-z0-9])tt\d{5,}"#, options: .regularExpression) else { return nil }
+        return String(text[hit])
+    }
+
+    /// What names a poster in the movie databases: the IMDb id in its address (Stremio's image service), or
+    /// TMDB's file name, the same at every size. Nil elsewhere, where one stand-in image can serve many titles.
+    private static func artworkId(_ poster: URL?) -> String? {
+        guard let poster else { return nil }
+        if let imdb = imdbId(poster.absoluteString) { return imdb }
+        guard poster.host()?.lowercased().hasSuffix("tmdb.org") == true, poster.lastPathComponent.count > 8 else { return nil }
+        return poster.lastPathComponent
+    }
+}
+
+/// Goes through a catalog page by page, each title once across all of them. The next page is asked for by how
+/// many entries the addon has sent, not how many were shown, so left-out repeats don't shift it.
+struct CatalogPager {
+    private(set) var skip = 0
+    private var ids = Set<String>()
+    private var filter = TitleFilter()
+
+    /// Takes in what the addon sent. Returns the titles to show, and whether the catalog is over: nothing
+    /// sent, or only entries it had already sent.
+    mutating func add(_ page: [MetaItem]) -> (titles: [MetaItem], ended: Bool) {
+        skip += page.count
+        var ended = true
+        var titles: [MetaItem] = []
+        for item in page where ids.insert(item.id).inserted {
+            ended = false
+            if filter.isNew(item) { titles.append(item) }
+        }
+        return (titles, ended)
+    }
+}
+
+extension MetaItem {
+    /// Each title once, in the order given (see `TitleFilter`).
+    static func unique(_ items: [MetaItem]) -> [MetaItem] {
+        var filter = TitleFilter()
+        return items.filter { filter.isNew($0) }
     }
 
     /// The name to show under a poster: "Step Brothers" for an addon entry named after a file
@@ -802,7 +898,7 @@ extension MetaItem {
                                 options: [.regularExpression, .caseInsensitive]) != nil
         guard joined || tagged else { return nil }
         func clean(_ s: Substring) -> String {
-            s.replacingOccurrences(of: #"[._]+"#, with: " ", options: .regularExpression)
+            s.replacingOccurrences(of: #"[._\s]+"#, with: " ", options: .regularExpression)
                 .trimmingCharacters(in: CharacterSet(charactersIn: " -([")).trimmingCharacters(in: .whitespaces)
         }
         let ns = text as NSString

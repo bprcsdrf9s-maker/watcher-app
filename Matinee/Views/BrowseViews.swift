@@ -214,6 +214,8 @@ struct CatalogGridView: View {
     @State private var items: [MetaItem] = []
     @State private var loadingMore = false
     @State private var reachedEnd = false
+    /// Where in the catalog the next page starts, and the titles already shown.
+    @State private var pager = CatalogPager()
     @State private var loadedKey: String?
     @State private var genre: String?
     /// Bumped on every reload so pages from an earlier genre choice are dropped.
@@ -289,6 +291,7 @@ struct CatalogGridView: View {
             loadedKey = key
             generation += 1
             items = []
+            pager = CatalogPager()
             reachedEnd = false
             loadingMore = false
             await loadMore()
@@ -301,19 +304,12 @@ struct CatalogGridView: View {
         let gen = generation
         // A page for an earlier genre choice doesn't clear the spinner of the one loading now.
         defer { if gen == generation { loadingMore = false } }
-        var extra: [(String, String)] = []
-        if let genre { extra.append(("genre", genre)) }
-        if !items.isEmpty {
-            guard cat.supportsSkip else { reachedEnd = true; return }
-            extra.append(("skip", String(items.count)))
-        }
-        let page = (try? await AddonClient.catalog(addon, cat, extra: extra)) ?? []
+        let page = await AddonClient.nextPage(addon, cat, genre: genre, after: pager)
         guard gen == generation else { return }
         // Left the page mid-load: not "the end" of the catalog.
         if Task.isCancelled { if items.isEmpty { loadedKey = nil }; return }
-        let known = Set(items.map(\.id))
-        let fresh = page.filter { !known.contains($0.id) }
-        if fresh.isEmpty { reachedEnd = true }
-        items.append(contentsOf: fresh)
+        pager = page.pager
+        if page.ended { reachedEnd = true }
+        items.append(contentsOf: page.titles)
     }
 }

@@ -593,6 +593,42 @@ do {
           && MetaItem.releaseTitle("Mr. & Mrs. Smith") == nil, "ordinary titles left alone")
 }
 
+// One movie listed under several spellings, as in a Trending row made of files and titles.
+do {
+    func movie(_ id: String, _ name: String, _ year: String? = nil, poster: String? = nil, type: String = "movie") -> MetaItem {
+        var m = MetaItem(id: id, type: type, name: name, poster: poster.flatMap { URL(string: $0) })
+        m.releaseInfo = year
+        return m
+    }
+    func kept(_ items: MetaItem...) -> [String] { MetaItem.unique(items).map(\.id) }
+    check(kept(movie("a", "Guardians of the Galaxy vol. 3 2023 2160p"), movie("b", "Guardians of the Galaxy Vol 3", "2023"),
+               movie("c", "Spider-Man Brand New Day"), movie("d", "Spider-Man: Brand New Day"),
+               movie("e", "Avengers: Endgame", "2019")) == ["a", "c", "e"], "repeats: punctuation, capitals, spaces")
+    check(kept(movie("a", "Spider-Man Brand New Day"), movie("b", "Spider-Man: Brand New Day", "2026")) == ["a"]
+          && kept(movie("a", "Dune (2021)"), movie("b", "Dune", "2021"), movie("c", "Dune", "1984")) == ["a", "c"],
+          "repeats: a missing year, a year in the name, a remake kept")
+    check(kept(movie("a", "Fast & Furious"), movie("b", "Fast and Furious"), movie("c", "Rocky II"), movie("d", "Rocky 2"),
+               movie("e", "Rocky III"), movie("f", "Amélie"), movie("g", "Amelie")) == ["a", "c", "e", "f"],
+          "repeats: and, numerals, accents")
+    check(kept(movie("tt0000001", "Pinocchio"), movie("tt0000002", "Pinocchio")) == ["tt0000001", "tt0000002"],
+          "repeats: two undated movies IMDb tells apart are both kept")
+    check(kept(movie("a", "Endgame IMAX", poster: "https://image.tmdb.org/t/p/w500/abcdef123456.jpg"),
+               movie("b", "Avengers: Endgame", "2019", poster: "https://image.tmdb.org/t/p/w342/abcdef123456.jpg")) == ["a"]
+          && kept(movie("a", "One", poster: "https://x.example/none.png"), movie("b", "Two", poster: "https://x.example/none.png")) == ["a", "b"],
+          "repeats: the same database poster is one movie, a stand-in image isn't")
+    check(kept(movie("a", "Lakers vs Celtics", type: "sports"), movie("b", "Lakers vs Celtics", type: "sports")) == ["a", "b"]
+          && kept(movie("a", ""), movie("b", "")) == ["a", "b"] && kept(movie("a", "千と千尋"), movie("b", "君の名は")) == ["a", "b"],
+          "repeats: games, nameless entries and other scripts left alone")
+    check(movie("a", "Guardians of the Galaxy vol. 3 2023 2160p").displayName == "Guardians of the Galaxy vol 3", "file names: single spaces")
+
+    var pager = CatalogPager()
+    let one = pager.add([movie("a", "Dune", "2021"), movie("b", "DUNE", "2021"), movie("c", "Nope", "2022")])
+    let two = pager.add([movie("d", "Dune!", "2021")])
+    check(one.titles.map(\.id) == ["a", "c"] && !one.ended && two.titles.isEmpty && !two.ended && pager.skip == 4,
+          "pages: repeats left out across pages, the next page asked for by what was sent")
+    check(pager.add([movie("a", "Dune", "2021")]).ended && pager.add([]).ended, "pages: over when nothing new is sent")
+}
+
 // Version picks are kept per title: an IMDb episode under its show, every other id whole.
 do {
     check(EditionChoice.titleId("tt0903747:1:2") == "tt0903747", "edition key: an episode counts as its show")

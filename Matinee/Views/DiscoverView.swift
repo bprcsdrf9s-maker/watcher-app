@@ -11,6 +11,8 @@ struct DiscoverView: View {
     @State private var items: [MetaItem] = []
     @State private var loading = false
     @State private var reachedEnd = false
+    /// Where in the catalog the next page starts, and the titles already shown.
+    @State private var pager = CatalogPager()
     @State private var sheet: FilterKind?
     /// Bumped on every reload so pages from an older filter choice are dropped.
     @State private var generation = 0
@@ -199,6 +201,7 @@ struct DiscoverView: View {
     private func reload() async {
         generation += 1
         items = []
+        pager = CatalogPager()
         reachedEnd = false
         loading = false
         await loadMore()
@@ -210,20 +213,13 @@ struct DiscoverView: View {
         let gen = generation
         // A page for an older filter choice doesn't clear the spinner of the one loading now.
         defer { if gen == generation { loading = false } }
-        var extra: [(String, String)] = []
-        if let g = currentGenre { extra.append(("genre", g)) }
-        if !items.isEmpty {
-            guard source.catalog.supportsSkip else { reachedEnd = true; return }
-            extra.append(("skip", String(items.count)))
-        }
-        let page = (try? await AddonClient.catalog(source.addon, source.catalog, extra: extra)) ?? []
+        let page = await AddonClient.nextPage(source.addon, source.catalog, genre: currentGenre, after: pager)
         // Drop the page if the filters changed while it loaded.
         guard gen == generation else { return }
         // Left the page mid-load: not "the end" of the catalog. It loads again when the page comes back.
         if Task.isCancelled { if items.isEmpty { loadedKey = nil }; return }
-        let known = Set(items.map(\.id))
-        let fresh = page.filter { !known.contains($0.id) }
-        if fresh.isEmpty { reachedEnd = true }
-        items.append(contentsOf: fresh)
+        pager = page.pager
+        if page.ended { reachedEnd = true }
+        items.append(contentsOf: page.titles)
     }
 }

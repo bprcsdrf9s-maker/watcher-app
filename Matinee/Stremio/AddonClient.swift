@@ -45,11 +45,35 @@ enum AddonClient {
 
     static func catalog(_ addon: AddonDescriptor, _ catalog: ManifestCatalog,
                         extra: [(String, String)] = []) async throws -> [MetaItem] {
+        // Each title once: some addons list one more than once.
+        MetaItem.unique(try await entries(addon, catalog, extra: extra))
+    }
+
+    /// The next titles of a catalog the viewer is scrolling through, and where that leaves the pager. A page
+    /// with nothing but repeats is passed over, a few at most.
+    static func nextPage(_ addon: AddonDescriptor, _ catalog: ManifestCatalog, genre: String?,
+                         after pager: CatalogPager) async -> (titles: [MetaItem], pager: CatalogPager, ended: Bool) {
+        var pager = pager
+        for _ in 0..<8 {
+            var extra: [(String, String)] = []
+            if let genre { extra.append(("genre", genre)) }
+            if pager.skip > 0 {
+                guard catalog.supportsSkip else { return ([], pager, true) }
+                extra.append(("skip", String(pager.skip)))
+            }
+            let page = pager.add((try? await entries(addon, catalog, extra: extra)) ?? [])
+            if page.ended || !page.titles.isEmpty || Task.isCancelled { return (page.titles, pager, page.ended) }
+        }
+        return ([], pager, true)
+    }
+
+    /// Everything the addon sent, repeats included.
+    private static func entries(_ addon: AddonDescriptor, _ catalog: ManifestCatalog,
+                                extra: [(String, String)]) async throws -> [MetaItem] {
         guard let url = resourceURL(addon, resource: "catalog", type: catalog.type, id: catalog.id, extra: extra) else {
             return []
         }
-        // Each title once: some addons list one more than once.
-        return MetaItem.unique(try await fetch(CatalogResponse.self, from: url).metas)
+        return try await fetch(CatalogResponse.self, from: url).metas
     }
 
     // MARK: Meta
