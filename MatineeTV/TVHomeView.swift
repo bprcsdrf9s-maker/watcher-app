@@ -6,6 +6,8 @@ struct TVHomeView: View {
     @State private var home = HomeModel()
     @State private var live = HomeModel()
     @State private var recs = RecommendationsModel()
+    /// Show Every Row on Home. Off, it's the same short Home as on iPhone.
+    @AppStorage(Pref.homeAllRows) private var allRows = false
     @State private var focused: MetaItem?
     @State private var hero: MetaItem?
     @Namespace private var homeScope
@@ -50,6 +52,10 @@ struct TVHomeView: View {
                     continueRow
                 }
 
+                if !model.savedLibrary.isEmpty {
+                    TVPosterRow(title: "My List", items: model.savedLibrary.prefix(30).map(\.asMeta), memory: memory("saved"), onFocus: { focused = $0 })
+                }
+
                 TVExploreRow(pool: recs.charts.flatMap(\.items) + recs.leadingRows.flatMap(\.items)
                                  + home.rows.flatMap(\.items),
                              sportsArt: live.rows.first?.items.first.flatMap { $0.background ?? $0.poster })
@@ -76,16 +82,8 @@ struct TVHomeView: View {
                     TVPosterRow(title: row.title, items: row.items, memory: memory(row.id), onFocus: { focused = $0 },
                                 onNotInterested: { recs.notInterested($0, profileId: model.activeProfileId) })
                 }
-                if !model.savedLibrary.isEmpty {
-                    TVPosterRow(title: "My List", items: model.savedLibrary.prefix(30).map(\.asMeta), memory: memory("saved"), onFocus: { focused = $0 })
-                }
 
-                ForEach(recs.trailingRows) { row in
-                    TVPosterRow(title: row.title, items: row.items, memory: memory(row.id), onFocus: { focused = $0 },
-                                onNotInterested: { recs.notInterested($0, profileId: model.activeProfileId) })
-                }
-
-                ForEach(home.rows) { row in
+                ForEach(home.shownRows(all: allRows)) { row in
                     TVPosterRow(
                         title: row.title,
                         items: row.items,
@@ -95,9 +93,14 @@ struct TVHomeView: View {
                     )
                 }
 
+                ForEach(recs.trailingRows(trendingToo: allRows || (home.rows.isEmpty && !home.loading))) { row in
+                    TVPosterRow(title: row.title, items: row.items, memory: memory(row.id), onFocus: { focused = $0 },
+                                onNotInterested: { recs.notInterested($0, profileId: model.activeProfileId) })
+                }
+
                 if home.loading || recs.loading {
                     WatcherPlaceholders(width: TVSize.posterWidth)
-                } else if home.rows.isEmpty && model.continueWatching.isEmpty && recs.leadingRows.isEmpty && recs.trailingRows.isEmpty && recs.charts.isEmpty && model.savedLibrary.isEmpty && model.sportsCatalogs.isEmpty {
+                } else if home.rows.isEmpty && model.continueWatching.isEmpty && recs.leadingRows.isEmpty && recs.trailingRows(trendingToo: true).isEmpty && recs.charts.isEmpty && model.savedLibrary.isEmpty && model.sportsCatalogs.isEmpty {
                     if let error = model.errorMessage {
                         EmptyStateView(symbol: "wifi.exclamationmark", title: "Couldn't load", message: error)
                     } else if !model.addons.isEmpty {
@@ -125,8 +128,8 @@ struct TVHomeView: View {
             await home.load(model.boardCatalogs)
             if hero == nil { hero = firstShown(home.rows.first?.items ?? []) }
         }
-        .task(id: "\(model.activeProfileId ?? "")|\(model.library.count)") {
-            await recs.load(library: model.library, profileId: model.activeProfileId)
+        .task(id: "\(model.activeProfileId ?? "")|\(model.library.count)|\(allRows)") {
+            await recs.load(library: model.library, profileId: model.activeProfileId, allRows: allRows)
             if focused == nil, let pick = recs.heroCandidates.randomElement() { hero = pick }
         }
         .task(id: hero?.id) {

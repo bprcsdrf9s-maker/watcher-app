@@ -334,9 +334,10 @@ final class RecommendationsModel {
         return rows
     }
 
-    var trailingRows: [Row] {
+    /// `trendingToo`: with the built-in Trending Now, for a Home that shows every row or has no addon lists.
+    func trailingRows(trendingToo: Bool) -> [Row] {
         var rows: [Row] = []
-        if !trending.isEmpty { rows.append(Row(id: "trending", title: "Trending Now", items: trending)) }
+        if trendingToo, !trending.isEmpty { rows.append(Row(id: "trending", title: "Trending Now", items: trending)) }
         if !newForYou.isEmpty { rows.append(Row(id: "new", title: "New for You", items: newForYou)) }
         if !hiddenGems.isEmpty { rows.append(Row(id: "gems", title: "Hidden Gems", items: hiddenGems)) }
         // Preserve the actual chart rankings and avoid repeats in the later suggestions.
@@ -355,8 +356,8 @@ final class RecommendationsModel {
         guard !Task.isCancelled else { return }
         let excluded = NotInterested.ids(profile: profile)
         charts = [
-            Row(id: "top-films", title: "Top 10 Movies · TMDB Today", items: ranked.0.filter { !excluded.contains($0.id) }),
-            Row(id: "top-series", title: "Top 10 Shows · TMDB Today", items: ranked.1.filter { !excluded.contains($0.id) })
+            Row(id: "top-films", title: "Top 10 Movies Today", items: ranked.0.filter { !excluded.contains($0.id) }),
+            Row(id: "top-series", title: "Top 10 Shows Today", items: ranked.1.filter { !excluded.contains($0.id) })
         ].filter { !$0.items.isEmpty }
     }
 
@@ -365,9 +366,11 @@ final class RecommendationsModel {
         Array((recommended.prefix(6) + trending.prefix(4)).filter { $0.background != nil })
     }
 
-    func load(library: [LibraryEntry], profileId: String?, force: Bool = false) async {
+    /// `allRows` also looks up New for You, Hidden Gems and a second Because You Watched, which the simple Home
+    /// leaves out.
+    func load(library: [LibraryEntry], profileId: String?, allRows: Bool, force: Bool = false) async {
         let seeds = TasteRecommender.seeds(from: library)
-        let key = (profileId ?? "") + "|" + seeds.map(\.0.id).joined(separator: ",") + "|" + (TMDB.isConfigured ? "t" : "")
+        let key = (profileId ?? "") + "|" + seeds.map(\.0.id).joined(separator: ",") + "|" + (TMDB.isConfigured ? "t" : "") + (allRows ? "a" : "")
         guard force || key != loadedKey else { return }
         loadedKey = key
         loading = recommended.isEmpty && trending.isEmpty
@@ -401,16 +404,18 @@ final class RecommendationsModel {
             // A fixed copy for the lookups that run side by side.
             let settled = taste
             async let candidates = TasteRecommender.pool(TasteRecommender.requests(for: settled))
-            async let newCandidates = TasteRecommender.pool(TasteRecommender.requests(for: settled, catalogs: ["year"], genresPerType: 2))
-            async let gemCandidates = TasteRecommender.gemPool(for: settled)
+            async let newCandidates = allRows
+                ? TasteRecommender.pool(TasteRecommender.requests(for: settled, catalogs: ["year"], genresPerType: 2)) : []
+            async let gemCandidates = allRows ? TasteRecommender.gemPool(for: settled) : []
             rec = TasteRecommender.rank(await candidates, taste: taste, excluding: known, limit: 24)
             fresh = TasteRecommender.rank(await newCandidates, taste: taste, excluding: known.union(rec.map(\.id)), limit: 20, minRating: 6.0)
             gems = TasteRecommender.hiddenGems(await gemCandidates, taste: taste,
                                                excluding: known.union(rec.map(\.id)).union(fresh.map(\.id)))
 
-            // Because You Watched: the two most recent titles you finished or are watching.
+            // Because You Watched: the two most recent titles you finished or are watching (the simple Home shows
+            // one row: the latest title with enough like it).
             let anchors = seeded.filter { $0.0.isWatched || $0.0.timeOffset > 0 }.prefix(2)
-            for (entry, _, f) in anchors {
+            for (entry, _, f) in anchors where because.count < (allRows ? 2 : 1) {
                 var t = Taste()
                 t.add(f, type: entry.type, weight: 1)
                 var reqs: [(type: String, catalog: String, genre: String?)] = []

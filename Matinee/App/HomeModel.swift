@@ -14,6 +14,10 @@ final class HomeModel {
     }
 
     private(set) var rows: [Row] = []
+    /// The addon rows Home shows: all of them, or just one list of movies and one of shows.
+    func shownRows(all: Bool) -> [Row] {
+        all ? rows : ManifestCatalog.homePicks(rows.map(\.catalog)).map { rows[$0] }
+    }
     private(set) var loading = false
     /// How many lists didn't answer in the last load. An empty answer isn't a failure.
     private(set) var failures = 0

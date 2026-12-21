@@ -469,6 +469,7 @@ struct AdvancedWatchOptions: View {
     @AppStorage(Pref.posterPlays) private var posterPlays = false
     @AppStorage(Pref.recover) private var retry = true
     @AppStorage(Pref.remember) private var remember = false
+    @AppStorage(Pref.homeAllRows) private var homeAllRows = false
     var body: some View {
         Section {
             Picker("Pressing Play", selection: $mode) {
@@ -485,6 +486,14 @@ struct AdvancedWatchOptions: View {
         }
         // "Show Details First" was a choice here before; posters now do that unless the toggle is on.
         .onAppear { if mode == "details" { mode = "instant" } }
+
+        Section {
+            Toggle("Show Every Row on Home", isOn: $homeAllRows)
+        } header: {
+            Text("Home")
+        } footer: {
+            Text("Adds New for You, Hidden Gems, more Because You Watched and a row for every list your add-ons have. With it off, those lists are under Movies and TV Shows.")
+        }
     }
 }
 

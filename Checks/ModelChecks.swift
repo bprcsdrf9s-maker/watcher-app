@@ -629,6 +629,21 @@ do {
     check(pager.add([movie("a", "Dune", "2021")]).ended && pager.add([]).ended, "pages: over when nothing new is sent")
 }
 
+// The simple Home: one list of movies and one of shows.
+do {
+    func picks(_ lists: [(type: String, id: String, name: String)]) -> [Int] {
+        let json = lists.map { ["type": $0.type, "id": $0.id, "name": $0.name] }
+        let data = try! JSONSerialization.data(withJSONObject: json)
+        return ManifestCatalog.homePicks(try! JSONDecoder().decode([ManifestCatalog].self, from: data))
+    }
+    check(picks([("movie", "top", "Popular"), ("series", "top", "Popular"), ("movie", "x", "Trending Movies"),
+                 ("series", "imdbRating", "Featured")]) == [2, 1], "simple Home: trending first, else popular")
+    check(picks([("series", "a", "New"), ("series", "b", "Laptop Reviews"), ("movie", "c", "Action")]) == [2, 0],
+          "simple Home: the first list when none is popular, movies before shows")
+    check(picks([("anime", "a", "A"), ("anime", "b", "B"), ("anime", "c", "C")]) == [0, 1] && picks([]).isEmpty,
+          "simple Home: other kinds when there are no movies or shows")
+}
+
 // Version picks are kept per title: an IMDb episode under its show, every other id whole.
 do {
     check(EditionChoice.titleId("tt0903747:1:2") == "tt0903747", "edition key: an episode counts as its show")

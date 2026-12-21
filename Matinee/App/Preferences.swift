@@ -31,6 +31,8 @@ enum Pref {
     static let remember = "watcher.remember"
     /// Off by default: tapping a poster opens its page, and only Play starts a stream.
     static let posterPlays = "watcher.posterPlays"
+    /// Off by default: Home shows its short list of rows. On: every suggestion row and every addon list.
+    static let homeAllRows = "watcher.homeAllRows"
     static var manual: Bool { UserDefaults.standard.string(forKey: playMode) == "manual" }
     static func playID(_ meta: MetaItem) -> String? {
         // A game with a future start time isn't live yet: open its details instead of looking for streams.
@@ -50,7 +52,7 @@ enum Pref {
 
     static func register() {
         UserDefaults.standard.register(defaults: [
-            playMode: "instant", posterPlays: false, autoplayNext: true, recover: true, quality: 0,
+            playMode: "instant", posterPlays: false, homeAllRows: false, autoplayNext: true, recover: true, quality: 0,
             engine: PlayerEngine.automatic.rawValue,
             hardwareDecoding: true,
             autoSkipIntros: false,

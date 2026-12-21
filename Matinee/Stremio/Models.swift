@@ -922,6 +922,22 @@ extension MetaItem {
 }
 
 extension ManifestCatalog {
+    /// The lists the simple Home shows, by position: one of movies, then one of shows. A trending list if there
+    /// is one, else a popular one, else the first. With neither movies nor shows, the first two lists there are.
+    static func homePicks(_ catalogs: [ManifestCatalog]) -> [Int] {
+        func score(_ c: ManifestCatalog) -> Int {
+            let words = Set("\(c.name ?? "") \(c.id)".lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init))
+            if words.contains(where: { $0.hasPrefix("trend") }) { return 2 }
+            return words.isDisjoint(with: ["popular", "top"]) ? 0 : 1
+        }
+        let picks = ["movie", "series"].compactMap { type -> Int? in
+            let ofType = catalogs.indices.filter { catalogs[$0].type == type }
+            guard let best = ofType.map({ score(catalogs[$0]) }).max() else { return nil }
+            return ofType.first { score(catalogs[$0]) == best }
+        }
+        return picks.isEmpty ? Array(catalogs.indices.prefix(2)) : picks
+    }
+
     /// A row's title, Stremio style ("Popular – Movie"), without the type when the name already says it:
     /// "Trending Movies", not "Trending Movies – Movie".
     static func rowTitle(name: String, type: String, typeName: String) -> String {
