@@ -1,29 +1,12 @@
 import SwiftUI
 
-/// The Search tab before anything is typed: Movies, TV Shows, and a tile for each genre.
+/// The Search tab before anything is typed: a tile for each genre.
 struct SearchCategories: View {
-    @Environment(AppModel.self) private var model
     @Environment(\.sizing) private var sizing
 
     var body: some View {
-        // Only kinds an addon can actually list, so no tile opens a blank page.
-        let movies = model.canDiscover("movie"), shows = model.canDiscover("series")
         VStack(alignment: .leading, spacing: 12) {
-            if movies || shows {
-                HStack(spacing: 12) {
-                    if movies {
-                        NavigationLink(value: Route.discover(type: "movie")) {
-                            CategoryTile(title: "Movies", symbol: "film.fill", tint: .indigo, height: 92)
-                        }
-                    }
-                    if shows {
-                        NavigationLink(value: Route.discover(type: "series")) {
-                            CategoryTile(title: "TV Shows", symbol: "tv.fill", tint: .orange, height: 92)
-                        }
-                    }
-                }
-            }
-            RowHeader(title: "Genres").padding(.top, 6)
+            RowHeader(title: "Genres")
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: sizing.regular ? 4 : 2), spacing: 12) {
                 ForEach(BrowseGenre.allCases) { genre in
                     NavigationLink(value: Route.genre(genre)) {

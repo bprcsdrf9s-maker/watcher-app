@@ -56,29 +56,10 @@ struct TVSearchView: View {
     }
 }
 
-/// Search before anything is typed: Movies, TV Shows, and a tile for each genre.
+/// Search before anything is typed: a tile for each genre.
 private struct TVSearchCategories: View {
-    @Environment(AppModel.self) private var model
-
     var body: some View {
-        // Only kinds an addon can actually list, so no tile opens a blank page.
-        let movies = model.canDiscover("movie"), shows = model.canDiscover("series")
         VStack(alignment: .leading, spacing: 30) {
-            if movies || shows {
-                HStack(spacing: TVSize.itemSpacing) {
-                    if movies {
-                        NavigationLink(value: TVRoute.discover(type: "movie")) {
-                            CategoryTile(title: "Movies", symbol: "film.fill", tint: .indigo, height: 180)
-                        }
-                    }
-                    if shows {
-                        NavigationLink(value: TVRoute.discover(type: "series")) {
-                            CategoryTile(title: "TV Shows", symbol: "tv.fill", tint: .orange, height: 180)
-                        }
-                    }
-                }
-                .focusSection()
-            }
             Text("Genres").font(.watcher(.title3, .semibold))
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: TVSize.itemSpacing), count: 5),
                       spacing: TVSize.itemSpacing) {
