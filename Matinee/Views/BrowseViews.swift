@@ -37,6 +37,10 @@ struct SearchView: View {
             VStack(alignment: .leading, spacing: 16) {
                 field
                 let items = typing ? results : suggestions
+                if !typing {
+                    SearchCategories()
+                    if !items.isEmpty { RowHeader(title: "Popular Today").padding(.top, 6) }
+                }
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top),
                                          count: sizing.bigGridColumns), spacing: 12) {
                     ForEach(items) { item in

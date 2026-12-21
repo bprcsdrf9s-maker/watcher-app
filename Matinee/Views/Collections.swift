@@ -55,25 +55,6 @@ struct CollectionGrid: View {
     }
 }
 
-struct GenreGrid: View {
-    let title: String
-    let genre: String
-    @State private var items: [MetaItem]?
-    var body: some View {
-        Group {
-            if let items { CollectionGrid(title: title, items: items) }
-            else { ProgressView() }
-        }
-        .task(id: genre) {
-            async let movies = Cinemeta.catalog(type: "movie", id: genre.isEmpty ? "year" : "top", genre: genre.isEmpty ? nil : genre)
-            async let shows = Cinemeta.catalog(type: "series", id: genre.isEmpty ? "year" : "top", genre: genre.isEmpty ? nil : genre)
-            let titles = await (movies, shows)
-            var seen = Set<String>()
-            items = (titles.0 + titles.1).filter { seen.insert($0.id).inserted }
-        }
-    }
-}
-
 struct WatchHistory: View {
     @Environment(AppModel.self) private var model
     var body: some View {

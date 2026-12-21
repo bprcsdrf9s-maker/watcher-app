@@ -127,6 +127,8 @@ enum Route: Hashable {
     /// Discover, opened on a type ("movie", "series") or on the first one (nil). Pushed by value like every
     /// other page, so it keeps its grid when Home redraws or a player closes over it.
     case discover(type: String?)
+    /// One genre's movies and shows, from the Search tab.
+    case genre(BrowseGenre)
     /// Downloads, from Profile or the offline screen.
     case downloads
 }
@@ -155,6 +157,8 @@ extension View {
                 LiveSportsView()
             case let .discover(type):
                 DiscoverView(initialType: type)
+            case let .genre(genre):
+                GenreView(genre: genre)
             case .downloads:
                 DownloadsView()
             }

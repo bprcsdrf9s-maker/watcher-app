@@ -937,3 +937,58 @@ struct NextEpisodeLabel: View {
         }
     }
 }
+
+/// A colored tile for a category on the Search tab: its name at the bottom left, its symbol at the top right.
+struct CategoryTile: View {
+    let title: String
+    let symbol: String
+    let tint: Color
+    let height: CGFloat
+    #if os(tvOS)
+    private let inset: CGFloat = 24, glyph: CGFloat = 44, font = Font.headline
+    #else
+    private let inset: CGFloat = 12, glyph: CGFloat = 24, font = Font.headline
+    #endif
+
+    var body: some View {
+        // Darkened toward the name, so white reads on every color.
+        ZStack(alignment: .bottomLeading) {
+            Color.black
+            LinearGradient(colors: [tint.opacity(0.85), tint.opacity(0.4)], startPoint: .topTrailing, endPoint: .bottomLeading)
+            Image(systemName: symbol)
+                .font(.system(size: glyph, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.55))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .padding(inset)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(font).foregroundStyle(.white)
+                .lineLimit(1).minimumScaleFactor(0.7)
+                .padding(inset)
+        }
+        .frame(maxWidth: .infinity).frame(height: height)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
+extension BrowseGenre {
+    var tint: Color {
+        switch self {
+        case .action, .war: return .red
+        case .adventure, .documentary: return .green
+        case .animation, .talk: return .cyan
+        case .biography, .drama: return .purple
+        case .comedy, .game: return .yellow
+        case .crime, .mystery: return .indigo
+        case .family, .sport: return .teal
+        case .fantasy, .reality: return .pink
+        case .history, .western: return .brown
+        case .horror, .thriller: return .gray
+        case .romance: return Color(red: 0.9, green: 0.25, blue: 0.45)
+        case .sciFi: return .blue
+        }
+    }
+}

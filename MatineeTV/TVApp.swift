@@ -132,6 +132,8 @@ enum TVRoute: Hashable {
     case liveSports
     /// Discover, opened on a type or on the first one: pushed by value so it keeps its grid.
     case discover(type: String?)
+    /// One genre's movies and shows, from the Search tab.
+    case genre(BrowseGenre)
 }
 
 extension View {
@@ -152,6 +154,8 @@ extension View {
                 TVLiveSportsView()
             case let .discover(type):
                 TVDiscoverView(initialType: type)
+            case let .genre(genre):
+                TVGenreView(genre: genre)
             }
         }
     }
