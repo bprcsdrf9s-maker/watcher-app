@@ -128,6 +128,8 @@ struct LiveSportsView: View {
 
 /// The "Live Now" list for Home, refreshed every two minutes while Home is showing.
 struct LiveSportsRow: View {
+    /// Hands Home the first game's artwork, for Explore's Sports tile.
+    var onArt: (URL?) -> Void = { _ in }
     @Environment(AppModel.self) private var model
     @Environment(\.sizing) private var sizing
     @Environment(\.watcherTabVisible) private var tabVisible
@@ -139,7 +141,7 @@ struct LiveSportsRow: View {
 
     var body: some View {
         // The first sports list that has games, however far down: an empty or offline list falls through
-        // to the next. Home's Sports button stays as the way in when none have games.
+        // to the next. Explore's Sports tile stays as the way in when none have games.
         let catalogs = model.sportsCatalogs
         Group {
             if let row = live.rows.first, !row.items.isEmpty {
@@ -158,6 +160,10 @@ struct LiveSportsRow: View {
                     .padding(.horizontal, sizing.hPad)
                 }
             }
+        }
+        .onChange(of: live.rows.first?.items.first?.id, initial: true) { _, _ in
+            let first = live.rows.first?.items.first
+            onArt(first?.background ?? first?.poster)
         }
         .task(id: catalogs.map { $0.addon.transportUrl + $0.catalog.id }.joined() + "\(visible)") {
             guard visible, !catalogs.isEmpty else { return }

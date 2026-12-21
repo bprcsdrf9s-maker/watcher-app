@@ -3,7 +3,7 @@
 A native iPhone and iPad app for your Stremio account.
 
 - **Sign in with Stremio.** Use your email and password, or a code if your account uses Apple or Facebook.
-- **Home.** A featured title, then a short list of rows: Continue Watching, My List, Picked for You, Live Sports, the Top 10s, a trending list of movies and one of shows, and Because You Watched. Movies and TV Shows at the top open every other list your addons have, with genre filters. Profile → Advanced → Show Every Row on Home puts them all on Home.
+- **Home.** A featured title, then a short list of rows: Continue Watching, Explore (Movies, TV Shows, Sports), My List, Picked for You, Live Sports, the Top 10s, a trending list of movies and one of shows, and Because You Watched. The Explore tiles open every other list your addons have, with genre filters. Profile → Advanced → Show Every Row on Home puts them all on Home.
 - **Search.** Searches every addon that supports it. Before you type, it has Movies, TV Shows and a tile for each genre; a genre page switches between its movies and its shows.
 - **Library.** Your saved titles, filterable by Movies or Series. Tap + on any title to save it.
 - **Details.** Season tabs and an episode list, plus a Play or Resume button that remembers your episode.

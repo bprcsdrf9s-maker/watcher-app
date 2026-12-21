@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// Home, kept short: a featured title up top, then Continue Watching, My List, Picked for You, Live Sports,
-/// the Top 10s, a trending list of movies and one of shows, and one "Because You Watched". Movies, TV Shows and
-/// Sports at the top lead to every other list. Show Every Row on Home (Profile → Advanced) brings the rest back.
+/// Home, kept short: a featured title up top, then Continue Watching, Explore, My List, Picked for You, Live
+/// Sports, the Top 10s, a trending list of movies and one of shows, and one "Because You Watched". Explore's
+/// Movies, TV Shows and Sports tiles lead to every other list. Show Every Row on Home (Profile → Advanced) brings the rest back.
 struct HomeView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.sizing) private var sizing
@@ -11,6 +11,8 @@ struct HomeView: View {
     @State private var featuredID: String?
     @State private var leadingResume: String?
     @AppStorage(Pref.homeAllRows) private var allRows = false
+    /// Artwork for Explore's Sports tile: the first game Live Sports shows.
+    @State private var sportsArt: URL?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The featured title's trailer, playing muted behind the banner.
     @State private var heroTrailer = TrailerState()
@@ -49,6 +51,10 @@ struct HomeView: View {
                     }
                 }
 
+                WatcherExplore(pool: recs.charts.flatMap(\.items) + recs.leadingRows.flatMap(\.items)
+                                   + home.rows.flatMap(\.items),
+                               sportsArt: sportsArt)
+
                 if !model.savedLibrary.isEmpty {
                     section("My List", items: model.savedLibrary.prefix(30).map(\.asMeta))
                 }
@@ -58,7 +64,7 @@ struct HomeView: View {
                 }
 
                 if !model.sportsCatalogs.isEmpty {
-                    LiveSportsRow()
+                    LiveSportsRow { sportsArt = $0 }
                 }
 
                 ForEach(recs.charts) { row in
@@ -151,10 +157,6 @@ struct HomeView: View {
             .font(.title2.bold()).foregroundStyle(.white)
             .shadow(color: .black.opacity(0.6), radius: 6)
             .padding(.horizontal, sizing.hPad).padding(.top, 4)
-
-            BrowseButtons()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, sizing.hPad)
 
             if !items.isEmpty {
                 HeroBanner(meta: items[index])
@@ -320,33 +322,73 @@ struct HeroBanner: View {
     }
 }
 
-/// Movies, TV Shows and Sports, as small buttons at the top of Home: the way to every list the addons have.
-private struct BrowseButtons: View {
+/// Explore: Movies, TV Shows and Sports, each over artwork from that kind of title.
+private struct WatcherExplore: View {
+    /// Titles already loaded on Home, to borrow artwork from.
+    let pool: [MetaItem]
+    let sportsArt: URL?
     @Environment(AppModel.self) private var model
+    @Environment(\.sizing) private var sizing
 
     var body: some View {
-        // Only kinds an addon can actually list, so no button opens a blank page.
         let movies = model.canDiscover("movie"), shows = model.canDiscover("series")
         let sports = !model.sportsCatalogs.isEmpty
         if movies || shows || sports {
-            HStack(spacing: 8) {
-                if movies { button("Movies", .discover(type: "movie")) }
-                if shows { button("TV Shows", .discover(type: "series")) }
-                if sports { button("Sports", .liveSports) }
+            VStack(alignment: .leading, spacing: 10) {
+                RowHeader(title: "Explore").padding(.horizontal, sizing.hPad)
+                HStack(spacing: 12) {
+                    // Only kinds an addon can actually list, so no tile opens a blank page.
+                    if movies {
+                        NavigationLink(value: Route.discover(type: "movie")) {
+                            tile("Movies", art: art(for: "movie"), symbol: "film.fill", tint: .indigo)
+                        }
+                    }
+                    if shows {
+                        NavigationLink(value: Route.discover(type: "series")) {
+                            tile("TV Shows", art: art(for: "series"), symbol: "tv.fill", tint: .orange)
+                        }
+                    }
+                    if sports {
+                        NavigationLink(value: Route.liveSports) {
+                            tile("Sports", art: sportsArt, symbol: "sportscourt.fill", tint: .teal)
+                        }
+                    }
+                }
+                .frame(maxWidth: sizing.regular ? 640 : .infinity, alignment: .leading)
+                .padding(.horizontal, sizing.hPad)
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
     }
 
-    private func button(_ name: String, _ route: Route) -> some View {
-        NavigationLink(value: route) {
-            Text(name)
-                .font(.subheadline.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
-                .padding(.horizontal, 15).frame(height: 34)
-                .background(.thinMaterial, in: Capsule())
-                .overlay { Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 1) }
-                .frame(minHeight: 44).contentShape(Rectangle())
-        }
+    /// The first loaded title of that type with wide artwork.
+    private func art(for type: String) -> URL? {
+        pool.first { $0.type == type && $0.background != nil }?.background
+    }
+
+    private func tile(_ name: String, art: URL?, symbol: String, tint: Color) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return Color.clear
+            .aspectRatio(1.14, contentMode: .fit)
+            .frame(maxWidth: .infinity)
+            .background {
+                LinearGradient(colors: [tint.opacity(0.8), Theme.card], startPoint: .topTrailing, endPoint: .bottomLeading)
+                if art == nil {
+                    Image(systemName: symbol).font(.system(size: 34, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.5)).offset(y: -10).accessibilityHidden(true)
+                }
+            }
+            .overlay { if let art { RemoteImage(url: art) } }
+            .overlay {
+                LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .center, endPoint: .bottom)
+            }
+            .overlay(alignment: .bottom) {
+                Text(name).font(.headline).foregroundStyle(.white)
+                    .lineLimit(1).minimumScaleFactor(0.7).padding(.bottom, 10).padding(.horizontal, 6)
+            }
+            .clipShape(shape)
+            .overlay { shape.strokeBorder(.white.opacity(0.1)) }
+            .accessibilityElement(children: .combine)
     }
 }
 
