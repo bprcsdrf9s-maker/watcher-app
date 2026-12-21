@@ -196,9 +196,18 @@ final class Downloads {
 
     // MARK: Looking up
 
-    func detachFiles(for profile: String) {
-        for i in items.indices where items[i].profileId == profile { items[i].profileId = nil }
-        save()
+    /// A profile was deleted, or signed in to another account: its downloads go, files and all. (Left behind,
+    /// they'd belong to no profile, so no Downloads screen would show them and their space would never come back.)
+    func removeAll(for profile: String) {
+        for item in items where item.profileId == profile { remove(item) }
+    }
+
+    /// At launch: deletes downloads left behind by a profile that no longer exists on this device (or by an
+    /// older version, which kept them with no profile after an account change). `profiles` must be the full
+    /// list: with none known, nothing is deleted.
+    func removeOrphans(keeping profiles: Set<String>) {
+        guard !profiles.isEmpty else { return }
+        for item in items where item.profileId.map({ !profiles.contains($0) }) ?? true { remove(item) }
     }
 
     func visibleItems(for profile: String?) -> [DownloadItem] {
@@ -241,7 +250,7 @@ final class Downloads {
         guard let account = model.currentAccount, !model.addons.isEmpty else { return }
         model.notice = "Finding a file to download…"
         let streams = StreamsModel()
-        await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId)
+        await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId, titleId: target.meta.id)
         guard !Task.isCancelled, account.key == model.currentAccount?.key,
               account.profileId == model.activeProfileId else { return }
         if let id, !items.contains(where: { $0.id == id && $0.state == .failed }) { return }

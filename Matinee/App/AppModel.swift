@@ -156,6 +156,9 @@ final class AppModel {
         activeProfileId = ProfileStore.activeId.flatMap { id in profiles.contains { $0.id == id } ? id : nil }
             ?? profiles.first?.id
         loadActiveSession()
+        #if os(iOS)
+        Downloads.shared.removeOrphans(keeping: Set(profiles.map(\.id)))
+        #endif
         // Like the streaming apps: ask who's watching at launch once there's more than one profile.
         choosingProfile = profiles.count > 1 && !UserDefaults.standard.bool(forKey: Pref.remember)
     }
@@ -248,6 +251,7 @@ final class AppModel {
         PendingClose.clear(id)
         #if os(iOS)
         EpisodeAlerts.clearHistory(for: id)
+        Downloads.shared.removeAll(for: id)
         #endif
         profiles.removeAll { $0.id == id }
         ProfileStore.save(profiles)
@@ -338,7 +342,7 @@ final class AppModel {
             LocalResume.clear(profile: profileId)
             PendingClose.clear(profileId)
             #if os(iOS)
-            Downloads.shared.detachFiles(for: profileId)
+            Downloads.shared.removeAll(for: profileId)
             EpisodeAlerts.clearHistory(for: profileId)
             #endif
             if profileId == activeProfileId { setLibrary([]) }
@@ -493,6 +497,13 @@ final class AppModel {
             case .notAddon: return "That link isn't a Stremio-style addon (no valid manifest.json)."
             }
         }
+    }
+
+    /// Signs this Watcher account out everywhere except here: other phones, tablets, TVs and the web must
+    /// sign in again.
+    func signOutOtherDevices() async throws {
+        guard let key = authKey, usesWatcherAccount else { return }
+        try await StremioAPI.signOutOtherWatcherSessions(authKey: key)
     }
 
     /// Permanently deletes this profile's Watcher account, then removes the profile from the device.

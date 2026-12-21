@@ -9,7 +9,7 @@ const source = readFileSync('accounts-server/worker.js').toString('base64');
 const worker = (await import('data:text/javascript;base64,' + source)).default;
 const db = new DatabaseSync(':memory:');
 db.exec(readFileSync('accounts-server/schema.sql','utf8'));
-db.exec("INSERT INTO users VALUES ('test','demo@example.invalid','-','-','2026'); INSERT INTO sessions VALUES ('w1_local','test','2026')");
+db.exec("INSERT INTO users VALUES ('test','demo@example.invalid','-','-','2026'); INSERT INTO sessions VALUES ('w1_local','test','" + new Date().toISOString() + "')");
 const DB = {
   prepare(sql) {
     const st = db.prepare(sql);
@@ -100,6 +100,35 @@ const invalid = await call('datastoreGet',{ids:[null,42],all:false});
 check(invalid.error?.code===2 || invalid.result?.length===0,'Malformed ID list must not turn into a full library read',{returned:invalid.result?.length});
 const full = await call('datastoreGet',{ids:[],all:true});
 check(full.result?.length===501,'Explicit full read still works',{returned:full.result?.length});
+// Sessions: "sign out of other devices", and a session left unused for 180 days ends.
+db.exec("INSERT INTO sessions VALUES ('w1_other','test','" + new Date().toISOString() + "')");
+const asOther = async (method) => (await worker.fetch(new Request('https://example.invalid/api/' + method,
+  {method:'POST', body: JSON.stringify({authKey:'w1_other'})}), {DB})).json();
+const others = await call('logoutOthers', {});
+check(others.result?.success && (await asOther('getUser')).error?.code===1 && (await call('getUser',{})).result?._id==='test',
+  'Sign out of other devices ends the others and keeps this one', others);
+db.exec("INSERT INTO sessions VALUES ('w1_stale','test','2026-01-01T00:00:00.000Z')");
+const realNow = Date.now;
+Date.now = () => Date.parse('2027-07-01T00:00:00.000Z');   // 192 days after renewal began
+const stale = await (await worker.fetch(new Request('https://example.invalid/api/getUser',
+  {method:'POST', body: JSON.stringify({authKey:'w1_stale'})}), {DB})).json();
+const mine = await call('getUser', {});
+Date.now = realNow;
+check(stale.error?.code===1 && !db.prepare("SELECT 1 FROM sessions WHERE auth_key='w1_stale'").get(),
+  'A session unused for over 180 days ends', stale);
+check(mine.error?.code===1, 'A session renewed today but then unused for 180 days ends too', mine);
+
+// Sign-in limits: wrong guesses from one address don't lock the owner out from another.
+const signIn = async (password, ip) => (await worker.fetch(new Request('https://example.invalid/api/login', {
+  method:'POST', headers:{'CF-Connecting-IP': ip},
+  body: JSON.stringify({email:'owner@example.invalid', password})}), {DB})).json();
+const made = await (await worker.fetch(new Request('https://example.invalid/api/register', {method:'POST',
+  headers:{'CF-Connecting-IP':'10.0.0.9'}, body: JSON.stringify({email:'owner@example.invalid', password:'correct horse'})}), {DB})).json();
+for (let i = 0; i < 10; i++) await signIn('wrong guess', '10.0.0.1');
+const blocked = await signIn('correct horse', '10.0.0.1');
+const owner = await signIn('correct horse', '10.0.0.2');
+check(made.result?.authKey && blocked.error?.code===7 && owner.result?.authKey?.startsWith('w1_'),
+  'Ten wrong guesses from one address block that address only', {made, blocked, owner});
 db.close();
 console.log((checks-failures)+' passed, '+failures+' failed');
 if(failures) process.exitCode = 1;

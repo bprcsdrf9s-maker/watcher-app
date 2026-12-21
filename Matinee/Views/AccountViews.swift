@@ -324,6 +324,8 @@ struct AdvancedSettingsView: View {
     @AppStorage(Pref.onlyWorkingStreams) private var onlyWorking = true
     @State private var confirmDeleteAccount = false
     @State private var deleteError: String?
+    @State private var confirmSignOutOthers = false
+    @State private var signOutError: String?
     @State private var badCount = BadStreams.count
 
     var body: some View {
@@ -384,7 +386,10 @@ struct AdvancedSettingsView: View {
 
             if model.usesWatcherAccount {
                 Section {
+                    Button("Sign Out of Other Devices…") { confirmSignOutOthers = true }
                     Button("Delete Watcher Account…", role: .destructive) { confirmDeleteAccount = true }
+                } footer: {
+                    Text("Signing out of other devices ends this account's sessions everywhere but here. Watcher also signs out a device that hasn't been used for 6 months.")
                 }
             }
         }
@@ -392,6 +397,20 @@ struct AdvancedSettingsView: View {
         .background(Theme.background)
         .navigationTitle("Advanced")
         .onAppear { badCount = BadStreams.count }
+        .confirmationDialog("Sign out of other devices?", isPresented: $confirmSignOutOthers, titleVisibility: .visible) {
+            Button("Sign Out Other Devices", role: .destructive) {
+                Task {
+                    do {
+                        try await model.signOutOtherDevices()
+                        model.notice = "Signed out of your other devices."
+                    } catch {
+                        signOutError = error.localizedDescription
+                    }
+                }
+            }
+        } message: {
+            Text("Every other phone, tablet, TV and browser signed in to this Watcher account will have to sign in again. This device stays signed in.")
+        }
         .confirmationDialog("Delete your Watcher account?", isPresented: $confirmDeleteAccount, titleVisibility: .visible) {
             Button("Delete Account", role: .destructive) {
                 Task {
@@ -400,6 +419,11 @@ struct AdvancedSettingsView: View {
             }
         } message: {
             Text("This permanently deletes the account, its My List, Continue Watching, progress and addons on every device. It can't be undone.")
+        }
+        .alert("Couldn't sign out other devices", isPresented: Binding(get: { signOutError != nil }, set: { if !$0 { signOutError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(signOutError ?? "")
         }
         .alert("Couldn't delete the account", isPresented: Binding(get: { deleteError != nil }, set: { if !$0 { deleteError = nil } })) {
             Button("OK", role: .cancel) {}

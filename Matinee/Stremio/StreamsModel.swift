@@ -52,13 +52,14 @@ final class StreamsModel {
     /// list) waits on it, instead of a second caller reading a half-filled list and moving on.
     @ObservationIgnored private var lookup: Task<Void, Never>?
 
-    func load(addons: [AddonDescriptor], type: String, videoId: String) async {
+    /// `titleId` is the movie's or show's own id (the meta id), which the version picked for it is kept under.
+    func load(addons: [AddonDescriptor], type: String, videoId: String, titleId: String) async {
         if let lookup {
             await lookup.value
             return
         }
         started = true
-        titleId = EditionChoice.titleId(videoId)
+        self.titleId = EditionChoice.titleId(titleId)
         let targets = AddonClient.streamAddons(addons, type: type, videoId: videoId)
         groups = targets.map { AddonStreams(addon: $0) }
         let task = Task { @MainActor [weak self] in

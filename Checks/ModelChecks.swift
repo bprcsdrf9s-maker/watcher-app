@@ -593,6 +593,15 @@ do {
           && MetaItem.releaseTitle("Mr. & Mrs. Smith") == nil, "ordinary titles left alone")
 }
 
+// Version picks are kept per title: an IMDb episode under its show, every other id whole.
+do {
+    check(EditionChoice.titleId("tt0903747:1:2") == "tt0903747", "edition key: an episode counts as its show")
+    check(EditionChoice.titleId("tt0838283") == "tt0838283", "edition key: a movie")
+    check(EditionChoice.titleId("tmdb:603") == "tmdb:603" && EditionChoice.titleId("tmdb:155") != EditionChoice.titleId("tmdb:603"),
+          "edition key: two TMDB movies keep their own picks")
+    check(EditionChoice.titleId("kitsu:1376") == "kitsu:1376", "edition key: an anime id stays whole")
+}
+
 // End credits found in the frames: light, colorless text on black; the movie itself; a fade.
 do {
     let w = 64, h = 36

@@ -533,7 +533,7 @@ struct QuickLaunch: View {
         .onAppear {
             // Not tied to this overlay: providers that answer after playback starts still count as backups.
             let model = model, streams = streams, target = target
-            Task { await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId) }
+            Task { await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId, titleId: target.meta.id) }
         }
         .task {
             let streams = streams

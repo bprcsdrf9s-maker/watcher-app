@@ -85,9 +85,15 @@ final class EditionChoice {
         picks = UserDefaults.standard.dictionary(forKey: Self.storeKey) as? [String: String] ?? [:]
     }
 
-    /// "tt0838283" for a movie, and for "tt0903747:1:2" (an episode) its show.
-    static func titleId(_ id: String) -> String {
-        String(id.split(separator: ":").first ?? Substring(id))
+    /// The key a pick is kept under: the title's own id ("tt0838283", "tmdb:603", "kitsu:1376"). An IMDb
+    /// episode id ("tt0903747:1:2") counts as its show. Other ids are kept whole: their prefix ("tmdb", "kitsu")
+    /// is shared by every title from that addon, so cutting at the first ":" would give them all one pick.
+    nonisolated static func titleId(_ id: String) -> String {
+        let parts = id.split(separator: ":", omittingEmptySubsequences: false)
+        if parts.count == 3, parts[0].hasPrefix("tt"), Int(parts[1]) != nil, Int(parts[2]) != nil {
+            return String(parts[0])
+        }
+        return id
     }
 
     func picked(for id: String) -> Edition? {

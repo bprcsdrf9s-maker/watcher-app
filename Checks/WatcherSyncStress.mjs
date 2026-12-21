@@ -9,7 +9,7 @@ const source = readFileSync('accounts-server/worker.js').toString('base64');
 const worker = (await import('data:text/javascript;base64,' + source)).default;
 const db = new DatabaseSync(':memory:');
 db.exec(readFileSync('accounts-server/schema.sql','utf8'));
-db.exec("INSERT INTO users VALUES ('test','demo@example.invalid','-','-','2026'); INSERT INTO sessions VALUES ('w1_local','test','2026')");
+db.exec("INSERT INTO users VALUES ('test','demo@example.invalid','-','-','2026'); INSERT INTO sessions VALUES ('w1_local','test','" + new Date().toISOString() + "')");
 const DB = {
   prepare(sql) {
     const st = db.prepare(sql);

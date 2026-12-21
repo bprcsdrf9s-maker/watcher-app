@@ -104,6 +104,12 @@ enum StremioAPI {
         return try account(from: result)
     }
 
+    /// Ends every other session of this Watcher account (other phones, tablets, TVs, the web); this one stays.
+    static func signOutOtherWatcherSessions(authKey: String) async throws {
+        guard isWatcherKey(authKey) else { return }
+        _ = try await call("logoutOthers", ["authKey": authKey])
+    }
+
     /// Permanently deletes a Watcher account with its library and addons.
     static func deleteWatcherAccount(authKey: String) async throws {
         guard isWatcherKey(authKey) else { return }

@@ -301,7 +301,7 @@ struct DetailView: View {
         guard !Task.isCancelled else { return }
         let target = primaryTarget
         let streams = StreamPrefetch.shared.model(for: target, addons: model.addons)
-        await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId)
+        await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId, titleId: target.meta.id)
         guard !Task.isCancelled else { return }
         editions = streams.editions
     }

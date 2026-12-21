@@ -17,6 +17,12 @@ final class MPVThumbnailer: @unchecked Sendable {
     private var seeking = false
     private var pending: Double?
     private var inFlight: Double?
+    /// The seek for `inFlight` has landed: frames drawn before that (the file's opening frame, or the one
+    /// from the last seek) aren't handed out under its time.
+    private var landed = false
+    /// One far-off answer was already taken for the file's first start; the next one always counts, so a
+    /// seek that really lands far off (past the end, or a very long keyframe gap) can't leave this stuck.
+    private var skippedRestart = false
     private var closed = false
 
     private let width: Int32 = 400
@@ -127,6 +133,8 @@ final class MPVThumbnailer: @unchecked Sendable {
         if let last = inFlight, abs(last - target) < 1 { return }
         inFlight = target
         seeking = true
+        landed = false
+        skippedRestart = false
         command(["seek", String(format: "%.2f", target), "absolute+keyframes"])
     }
 
@@ -139,9 +147,18 @@ final class MPVThumbnailer: @unchecked Sendable {
                     self.loaded = true
                     self.next()
                 case MPV_EVENT_PLAYBACK_RESTART:
-                    // The seek landed; its frame arrives through the render callback.
-                    self.seeking = false
-                    self.next()
+                    // The file's own first start, answering after the seek was sent, is still at the opening:
+                    // the seek's own answer follows. (A keyframe seek lands near its time, not 20 seconds off.)
+                    if !self.skippedRestart, let target = self.inFlight, let at = self.timePosition(), abs(at - target) > 20 {
+                        self.skippedRestart = true
+                        // If no other answer comes, the seek really did land there: take it after a moment.
+                        self.queue.asyncAfter(deadline: .now() + 3) {
+                            guard !self.closed, self.seeking, !self.landed, self.inFlight == target else { return }
+                            self.seekLanded()
+                        }
+                        break
+                    }
+                    self.seekLanded()
                 case MPV_EVENT_END_FILE:
                     self.seeking = false
                 default:
@@ -151,13 +168,21 @@ final class MPVThumbnailer: @unchecked Sendable {
         }
     }
 
+    /// The seek landed: its frame now, and any newer one the render callback brings. Then the next request.
+    private func seekLanded() {
+        seeking = false
+        landed = true
+        if let ctx = render { draw(ctx) }
+        next()
+    }
+
     // MARK: Rendering
 
     private func frameMayBeReady() {
         queue.async {
             guard !self.closed, let ctx = self.render else { return }
             let flags = mpv_render_context_update(ctx)
-            guard flags & UInt64(MPV_RENDER_UPDATE_FRAME.rawValue) != 0 else { return }
+            guard flags & UInt64(MPV_RENDER_UPDATE_FRAME.rawValue) != 0, self.landed else { return }
             self.draw(ctx)
         }
     }
@@ -192,6 +217,13 @@ final class MPVThumbnailer: @unchecked Sendable {
                                provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
         else { return nil }
         return UIImage(cgImage: cg)
+    }
+
+    /// Where the file is now, in seconds.
+    private func timePosition() -> Double? {
+        guard let h = mpv else { return nil }
+        var value: Double = 0
+        return mpv_get_property(h, "time-pos", MPV_FORMAT_DOUBLE, &value) >= 0 && value.isFinite ? value : nil
     }
 
     private func command(_ args: [String]) {

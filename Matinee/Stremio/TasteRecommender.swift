@@ -302,13 +302,16 @@ enum TasteRecommender {
     static func similar(to meta: MetaItem, known: Set<String>, limit: Int = 15) async -> [MetaItem] {
         let base = String(meta.id.split(separator: ":").first ?? Substring(meta.id))
         guard meta.type == "movie", base.hasPrefix("tt") else { return await lookalikes(to: meta, known: known, limit: limit) }
-        // Sequels show even when watched or in My List: they belong with this movie.
+        // Sequels first, even when watched or in My List: they belong with this movie. Then titles like it.
+        // Earlier films in the series come last, and only ones not yet watched or saved: after the last film
+        // of a long series they'd otherwise fill every slot with movies the viewer has already seen.
         async let franchise = TMDB.collectionParts(imdb: base)
         async let others = lookalikes(to: meta, known: known, limit: limit)
         let parts = await franchise
-        var seen = Set(parts.map(\.id))
-        seen.insert(base)
-        return Array((parts + (await others).filter { seen.insert($0.id).inserted }).prefix(max(limit, parts.count)))
+        let earlier = parts.earlier.filter { !known.contains($0.id) }
+        var seen: Set<String> = [base]
+        let ordered = (parts.later + (await others) + earlier).filter { seen.insert($0.id).inserted }
+        return Array(ordered.prefix(max(limit, parts.later.count)))
     }
 
     private static func lookalikes(to meta: MetaItem, known: Set<String>, limit: Int) async -> [MetaItem] {

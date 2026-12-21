@@ -1443,7 +1443,7 @@ enum UpNext {
         }
         #endif
         let streams = StreamsModel()
-        await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId)
+        await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId, titleId: target.meta.id)
         guard !Task.isCancelled else { return nil }
         // Open the leading files before choosing (this runs while the current episode plays).
         await checkFiles(target, streams: streams, upTo: 6)

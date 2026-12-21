@@ -220,14 +220,14 @@ enum TMDB {
     }
     private struct CollectionParts: Decodable { let parts: [Item] }
 
-    /// The other released movies in a movie's collection: the ones after it first (in order), then the
-    /// ones before it. Empty for a movie in no collection, a series, or when TMDB can't be reached.
-    static func collectionParts(imdb: String) async -> [MetaItem] {
+    /// The other released movies in a movie's collection, in release order: the ones after it (sequels) and the
+    /// ones before it. Both empty for a movie in no collection, a series, or when TMDB can't be reached.
+    static func collectionParts(imdb: String) async -> (later: [MetaItem], earlier: [MetaItem]) {
         guard let (kind, id) = await tmdbId(imdb: imdb, type: "movie"), kind == "movie",
               let details: MovieDetails = try? await get("/movie/\(id)", ["language": "en-US"]),
               let collection = details.belongsToCollection,
               let answer: CollectionParts = try? await get("/collection/\(collection.id)", ["language": "en-US"])
-        else { return [] }
+        else { return ([], []) }
         let today = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate])
         // Released ones only: an announced sequel can't be played yet.
         let released = answer.parts
@@ -235,18 +235,22 @@ enum TMDB {
             .filter { if let d = $0.releaseDate, !d.isEmpty { return d <= today } else { return false } }
             .sorted { ($0.releaseDate ?? "") < ($1.releaseDate ?? "") }
         let mine = details.releaseDate ?? ""
-        let ordered = released.filter { ($0.releaseDate ?? "") > mine } + released.filter { ($0.releaseDate ?? "") <= mine }
-        return await withTaskGroup(of: (Int, MetaItem?).self) { group in
+        let later = released.filter { ($0.releaseDate ?? "") > mine }
+        // Earlier ones nearest first: the film just before this one leads.
+        let ordered = later + released.filter { ($0.releaseDate ?? "") <= mine }.reversed()
+        let found: [(Int, MetaItem)] = await withTaskGroup(of: (Int, MetaItem?).self) { group in
             for (index, part) in ordered.prefix(10).enumerated() {
                 group.addTask {
                     guard let key = await imdbId(kind: "movie", id: part.id) else { return (index, nil) }
                     return (index, part.with(kind: "movie").meta(imdb: key))
                 }
             }
-            var rows: [(Int, MetaItem?)] = []
-            for await row in group { rows.append(row) }
-            return rows.sorted { $0.0 < $1.0 }.compactMap(\.1)
+            var rows: [(Int, MetaItem)] = []
+            for await (index, item) in group { if let item { rows.append((index, item)) } }
+            return rows.sorted { $0.0 < $1.0 }
         }
+        let firstEarlier = min(later.count, 10)
+        return (found.filter { $0.0 < firstEarlier }.map(\.1), found.filter { $0.0 >= firstEarlier }.map(\.1))
     }
 
     static func recommendations(kind: String, id: Int) async -> [Item] {

@@ -9,13 +9,18 @@
 // Watcher auth keys start with "w1_", which is how the apps know where to send a call.
 //
 // Passwords are stored as PBKDF2-SHA256 hashes with a per-account salt. Sign-in and sign-up
-// attempts are rate limited per email and per IP address.
+// attempts are rate limited per IP address, and per email from each address (with a much higher cap per
+// email overall), so a stranger can't lock someone out by typing wrong passwords for their email.
+// A session that goes unused for SESSION_DAYS ends; "logoutOthers" ends every session but the caller's.
 
 const WEB_ORIGIN = "https://bprcsdrf9s-maker.github.io";
 const ITERATIONS = 100000;
 const MAX_BODY = 1024 * 1024;
 const MAX_ITEMS = 10000;
 const MAX_ADDONS = 60;
+const SESSION_DAYS = 180;
+// Sessions from before renewal existed count as used on this day, so nobody signed in then is signed out.
+const RENEWAL_SINCE = Date.parse("2026-12-21T00:00:00Z");
 
 // Error codes follow Stremio's where they overlap: 1 = session does not exist.
 const E = {
@@ -78,6 +83,11 @@ async function handle(method, body, env, ip) {
     case "login": return login(db, body, ip);
     case "logout": {
       if (typeof body.authKey === "string") await db.prepare("DELETE FROM sessions WHERE auth_key = ?").bind(body.authKey).run();
+      return { success: true };
+    }
+    case "logoutOthers": {
+      const user = await userFor(db, body.authKey);
+      await db.prepare("DELETE FROM sessions WHERE user_id = ? AND auth_key <> ?").bind(user.id, body.authKey).run();
       return { success: true };
     }
     case "getUser": {
@@ -261,22 +271,37 @@ async function login(db, body, ip) {
   const email = cleanEmail(body.email);
   const password = typeof body.password === "string" ? body.password : "";
   await limit(db, "login-ip:" + ip, 30, 900);
-  await limit(db, "login:" + email, 10, 900);
+  // Per email from this address: wrong guesses from elsewhere never block the owner's own sign-in.
+  await limit(db, "login:" + email + "|" + ip, 10, 900);
+  // Per email overall, set high: it only slows guessing spread over many addresses.
+  await limit(db, "login-all:" + email, 200, 3600);
   const user = await db.prepare("SELECT id, email, salt, hash FROM users WHERE email = ?").bind(email).first();
   // Hash even when there's no account, so the answer takes the same time either way.
   const hash = await hashPassword(password, user ? user.salt : "00000000000000000000000000000000");
   if (!user || !equal(hash, user.hash)) throw new ApiError(E.credentials);
-  await db.prepare("DELETE FROM attempts WHERE key = ?").bind("login:" + email).run();
+  await db.prepare("DELETE FROM attempts WHERE key = ?").bind("login:" + email + "|" + ip).run();
   return { authKey: await newSession(db, user.id), user: { _id: user.id, email: user.email } };
 }
 
+// A session's "created" is when it was last used (renewed at most once a day), so one in use never ends,
+// and one left unused for SESSION_DAYS (an old device, a leaked key) stops working.
 async function userFor(db, authKey) {
   if (typeof authKey !== "string" || !authKey.startsWith("w1_")) throw new ApiError(E.session);
   const user = await db.prepare(
-    "SELECT users.id AS id, users.email AS email FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.auth_key = ?"
+    "SELECT users.id AS id, users.email AS email, sessions.created AS used FROM sessions " +
+    "JOIN users ON users.id = sessions.user_id WHERE sessions.auth_key = ?"
   ).bind(authKey).first();
   if (!user) throw new ApiError(E.session);
-  return user;
+  const used = Math.max(Date.parse(user.used) || 0, RENEWAL_SINCE);
+  const age = Date.now() - used;
+  if (age > SESSION_DAYS * 86400000) {
+    await db.prepare("DELETE FROM sessions WHERE auth_key = ?").bind(authKey).run();
+    throw new ApiError(E.session);
+  }
+  if (age > 86400000) {
+    await db.prepare("UPDATE sessions SET created = ? WHERE auth_key = ?").bind(new Date().toISOString(), authKey).run();
+  }
+  return { id: user.id, email: user.email };
 }
 
 async function newSession(db, userId) {
