@@ -129,6 +129,76 @@ const blocked = await signIn('correct horse', '10.0.0.1');
 const owner = await signIn('correct horse', '10.0.0.2');
 check(made.result?.authKey && blocked.error?.code===7 && owner.result?.authKey?.startsWith('w1_'),
   'Ten wrong guesses from one address block that address only', {made, blocked, owner});
+const together = await Promise.all(Array.from({length:40}, () => signIn('wrong guess', '10.0.0.3')));
+const tried = together.filter(reply => reply.error?.code===3).length;
+check(tried===10 && together.length-tried===together.filter(reply => reply.error?.code===7).length,
+  'Forty guesses sent at the same moment: ten are checked, the rest refused', {tried});
+Date.now = () => realNow() + 16*60*1000;
+const later = [await signIn('wrong guess', '10.0.0.3'), await signIn('correct horse', '10.0.0.3')];
+Date.now = realNow;
+check(later[0].error?.code===3 && later[1].result?.authKey, 'The wait ends after 15 minutes', later);
+
+// Default add-ons: every account has them, even when they can't be fetched during the sign-up (as in these tests).
+const ownerCall = async (method, data) => (await worker.fetch(new Request('https://example.invalid/api/' + method,
+  {method:'POST', body: JSON.stringify({authKey:made.result?.authKey,...data})}), {DB})).json();
+const ownerNames = async () => names((await ownerCall('addonCollectionGet')).result).join();
+const defaults = (await ownerCall('addonCollectionGet')).result;
+const cinemeta = defaults.addons[0], popular = cinemeta?.manifest.catalogs?.filter(c => c.id==='top');
+check(names(defaults).join()==='com.linvo.cinemeta,org.stremio.opensubtitlesv3' && cinemeta.flags.protected===true &&
+  cinemeta.manifest.resources.includes('meta') && popular.map(c => c.type).join()==='movie,series' &&
+  popular.every(c => c.genres.includes('Drama') && c.extraSupported.join()==='genre,search,skip') &&
+  cinemeta.manifest.catalogs.find(c => c.id==='year').genres[0]===String(new Date().getUTCFullYear()),
+  'A sign-up without a connection to the default add-ons still has both', defaults);
+// The saved list, last changed so many minutes after the sign-up.
+const since = Date.parse(db.prepare("SELECT created FROM users WHERE id=?").get(made.result.user._id).created);
+const store = (list, minutes) => db.prepare("UPDATE addons SET json=?, updated=? WHERE user_id=?")
+  .run(JSON.stringify(list), new Date(since + minutes*60000).toISOString(), made.result.user._id);
+const both = 'com.linvo.cinemeta,org.stremio.opensubtitlesv3';
+store([], 0);
+const refilled = (await ownerCall('addonCollectionGet')).result;
+check(names(refilled).join()===both, 'An account whose sign-up left it with an empty list gets them now', refilled);
+store([defaults.addons[1]], 0);
+check((await ownerNames())===both, 'And one left with only the subtitles', await ownerNames());
+store([addon('mine')], 2);
+const healed = (await ownerCall('addonCollectionGet')).result;
+check(names(healed).join()===both+',mine', 'Which keeps a source of its own', healed);
+const extended = await ownerCall('addonCollectionSet', {addons:[...healed.addons, addon('more')],lastModified:healed.lastModified});
+check(extended.result?.success && (await ownerNames())===both+',mine,more', 'Its next edit saves them', extended);
+store([defaults.addons[0]], 0);
+check((await ownerNames())==='com.linvo.cinemeta', 'OpenSubtitles stays removed', await ownerNames());
+store([], 60);
+const emptied = await ownerNames();
+store([addon('mine')], 60);
+check(emptied==='' && (await ownerNames())==='mine', 'A list changed later stays as the viewer left it', {emptied, now: await ownerNames()});
+db.prepare("DELETE FROM addons WHERE user_id=?").run(made.result.user._id);
+check((await ownerNames())===both, 'A sign-up cut off before it saved a list has them too', await ownerNames());
 db.close();
+
+// The TMDB proxy: "no match yet" is only remembered for a few hours, a match for 30 days.
+const proxy = (await import('data:text/javascript;base64,' + readFileSync('tmdb-proxy/worker.js').toString('base64'))).default;
+const kept = new Map(), sent = [];
+globalThis.caches = {default: {match: async key => kept.get(key.url)?.clone(), put: async (key, res) => { kept.set(key.url, res); }}};
+let upstream = {};
+globalThis.fetch = async (url) => { sent.push(String(url)); return new Response(JSON.stringify(upstream.body), {status: upstream.status ?? 200}); };
+async function tmdb(path, body, status) {
+  upstream = {body, status};
+  const res = await proxy.fetch(new Request('https://example.invalid/3' + path), {TMDB_KEY:'test'}, {waitUntil() {}});
+  return {status: res.status, age: Number(res.headers.get('Cache-Control').match(/max-age=(\d+)/)?.[1] ?? 0), body: await res.json()};
+}
+const answers = {
+  released: await tmdb('/movie/1/external_ids', {id:1,imdb_id:'tt1'}),
+  tooNew: await tmdb('/movie/2/external_ids', {id:2,imdb_id:null}),
+  blank: await tmdb('/tv/3/external_ids', {id:3,imdb_id:''}),
+  found: await tmdb('/find/tt4?external_source=imdb_id', {movie_results:[],tv_results:[{id:4}]}),
+  notFound: await tmdb('/find/tt5?external_source=imdb_id', {movie_results:[],tv_results:[],person_results:[]}),
+  down: await tmdb('/movie/6/external_ids', {status_message:'down'}, 503),
+  daily: await tmdb('/movie/7/videos', {results:[]}),
+};
+const ages = Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, v.age]));
+check(ages.released===2592000 && ages.found===2592000 && ages.tooNew===21600 && ages.blank===21600 && ages.notFound===21600 &&
+  ages.down===0 && answers.down.status===503 && ages.daily===86400, 'TMDB ids: a match is kept 30 days, "none yet" 6 hours', ages);
+const again = await tmdb('/movie/2/external_ids', {id:2,imdb_id:'tt2'});
+check(again.body.imdb_id===null && sent.length===7 && [...kept.keys()].every(key => key.includes('/v2/3/')) && kept.size===6,
+  'Kept answers are reused, never ones from before this change', {again, sent, kept:[...kept.keys()]});
 console.log((checks-failures)+' passed, '+failures+' failed');
 if(failures) process.exitCode = 1;

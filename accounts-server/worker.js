@@ -40,10 +40,8 @@ class ApiError extends Error {
   constructor([code, message]) { super(message); this.code = code; }
 }
 
-const DEFAULT_ADDONS = [
-  "https://v3-cinemeta.strem.io/manifest.json",
-  "https://opensubtitles-v3.strem.io/manifest.json",
-];
+const CINEMETA = "https://v3-cinemeta.strem.io/manifest.json";
+const DEFAULT_ADDONS = [CINEMETA, "https://opensubtitles-v3.strem.io/manifest.json"];
 
 export default {
   async fetch(request, env) {
@@ -172,7 +170,14 @@ async function handle(method, body, env, ip) {
     case "addonCollectionGet": {
       const user = await userFor(db, body.authKey);
       const row = await db.prepare("SELECT json, updated FROM addons WHERE user_id = ?").bind(user.id).first();
-      return { addons: row ? JSON.parse(row.json) : [], lastModified: row ? row.updated : "" };
+      const saved = row ? JSON.parse(row.json) : [];
+      // A sign-up used to leave its account without the default add-ons when it couldn't fetch them. A list from those
+      // first minutes without Cinemeta (which the apps don't let anyone remove) gets them now, and its next edit
+      // saves them. Any later list, even an empty one, is how the viewer left it.
+      const fromSignUp = !row || Date.parse(row.updated) - Date.parse(user.created) < 300000;
+      const addons = fromSignUp && !saved.some((a) => a.transportUrl === CINEMETA)
+        ? [...await defaultAddons(), ...saved.filter((a) => !DEFAULT_ADDONS.includes(a.transportUrl))] : saved;
+      return { addons, lastModified: row ? row.updated : "" };
     }
     case "addonCollectionSet": {
       const user = await userFor(db, body.authKey);
@@ -288,7 +293,7 @@ async function login(db, body, ip) {
 async function userFor(db, authKey) {
   if (typeof authKey !== "string" || !authKey.startsWith("w1_")) throw new ApiError(E.session);
   const user = await db.prepare(
-    "SELECT users.id AS id, users.email AS email, sessions.created AS used FROM sessions " +
+    "SELECT users.id AS id, users.email AS email, users.created AS created, sessions.created AS used FROM sessions " +
     "JOIN users ON users.id = sessions.user_id WHERE sessions.auth_key = ?"
   ).bind(authKey).first();
   if (!user) throw new ApiError(E.session);
@@ -301,7 +306,7 @@ async function userFor(db, authKey) {
   if (age > 86400000) {
     await db.prepare("UPDATE sessions SET created = ? WHERE auth_key = ?").bind(new Date().toISOString(), authKey).run();
   }
-  return { id: user.id, email: user.email };
+  return { id: user.id, email: user.email, created: user.created };
 }
 
 async function newSession(db, userId) {
@@ -317,31 +322,74 @@ async function saveAddons(db, userId, addons) {
     .bind(userId, JSON.stringify(addons), new Date().toISOString()).run();
 }
 
+// What every new account starts with. When a manifest can't be fetched, the copy below is used, so no account is
+// left without them.
 async function defaultAddons() {
-  const list = [];
-  for (const transportUrl of DEFAULT_ADDONS) {
-    try {
-      const res = await fetch(transportUrl, { cf: { cacheTtl: 86400 } });
-      if (!res.ok) continue;
-      const manifest = await res.json();
-      list.push({ transportUrl, transportName: "", manifest,
-        flags: { official: true, protected: transportUrl.includes("cinemeta") } });
-    } catch {}
-  }
-  return list;
+  return Promise.all(DEFAULT_ADDONS.map(async (transportUrl) => ({
+    transportUrl, transportName: "", manifest: await currentManifest(transportUrl) ?? manifestCopy(transportUrl),
+    flags: { official: true, protected: transportUrl === CINEMETA },
+  })));
 }
 
-/// Counts attempts per key in a sliding window; throws once the limit is reached.
+async function currentManifest(url) {
+  try {
+    const res = await fetch(url, { cf: { cacheTtl: 86400 }, signal: AbortSignal.timeout(5000) });
+    const manifest = res.ok ? await res.json() : null;
+    return validAddon({ transportUrl: url, manifest }) ? manifest : null;
+  } catch { return null; }
+}
+
+function manifestCopy(url) {
+  if (url !== CINEMETA) {
+    return {
+      id: "org.stremio.opensubtitlesv3", version: "1.0.0", name: "OpenSubtitles v3",
+      description: "OpenSubtitles v3 Addon for Stremio", logo: "http://www.strem.io/images/addons/opensubtitles-logo.png",
+      resources: ["subtitles"], types: ["movie", "series"], idPrefixes: ["tt"], catalogs: [],
+    };
+  }
+  const movies = ["Action", "Adventure", "Animation", "Biography", "Comedy", "Crime", "Documentary", "Drama", "Family", "Fantasy",
+    "History", "Horror", "Mystery", "Romance", "Sci-Fi", "Sport", "Thriller", "War", "Western"];
+  const shows = [...movies, "Reality-TV", "Talk-Show", "Game-Show"];
+  const years = (first) => {
+    const list = [];
+    for (let y = new Date().getUTCFullYear(); y >= first; y--) list.push(String(y));
+    return list;
+  };
+  const byGenre = (type, id, name, genres, others) => ({ type, id, name, genres,
+    extra: [{ name: "genre", options: genres }, ...others.map((name) => ({ name }))], extraSupported: ["genre", ...others] });
+  const byYear = (type, genres) => ({ type, id: "year", name: "New", genres,
+    extra: [{ name: "genre", options: genres, isRequired: true }, { name: "skip" }],
+    extraSupported: ["genre", "skip"], extraRequired: ["genre"] });
+  const byIds = (id, name, extra) => ({ type: "series", id, name,
+    extra: [{ name: extra, isRequired: true, optionsLimit: 100 }], extraSupported: [extra], extraRequired: [extra] });
+  return {
+    id: "com.linvo.cinemeta", version: "3.0.14", name: "Cinemeta",
+    description: "The official addon for movie and series catalogs",
+    resources: ["catalog", "meta"], types: ["movie", "series"], idPrefixes: ["tt"],
+    catalogs: [
+      byGenre("movie", "top", "Popular", movies, ["search", "skip"]),
+      byGenre("series", "top", "Popular", shows, ["search", "skip"]),
+      byYear("movie", years(1920)),
+      byYear("series", years(1960)),
+      byGenre("movie", "imdbRating", "Featured", movies, ["skip"]),
+      byGenre("series", "imdbRating", "Featured", shows, ["skip"]),
+      byIds("last-videos", "Last videos", "lastVideosIds"),
+      byIds("calendar-videos", "Calendar videos", "calendarVideosIds"),
+    ],
+    behaviorHints: { newEpisodeNotifications: true },
+  };
+}
+
+// Counts attempts per key; throws once there have been `max` within `seconds` of the first. It's a single statement,
+// so attempts sent at the same moment are all counted.
 async function limit(db, key, max, seconds) {
   const now = Math.floor(Date.now() / 1000);
-  const row = await db.prepare("SELECT count, since FROM attempts WHERE key = ?").bind(key).first();
-  if (!row || now - row.since > seconds) {
-    await db.prepare("INSERT INTO attempts (key, count, since) VALUES (?, 1, ?) " +
-                     "ON CONFLICT (key) DO UPDATE SET count = 1, since = excluded.since").bind(key, now).run();
-    return;
-  }
-  if (row.count >= max) throw new ApiError(E.slow);
-  await db.prepare("UPDATE attempts SET count = count + 1 WHERE key = ?").bind(key).run();
+  const row = await db.prepare(
+    "INSERT INTO attempts (key, count, since) VALUES (?, 1, ?) ON CONFLICT (key) DO UPDATE SET " +
+    "count = CASE WHEN excluded.since - attempts.since > ? THEN 1 ELSE attempts.count + 1 END, " +
+    "since = CASE WHEN excluded.since - attempts.since > ? THEN excluded.since ELSE attempts.since END RETURNING count"
+  ).bind(key, now, seconds, seconds).first();
+  if (!row || row.count > max) throw new ApiError(E.slow);
 }
 
 // MARK: Crypto

@@ -15,9 +15,21 @@ const ALLOWED = [
 const PARAMS = ["language", "page", "external_source"];
 const WEB_ORIGIN = "https://bprcsdrf9s-maker.github.io";
 
-// How long answers stay cached: id mappings never change, trending changes daily.
-function maxAge(path) {
-  if (path.includes("/find/") || path.endsWith("/external_ids")) return 30 * 86400;
+const isIdLookup = (path) => path.includes("/find/") || path.endsWith("/external_ids");
+
+// Whether an id lookup came back without a match.
+function unmatched(body) {
+  try {
+    const answer = JSON.parse(body);
+    if ("imdb_id" in answer) return !answer.imdb_id;
+    return !answer.movie_results?.length && !answer.tv_results?.length;
+  } catch { return true; }
+}
+
+// How long answers stay cached: a match between ids never changes, but a new release often gets its match days
+// after it comes out, so "none" is only kept for a few hours. Trending changes daily.
+function maxAge(path, body) {
+  if (isIdLookup(path)) return unmatched(body) ? 6 * 3600 : 30 * 86400;
   if (path.includes("/trending/")) return 3 * 3600;
   if (path.endsWith("/release_dates") || path.endsWith("/content_ratings")) return 7 * 86400;
   if (path.includes("/collection/")) return 7 * 86400;
@@ -41,8 +53,8 @@ export default {
       const v = url.searchParams.get(k);
       if (v) params.set(k, v.slice(0, 20));
     }
-    const age = maxAge(url.pathname);
-    const cacheKey = new Request(`https://watcher-tmdb.cache${url.pathname}?${params}`);
+    // ("v2": answers cached before "none" had its own, shorter time aren't used.)
+    const cacheKey = new Request(`https://watcher-tmdb.cache/v2${url.pathname}?${params}`);
     const cache = caches.default;
     let res = await cache.match(cacheKey);
     if (!res) {
@@ -53,9 +65,10 @@ export default {
       const upstream = await fetch(`https://api.themoviedb.org${url.pathname}?${upstreamParams}`, {
         headers: { Accept: "application/json", ...(isToken ? { Authorization: `Bearer ${key}` } : {}) },
       });
-      res = new Response(upstream.body, {
+      const body = await upstream.text();
+      res = new Response(body, {
         status: upstream.status,
-        headers: { "Content-Type": "application/json", "Cache-Control": upstream.ok ? `public, max-age=${age}` : "no-store" },
+        headers: { "Content-Type": "application/json", "Cache-Control": upstream.ok ? `public, max-age=${maxAge(url.pathname, body)}` : "no-store" },
       });
       if (upstream.ok) ctx.waitUntil(cache.put(cacheKey, res.clone()));
     }

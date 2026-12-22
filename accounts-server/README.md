@@ -9,7 +9,7 @@ It answers the same calls, in the same shape, as Stremio's account API, so the a
 | --- | --- |
 | `register`, `login`, `logout`, `logoutOthers`, `getUser`, `deleteAccount` | Accounts and sessions (`logoutOthers` ends every session but the caller's) |
 | `datastoreGet`, `datastorePut` (collection `libraryItem`) | My List, Continue Watching and progress |
-| `addonCollectionGet`, `addonCollectionSet` | The account's addons (new accounts start with Cinemeta and OpenSubtitles) |
+| `addonCollectionGet`, `addonCollectionSet` | The account's addons (new accounts start with Cinemeta and OpenSubtitles, from copies in `worker.js` when they can't be fetched) |
 
 Watcher auth keys start with `w1_`; the apps send any call carrying one to this server instead of api.strem.io.
 
