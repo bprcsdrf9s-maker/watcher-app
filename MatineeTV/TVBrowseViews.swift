@@ -8,6 +8,8 @@ struct TVSearchView: View {
     @State private var sections: [AddonClient.SearchSection] = []
     /// The trimmed query `sections` answer. Rows show only while it matches what's typed now.
     @State private var resultsFor = ""
+    /// The genre being browsed, from the drop-down. Typing searches everything, whatever it's set to.
+    @State private var genre: BrowseGenre?
 
     private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var typing: Bool { trimmed.count >= 2 }
@@ -19,7 +21,7 @@ struct TVSearchView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: TVSize.rowSpacing) {
-                if !typing { TVSearchCategories() }
+                if !typing { TVSearchBrowse(genre: $genre) }
                 ForEach(shown) { section in
                     TVPosterRow(title: section.catalog.title(addonName: section.addon.manifest.name),
                                 items: section.items)
@@ -56,28 +58,46 @@ struct TVSearchView: View {
     }
 }
 
-/// Search before anything is typed: a tile for each genre.
-private struct TVSearchCategories: View {
+/// Search before anything is typed: the Genre drop-down over that genre's popular titles, or today's.
+private struct TVSearchBrowse: View {
+    @Binding var genre: BrowseGenre?
+    @Environment(AppModel.self) private var model
+    @State private var popular = RecommendationsModel()
+
+    private var suggestions: [MetaItem] {
+        var seen = NotInterested.ids(profile: model.activeProfileId)
+        return popular.charts.flatMap(\.items).filter { seen.insert($0.id).inserted }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 30) {
-            Text("Genres").font(.watcher(.title3, .semibold))
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: TVSize.itemSpacing), count: 5),
-                      spacing: TVSize.itemSpacing) {
-                ForEach(BrowseGenre.allCases) { genre in
-                    NavigationLink(value: TVRoute.genre(genre)) {
-                        CategoryTile(title: genre.title, symbol: genre.symbol, tint: genre.tint, height: 150)
-                    }
+        VStack(alignment: .leading, spacing: 20) {
+            Menu {
+                Picker("Genre", selection: $genre) {
+                    Text("All Genres").tag(BrowseGenre?.none)
+                    ForEach(BrowseGenre.allCases) { Label($0.title, systemImage: $0.symbol).tag(BrowseGenre?.some($0)) }
                 }
+                .pickerStyle(.inline)
+            } label: {
+                TVMenuLabel(title: genre?.title ?? "All Genres")
             }
+            .accessibilityLabel("Genre")
+            .accessibilityValue(genre?.title ?? "All Genres")
+            .frame(maxWidth: .infinity, alignment: .leading)
             .focusSection()
+
+            if let genre {
+                TVGenreTitles(genre: genre).id(genre)
+            } else if !suggestions.isEmpty {
+                Text("Popular Today").font(.watcher(.title3, .semibold))
+                TVPosterGrid(items: suggestions)
+            }
         }
-        .buttonStyle(.card)
-        .padding(.vertical, 20)
+        .task(id: model.activeProfileId) { await popular.loadCharts(profile: model.activeProfileId) }
     }
 }
 
-/// One genre: its popular titles, with Movies and TV Shows to switch between.
-struct TVGenreView: View {
+/// The picked genre's popular titles, with Movies and TV Shows to switch between.
+private struct TVGenreTitles: View {
     @Environment(AppModel.self) private var model
     @State private var titles: GenreListModel
     @State private var type: String
@@ -91,36 +111,27 @@ struct TVGenreView: View {
         let list = titles.list(type)
         let hidden = NotInterested.ids(profile: model.activeProfileId)
         let items = list.items.filter { !hidden.contains($0.id) }
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                HStack(spacing: 30) {
-                    Text(titles.genre.title).font(.watcher(.title2)).lineLimit(1)
-                    Spacer()
-                    if titles.genre.types.count > 1 {
-                        Picker("Show", selection: $type) {
-                            Text("Movies").tag("movie")
-                            Text("TV Shows").tag("series")
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(width: 560)
-                    }
+        VStack(alignment: .leading, spacing: 20) {
+            if titles.genre.types.count > 1 {
+                Picker("Show", selection: $type) {
+                    Text("Movies").tag("movie")
+                    Text("TV Shows").tag("series")
                 }
+                .pickerStyle(.segmented)
+                .frame(width: 560)
                 .focusSection()
-
-                TVPosterGrid(items: items, onLastAppear: { Task { await titles.loadMore(type) } })
-                if list.loading || (items.isEmpty && !list.ended) {
-                    ProgressView().frame(maxWidth: .infinity).padding(30)
-                } else if items.isEmpty {
-                    EmptyStateView(symbol: Connectivity.shared.offline ? "wifi.slash" : "film.stack",
-                                   title: Connectivity.shared.offline ? "You're offline" : "Couldn't load \(titles.genre.title)",
-                                   message: "Check your connection and try again.",
-                                   actionTitle: "Try Again") { Task { await titles.start(type) } }
-                }
             }
-            .padding(.bottom, 60)
+            TVPosterGrid(items: items, onLastAppear: { Task { await titles.loadMore(type) } })
+            if list.loading || (items.isEmpty && !list.ended) {
+                ProgressView().frame(maxWidth: .infinity).padding(30)
+            } else if items.isEmpty {
+                EmptyStateView(symbol: Connectivity.shared.offline ? "wifi.slash" : "film.stack",
+                               title: Connectivity.shared.offline ? "You're offline" : "Couldn't load \(titles.genre.title)",
+                               message: "Check your connection and try again.",
+                               actionTitle: "Try Again") { Task { await titles.start(type) } }
+                    .frame(maxWidth: .infinity)
+            }
         }
-        .background(Theme.background.ignoresSafeArea())
-        .tvFocusSummary()
         .task(id: type) { await titles.start(type) }
     }
 }

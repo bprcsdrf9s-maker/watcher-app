@@ -12,6 +12,8 @@ struct SearchView: View {
     @State private var resultsFor = ""
     /// Popular titles to browse before typing.
     @State private var popular = RecommendationsModel()
+    /// The genre being browsed, from the drop-down. Typing searches everything, whatever it's set to.
+    @State private var genre: BrowseGenre?
     @FocusState private var focused: Bool
 
     private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -36,19 +38,21 @@ struct SearchView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 field
-                let items = typing ? results : suggestions
-                if !typing {
-                    SearchCategories()
-                    if !items.isEmpty { RowHeader(title: "Popular Today").padding(.top, 6) }
-                }
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top),
-                                         count: sizing.bigGridColumns), spacing: 12) {
-                    ForEach(items) { item in
-                        NavigationLink(value: Route.poster(item)) {
-                            TitledPoster(meta: item)
+                let columns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: sizing.bigGridColumns)
+                if !typing { GenreMenu(genre: $genre) }
+                if !typing, let genre {
+                    GenreTitles(genre: genre, columns: columns).id(genre)
+                } else {
+                    let items = typing ? results : suggestions
+                    if !typing && !items.isEmpty { RowHeader(title: "Popular Today").padding(.top, 6) }
+                    LazyVGrid(columns: columns, spacing: 12) {
+                        ForEach(items) { item in
+                            NavigationLink(value: Route.poster(item)) {
+                                TitledPoster(meta: item)
+                            }
+                            .buttonStyle(.plain)
+                            .titlePreviewMenu(item, model: model)
                         }
-                        .buttonStyle(.plain)
-                        .titlePreviewMenu(item, model: model)
                     }
                 }
             }

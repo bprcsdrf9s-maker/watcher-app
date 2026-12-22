@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// The genres on the Search tab, before anything is typed. The names are the ones Cinemeta files titles under.
+/// The genres in the Search tab's drop-down. The names are the ones Cinemeta files titles under.
 enum BrowseGenre: String, CaseIterable, Identifiable, Hashable {
     case action = "Action", adventure = "Adventure", animation = "Animation", biography = "Biography"
     case comedy = "Comedy", crime = "Crime", documentary = "Documentary", drama = "Drama", family = "Family"
