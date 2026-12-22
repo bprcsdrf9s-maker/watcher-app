@@ -630,7 +630,9 @@ final class PlaybackSession {
         UIApplication.shared.isIdleTimerDisabled = false
         nextLookup?.cancel()
         connectionCheck?.cancel()
-        if let account, model?.ownsSession(account.key, profileId: account.profileId) != true { return }
+        // Another account's profile now: this one's progress isn't theirs. (When the session only ended, it's kept
+        // for when the viewer signs in again.)
+        if let account, model?.stillHas(account) != true { return }
         if recovering {
             if unsyncedWatched > 0 { sync(closing: false) }
             return
@@ -657,10 +659,16 @@ final class PlaybackSession {
             && account != nil && (position > 0 || unsyncedWatched > 0 || resetToStart)
     }
 
+    private var isSignedIn: Bool {
+        guard let account, let model, case .signedIn = model.standing(of: account) else { return false }
+        return true
+    }
+
     private func sync(closing: Bool, revision: Int? = nil) {
         lastSync = Date()
-        // Keep accruing watched seconds offline. The final close persists the accumulated time.
-        guard !isPlaceholderClip, closing || NetworkStatus.shared.isOnline else { return }
+        // Keep accruing watched seconds offline, and once the session has ended. The final close persists the
+        // accumulated time.
+        guard !isPlaceholderClip, closing || (NetworkStatus.shared.isOnline && isSignedIn) else { return }
         let reset = closing && resetToStart
         guard let seed = request.seed, let videoId = request.videoId, let account,
               position > 0 || unsyncedWatched > 0 || reset else { return }

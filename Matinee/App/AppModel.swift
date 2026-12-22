@@ -367,9 +367,42 @@ final class AppModel {
     struct SyncAccount {
         let key: String
         let profileId: String?
+        /// The account behind the key, which stays the same when the viewer has to sign in again.
+        let owner: String
     }
 
-    var currentAccount: SyncAccount? { authKey.map { SyncAccount(key: $0, profileId: activeProfileId) } }
+    /// Whether a video's progress still belongs to a profile on this device, signed in or waiting for it.
+    func stillHas(_ account: SyncAccount) -> Bool {
+        if case .gone = standing(of: account) { return false }
+        return true
+    }
+
+    var currentAccount: SyncAccount? {
+        authKey.map { SyncAccount(key: $0, profileId: activeProfileId, owner: owner(of: activeProfile) ?? PendingClose.fingerprint($0)) }
+    }
+
+    /// The account a profile belongs to (its service and email), scrambled. Nil when the email isn't known.
+    private func owner(of profile: Profile?) -> String? {
+        guard let profile, let email = profile.email, !email.isEmpty else { return nil }
+        return PendingClose.fingerprint((profile.service ?? "stremio") + "|" + email.lowercased())
+    }
+
+    /// What became of the account a video was started with.
+    enum Standing {
+        /// Still signed in, under this session: the same one, or a newer one if the viewer signed in again.
+        case signedIn(SyncAccount)
+        /// Its session ended, and its profile waits for the viewer to sign in again.
+        case signedOut
+        /// The profile was removed, or belongs to another account now.
+        case gone
+    }
+
+    func standing(of account: SyncAccount) -> Standing {
+        if ownsSession(account.key, profileId: account.profileId) { return .signedIn(account) }
+        guard let profile = profiles.first(where: { $0.id == account.profileId }), owner(of: profile) == account.owner else { return .gone }
+        guard let key = profile.id == activeProfileId ? authKey : Keychain.get(profile.keychainAccount) else { return .signedOut }
+        return .signedIn(SyncAccount(key: key, profileId: profile.id, owner: account.owner))
+    }
 
     /// The device profile can stay the same through a sign-out and a replacement login.
     /// Check background saves against the original profile, even when another profile is open.
@@ -912,7 +945,8 @@ final class AppModel {
               UserDefaults.standard.bool(forKey: Pref.syncProgress) else { return }
         for close in PendingClose.read(profile).values {
             guard !submittingCloses.contains(close.revision) else { continue }
-            guard close.owner == PendingClose.fingerprint(account.key),
+            // (Older versions kept the session's own mark here.)
+            guard close.owner == account.owner || close.owner == PendingClose.fingerprint(account.key),
                   LocalResume.save(for: close.video, profile: profile)?.pendingRevision == close.revision else {
                 PendingClose.remove(profile, close.seed.id, close.revision)
                 continue
@@ -932,23 +966,33 @@ final class AppModel {
     /// `sampledAt` is when this progress was taken: it's what Stremio's "last watched" gets, however
     /// late the upload lands, so a delayed older save never looks newer than a later close.
     /// `resetToStart`: the viewer went back to the beginning and closed there; the old position is cleared.
-    func saveProgress(account: SyncAccount, seed: LibrarySeed, videoId: String, positionMs: UInt64, durationMs: UInt64,
+    /// When the session ended while the video played, the close waits on this device for the next sign-in.
+    func saveProgress(account original: SyncAccount, seed: LibrarySeed, videoId: String, positionMs: UInt64, durationMs: UInt64,
                       watchedMs: UInt64, closing: Bool, nextVideoId: String?, revision: Int, sampledAt: Date,
                       resetToStart: Bool = false) {
         guard UserDefaults.standard.bool(forKey: Pref.syncProgress) else { return }
-        guard ownsSession(account.key, profileId: account.profileId) else { return }
+        let account: SyncAccount
+        let signedIn: Bool
+        switch standing(of: original) {
+        case .signedIn(let now): account = now; signedIn = true
+        case .signedOut: account = original; signedIn = false
+        case .gone: return
+        }
         if closing, let profile = account.profileId {
             guard submittingCloses.insert(revision).inserted else { return }
             if PendingClose.read(profile)[seed.id]?.revision != revision {
-                PendingClose(owner: PendingClose.fingerprint(account.key), seed: seed, video: videoId,
+                PendingClose(owner: account.owner, seed: seed, video: videoId,
                              position: positionMs, duration: durationMs, watched: watchedMs,
                              next: nextVideoId, revision: revision, date: sampledAt, reset: resetToStart).store(profile)
             }
         }
-        if closing && !NetworkStatus.shared.isOnline && account.profileId != nil {
+        if !signedIn || (closing && !NetworkStatus.shared.isOnline && account.profileId != nil) {
             submittingCloses.remove(revision)
-            return // The connectivity observer or next launch replays the persisted close.
+            return // The connectivity observer, next launch or next sign-in replays the persisted close.
         }
+        // Written down until an upload arrives with it: what a failed save leaves, the next one takes along.
+        // (A close keeps its own watched time in PendingClose.)
+        if !closing { LocalResume.owe(watchedMs, for: videoId, profile: account.profileId) }
         enqueue(account: account, itemId: seed.id) { [weak self] key, profileId in
             guard let self else { return }
             defer { if closing { self.submittingCloses.remove(revision) } }
@@ -967,9 +1011,22 @@ final class AppModel {
             // What the last try was going to save: on a retry, finding exactly that on the server means
             // it landed and only its answer was lost.
             var expected: [String: Any]?
+            // The written-down watched time the last try took along, by video.
+            var owed: [String: UInt64] = [:]
             if closing, let profileId, let saved = PendingClose.read(profileId)[seed.id],
                saved.revision == revision, let data = saved.expected {
                 expected = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                owed = (expected?["owed"] as? [String: NSNumber])?.mapValues(\.uint64Value) ?? [:]
+            }
+            /// The written-down minutes of a video, once per try.
+            func takeOwed(_ video: String) -> UInt64 {
+                guard owed[video] == nil else { return 0 }
+                let ms = LocalResume.owed(for: video, profile: profileId)
+                owed[video] = ms
+                return ms
+            }
+            func settleOwed() {
+                for (video, ms) in owed { LocalResume.settle(ms, for: video, profile: profileId) }
             }
             while true {
                 guard self.ownsSession(key, profileId: profileId),
@@ -987,6 +1044,7 @@ final class AppModel {
                     // doesn't count either.
                     if let expected, ProgressRules.sameProgress(latest, as: expected) {
                         self.replaceLocal(latest, profileId: profileId)
+                        settleOwed()
                         confirmed()
                         return
                     }
@@ -997,11 +1055,13 @@ final class AppModel {
                     let dismissed = ProgressRules.dismissedAt(latest).map(ProgressRules.milliseconds)
                     if let server = ProgressRules.lastWatched(latest).map(ProgressRules.milliseconds), server > mine {
                         self.replaceLocal(latest, profileId: profileId)
+                        if !closing { LocalResume.settle(watchedMs, for: videoId, profile: profileId) }
                         confirmed()
                         return
                     }
                     if let dismissed, dismissed > mine {
                         self.replaceLocal(latest, profileId: profileId)
+                        if !closing { LocalResume.settle(watchedMs, for: videoId, profile: profileId) }
                         confirmed()
                         return
                     }
@@ -1009,6 +1069,7 @@ final class AppModel {
                     // two sessions' watched time both count (and a series still advances episode by episode).
                     // One that already landed (only its answer was lost) is never applied twice.
                     var base = latest
+                    owed = [:]
                     if closing, let profileId, let entry = PendingClose.read(profileId)[seed.id], entry.revision == revision {
                         var carried = entry.carried ?? []
                         if let landed = carried.lastIndex(where: { c in
@@ -1017,19 +1078,20 @@ final class AppModel {
                         }) { carried.removeFirst(landed + 1) }
                         for c in carried where dismissed.map({ ProgressRules.milliseconds(c.date) > $0 }) ?? true {
                             base = ProgressRules.apply(to: base, videoId: c.video, positionMs: c.position,
-                                                       durationMs: c.duration, watchedMs: c.watched, closing: true,
+                                                       durationMs: c.duration, watchedMs: c.watched &+ takeOwed(c.video), closing: true,
                                                        nextVideoId: c.next, watchedAt: c.date, resetToStart: c.reset)
                         }
                     }
                     // Applied on top of the latest copy, so a My List change made elsewhere survives.
                     let updated = ProgressRules.apply(to: base, videoId: videoId, positionMs: positionMs,
-                                                      durationMs: durationMs, watchedMs: watchedMs,
+                                                      durationMs: durationMs,
+                                                      watchedMs: (closing ? watchedMs : 0) &+ takeOwed(videoId),
                                                       closing: closing, nextVideoId: nextVideoId,
                                                       watchedAt: sampledAt, resetToStart: resetToStart)
                     if closing, let profileId {
                         guard var pending = PendingClose.read(profileId)[seed.id], pending.revision == revision,
                               LocalResume.save(for: videoId, profile: profileId)?.pendingRevision == revision else { return }
-                        pending.expected = try JSONSerialization.data(withJSONObject: ["state": updated["state"] ?? [:]])
+                        pending.expected = try JSONSerialization.data(withJSONObject: ["state": updated["state"] ?? [:], "owed": owed])
                         pending.store(profileId)
                     }
                     expected = updated
@@ -1037,6 +1099,7 @@ final class AppModel {
                     guard self.ownsSession(key, profileId: profileId) else { return }
                     self.confirm(updated)
                     self.replaceLocal(updated, profileId: profileId)
+                    settleOwed()
                     confirmed()
                     return
                 } catch {

@@ -294,6 +294,35 @@ enum LocalResume {
         return revision
     }
 
+    // MARK: Watched time still to be counted
+
+    /// Watched time no upload has arrived with yet, by profile and video. It goes along with the next upload of
+    /// the same video, so a movie watched to the end counts as watched even after a shaky connection.
+    private static let owedKey = "resume.owed.v1"
+
+    static func owed(for id: String, profile: String?) -> UInt64 {
+        let store = UserDefaults.standard.dictionary(forKey: owedKey) as? [String: Double] ?? [:]
+        return store[k(id, profile)].flatMap { UInt64(exactly: $0.rounded()) } ?? 0
+    }
+
+    static func owe(_ ms: UInt64, for id: String, profile: String?) {
+        guard ms > 0 else { return }
+        setOwed(owed(for: id, profile: profile) &+ ms, for: id, profile: profile)
+    }
+
+    /// An upload that carried this much reached the account.
+    static func settle(_ ms: UInt64, for id: String, profile: String?) {
+        let owed = owed(for: id, profile: profile)
+        if ms > 0, owed > 0 { setOwed(owed > ms ? owed - ms : 0, for: id, profile: profile) }
+    }
+
+    private static func setOwed(_ ms: UInt64, for id: String, profile: String?) {
+        var store = UserDefaults.standard.dictionary(forKey: owedKey) as? [String: Double] ?? [:]
+        store[k(id, profile)] = ms > 0 ? Double(ms) : nil
+        if store.count > limit { store = [k(id, profile): Double(ms)] }   // hundreds of titles never saved: start over
+        UserDefaults.standard.set(store, forKey: owedKey)
+    }
+
     /// Stremio confirmed an upload: the pending mark clears only if it was that revision or an older one.
     static func confirm(_ id: String, profile: String?, revision: Int) {
         var store = load()
@@ -308,10 +337,12 @@ enum LocalResume {
         save(for: id, profile: profile)?.isPending ?? false
     }
 
-    /// Forgets every resume point and pending mark for one profile.
+    /// Forgets every resume point, pending mark and uncounted minute for one profile.
     static func clear(profile: String?) {
         let prefix = (profile ?? "-") + "|"
         write(load().filter { !$0.key.hasPrefix(prefix) })
+        let owed = UserDefaults.standard.dictionary(forKey: owedKey) ?? [:]
+        if !owed.isEmpty { UserDefaults.standard.set(owed.filter { !$0.key.hasPrefix(prefix) }, forKey: owedKey) }
     }
 
     /// An episode renamed by its addon: the newer of its two saves (a finish counts) moves to the new
