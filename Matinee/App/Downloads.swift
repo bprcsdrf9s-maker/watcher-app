@@ -196,18 +196,29 @@ final class Downloads {
 
     // MARK: Looking up
 
-    /// A profile was deleted, or signed in to another account: its downloads go, files and all. (Left behind,
-    /// they'd belong to no profile, so no Downloads screen would show them and their space would never come back.)
+    /// A profile was deleted or signed out: its downloads go, files and all. The dialogs that lead here say so
+    /// first (`removalNote`).
     func removeAll(for profile: String) {
         for item in items where item.profileId == profile { remove(item) }
     }
 
-    /// At launch: deletes downloads left behind by a profile that no longer exists on this device (or by an
-    /// older version, which kept them with no profile after an account change). `profiles` must be the full
-    /// list: with none known, nothing is deleted.
-    func removeOrphans(keeping profiles: Set<String>) {
-        guard !profiles.isEmpty else { return }
-        for item in items where item.profileId.map({ !profiles.contains($0) }) ?? true { remove(item) }
+    /// The profile signed in to another account: its downloads stay on the device, but no longer belong to
+    /// anyone. Downloads lists them under "Remove unassigned downloads…".
+    func detachFiles(for profile: String) {
+        guard items.contains(where: { $0.profileId == profile }) else { return }
+        for i in items.indices where items[i].profileId == profile { items[i].profileId = nil }
+        save()
+    }
+
+    /// For the dialogs that remove a profile: what goes with it, " Its 3 downloads (4.2 GB) are deleted from
+    /// this device.", or nothing when it has none.
+    func removalNote(for profile: String?) -> String {
+        let mine = visibleItems(for: profile)
+        guard !mine.isEmpty else { return "" }
+        let bytes = mine.reduce(Int64(0)) { $0 + ($1.state == .done ? $1.receivedBytes : 0) }
+        let size = bytes > 0 ? " (\(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)))" : ""
+        return mine.count == 1 ? " Its download\(size) is deleted from this device."
+                               : " Its \(mine.count) downloads\(size) are deleted from this device."
     }
 
     func visibleItems(for profile: String?) -> [DownloadItem] {

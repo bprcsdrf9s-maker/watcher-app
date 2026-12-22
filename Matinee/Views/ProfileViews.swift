@@ -175,7 +175,8 @@ struct ProfileEditorView: View {
                     dismiss()
                 }
             } message: {
-                Text("This removes the profile from this device and signs it out. Its account and library aren't deleted.")
+                Text("This removes the profile from this device and signs it out. Its account and library aren't deleted."
+                     + Downloads.shared.removalNote(for: existing?.id))
             }
         }
         .onAppear {

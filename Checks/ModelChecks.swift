@@ -612,6 +612,13 @@ do {
           "repeats: and, numerals, accents")
     check(kept(movie("tt0000001", "Pinocchio"), movie("tt0000002", "Pinocchio")) == ["tt0000001", "tt0000002"],
           "repeats: two undated movies IMDb tells apart are both kept")
+    check(kept(movie("tt7711170", "Alone", "2020"), movie("tt10192566", "Alone", "2020"), movie("tmdb:1", "Alone", "2020"))
+          == ["tt7711170", "tt10192566"], "repeats: two movies of one name and year are both kept, a third listing isn't")
+    check(kept(movie("tmdb:1", "Alone", "2020"), movie("tt7711170", "Alone", "2020"), movie("tt10192566", "Alone", "2020"))
+          == ["tmdb:1", "tt10192566"], "repeats: an entry learns its IMDb id from the listing it stood for")
+    check(kept(movie("tt0133093", "The Matrix", "1999"),
+               movie("x:9", "The Matrix", "1998", poster: "https://images.metahub.space/poster/small/tt0133093/img")) == ["tt0133093"],
+          "repeats: one IMDb id is one movie, whatever year a list gives it")
     check(kept(movie("a", "Endgame IMAX", poster: "https://image.tmdb.org/t/p/w500/abcdef123456.jpg"),
                movie("b", "Avengers: Endgame", "2019", poster: "https://image.tmdb.org/t/p/w342/abcdef123456.jpg")) == ["a"]
           && kept(movie("a", "One", poster: "https://x.example/none.png"), movie("b", "Two", poster: "https://x.example/none.png")) == ["a", "b"],

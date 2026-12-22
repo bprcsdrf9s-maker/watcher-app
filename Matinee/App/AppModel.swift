@@ -156,9 +156,6 @@ final class AppModel {
         activeProfileId = ProfileStore.activeId.flatMap { id in profiles.contains { $0.id == id } ? id : nil }
             ?? profiles.first?.id
         loadActiveSession()
-        #if os(iOS)
-        Downloads.shared.removeOrphans(keeping: Set(profiles.map(\.id)))
-        #endif
         // Like the streaming apps: ask who's watching at launch once there's more than one profile.
         choosingProfile = profiles.count > 1 && !UserDefaults.standard.bool(forKey: Pref.remember)
     }
@@ -342,7 +339,7 @@ final class AppModel {
             LocalResume.clear(profile: profileId)
             PendingClose.clear(profileId)
             #if os(iOS)
-            Downloads.shared.removeAll(for: profileId)
+            Downloads.shared.detachFiles(for: profileId)
             EpisodeAlerts.clearHistory(for: profileId)
             #endif
             if profileId == activeProfileId { setLibrary([]) }

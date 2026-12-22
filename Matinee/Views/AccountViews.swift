@@ -304,9 +304,10 @@ struct SettingsView: View {
                             isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button("Sign Out", role: .destructive) { model.signOut() }
         } message: {
-            Text(model.usesWatcherAccount
-                 ? "Your Watcher account keeps your lists and progress; sign in again any time."
-                 : "The profile's Stremio library stays in its account; sign in again any time.")
+            Text((model.usesWatcherAccount
+                  ? "Your Watcher account keeps your lists and progress; sign in again any time."
+                  : "The profile's Stremio library stays in its account; sign in again any time.")
+                 + Downloads.shared.removalNote(for: model.activeProfileId))
         }
     }
 }
@@ -418,7 +419,8 @@ struct AdvancedSettingsView: View {
                 }
             }
         } message: {
-            Text("This permanently deletes the account, its My List, Continue Watching, progress and addons on every device. It can't be undone.")
+            Text("This permanently deletes the account, its My List, Continue Watching, progress and addons on every device. It can't be undone."
+                 + Downloads.shared.removalNote(for: model.activeProfileId))
         }
         .alert("Couldn't sign out other devices", isPresented: Binding(get: { signOutError != nil }, set: { if !$0 { signOutError = nil } })) {
             Button("OK", role: .cancel) {}

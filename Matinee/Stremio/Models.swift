@@ -773,7 +773,7 @@ struct WatcherEvent: Decodable {
 /// one (an IMDb id and a TMDB one), or once per file ("Step.Brothers.2008.UNRATED.2160p.UHD.BluRay…"), each
 /// spelled its own way ("Spider-Man: Brand New Day" and "Spider-Man Brand New Day", "Vol. 3" and "vol 3").
 struct TitleFilter {
-    private struct Seen { var year: Int?; let imdb: String? }
+    private struct Seen { var year: Int?; var imdb: String? }
     private var ids = Set<String>()
     private var titles: [String: [Seen]] = [:]
     private var artwork = Set<String>()
@@ -797,14 +797,15 @@ struct TitleFilter {
         let imdb = Self.imdbId(item.id) ?? Self.imdbId(item.poster?.absoluteString)
         var seen = titles[key] ?? []
         let match = seen.firstIndex { other in
-            // Two known years decide it: a remake has another year.
-            if let year, let theirs = other.year { return year == theirs }
-            // Otherwise the name does, unless IMDb says they're two different titles.
+            // Two IMDb ids decide it: two movies can share a name and even a year ("Alone", twice in 2020).
             if let imdb, let theirs = other.imdb { return imdb == theirs }
+            // Otherwise two known years do: a remake has another year.
+            if let year, let theirs = other.year { return year == theirs }
             return true
         }
         if let match {
             if seen[match].year == nil { seen[match].year = year }
+            if seen[match].imdb == nil { seen[match].imdb = imdb }
         } else {
             seen.append(Seen(year: year, imdb: imdb))
         }
