@@ -23,7 +23,8 @@ extension KeyedDecodingContainer {
 
     func flexibleInt(_ key: Key) -> Int? {
         if let i = try? decodeIfPresent(Int.self, forKey: key) { return i }
-        if let d = try? decodeIfPresent(Double.self, forKey: key) { return Int(d) }
+        // `Int(exactly:)`: a number too big for an Int is left out, where `Int(_:)` would crash the app.
+        if let d = try? decodeIfPresent(Double.self, forKey: key) { return Int(exactly: d.rounded(.towardZero)) }
         if let s = try? decodeIfPresent(String.self, forKey: key) { return Int(s) }
         return nil
     }

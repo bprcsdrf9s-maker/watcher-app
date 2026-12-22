@@ -266,6 +266,8 @@ enum ProgressRules {
         state["timeOffset"] = timeOffset
         state["duration"] = duration
         item["state"] = state
+        // A title taken out of My List is back in Continue Watching once it's watched again (as in stremio-core).
+        if (item["removed"] as? Bool) == true { item["temp"] = true }
         item["_mtime"] = ISODate.string(now)
         return item
     }

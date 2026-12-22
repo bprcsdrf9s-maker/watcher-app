@@ -186,6 +186,20 @@ do {
                               "state": ["video_id": "tt3:1:4", "timeOffset": 1_200_000, "duration": 2_600_000,
                                         "lastWatched": iso(now)]]
     let entry = LibraryEntry(raw)!
+    // Watching a title again after taking it out of My List: back in Continue Watching, still not in My List.
+    let gone = ProgressRules.setInLibrary(raw, false)
+    let again = LibraryEntry(ProgressRules.apply(to: gone, videoId: "tt3:1:4", positionMs: 600_000, durationMs: 2_600_000,
+                                                 watchedMs: 15_000, closing: false, nextVideoId: nil))!
+    check(!LibraryEntry(gone)!.isInContinueWatching && again.isInContinueWatching && !again.isInLibrary,
+          "removed from My List, then watched: in Continue Watching")
+    let saved = LibraryEntry(ProgressRules.apply(to: raw, videoId: "tt3:1:4", positionMs: 600_000, durationMs: 2_600_000,
+                                                 watchedMs: 15_000, closing: false, nextVideoId: nil))!
+    check(saved.isInContinueWatching && saved.isInLibrary, "a saved title stays in My List while it's watched")
+    // Numbers no season or episode can have: the video keeps its place in the list, without them.
+    let wild = meta(["id": "tt9", "type": "series", "name": "Wild",
+                     "videos": [["id": "a", "season": 1e300, "episode": -1e30], ["id": "b", "season": 2.0, "episode": "3"]]])
+    check(wild.videos.count == 2 && wild.videos.last?.season == 2 && wild.videos.last?.episode == 3,
+          "a number too big for the app is left out")
     let bare = meta(["id": "tt3", "type": "series", "name": "Series", "description": "Has a summary"])
     let requested = bare.mainRequest(entry: entry)
     check(requested == "tt3:1:4", "asks for the saved episode")
@@ -359,6 +373,19 @@ do {
     check(cropped.heightClass == 2160, "a cropped 3840x1600 film is 4K")
     let clip = ProbedFile(container: mp4, duration: 29, size: 2_000_000, video: video("h264", "avc1", w: 1280, h: 720), audio: [aac])
     check(clip.isPlaceholderClip(isTitle: true, isLive: false), "a 29-second clip is the debrid placeholder")
+
+    // A stream that wasn't ready is asked again a few minutes later; a file that was read stays known.
+    check(ProbeOutcome.file(hvc1).goodFor == .infinity && ProbeOutcome.file(clip).goodFor < 600
+          && ProbeOutcome.unplayable.goodFor < 600 && ProbeOutcome.busy.goodFor < 600, "only a real file is remembered for good")
+
+    // Subtitles on: Apple's player only keeps a file that has them itself, or that only it can show.
+    var spanish = hvc1, english = hvc1, alone = p5mp4
+    spanish.subtitles = ["spa"]; english.subtitles = ["spa", "eng"]; alone.subtitles = []
+    check(!hvc1.appleSuitsSubtitles(languages: "en,eng", hardwareAV1: true)
+          && !spanish.appleSuitsSubtitles(languages: "en,eng", hardwareAV1: true), "subtitles from an addon: the Universal Engine")
+    check(english.appleSuitsSubtitles(languages: "en,eng", hardwareAV1: true)
+          && spanish.appleSuitsSubtitles(languages: "es", hardwareAV1: true), "the file's own subtitles: Apple's player")
+    check(alone.appleSuitsSubtitles(languages: "en,eng", hardwareAV1: true), "a picture only Apple's player shows stays there")
 
     // Ranking: what the file is beats what it says.
     let claims4K = stream("Torrentio\n4K HDR10 Remux TrueHD Atmos 7.1", "https://a.example/1.mkv", file: "Movie.2160p.Remux.mkv")
