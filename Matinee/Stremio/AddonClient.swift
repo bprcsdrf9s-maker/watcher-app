@@ -33,10 +33,13 @@ enum AddonClient {
         return URL(string: transport.replacingCharacters(in: range, with: path))
     }
 
+    /// The addon answered with an error page.
+    struct Refusal: Error { let status: Int }
+
     static func fetch<T: Decodable>(_ type: T.Type, from url: URL) async throws -> T {
         let (data, response) = try await session.data(from: url)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            throw URLError(.badServerResponse)
+            throw Refusal(status: http.statusCode)
         }
         return try JSONDecoder().decode(T.self, from: data)
     }
@@ -49,22 +52,18 @@ enum AddonClient {
         MetaItem.unique(try await entries(addon, catalog, extra: extra))
     }
 
-    /// The next titles of a catalog the viewer is scrolling through, and where that leaves the pager. A page
-    /// with nothing but repeats is passed over, a few at most.
-    static func nextPage(_ addon: AddonDescriptor, _ catalog: ManifestCatalog, genre: String?,
-                         after pager: CatalogPager) async -> (titles: [MetaItem], pager: CatalogPager, ended: Bool) {
-        var pager = pager
-        for _ in 0..<8 {
-            var extra: [(String, String)] = []
-            if let genre { extra.append(("genre", genre)) }
-            if pager.skip > 0 {
-                guard catalog.supportsSkip else { return ([], pager, true) }
-                extra.append(("skip", String(pager.skip)))
-            }
-            let page = pager.add((try? await entries(addon, catalog, extra: extra)) ?? [])
-            if page.ended || !page.titles.isEmpty || Task.isCancelled { return (page.titles, pager, page.ended) }
+    /// A catalog's entries after the first `skip`, repeats included, for a list that grows as it's scrolled
+    /// (`PagedList`). Nil past its end. A page that didn't arrive throws.
+    static func page(_ addon: AddonDescriptor, _ catalog: ManifestCatalog, genre: String?, skip: Int) async throws -> [MetaItem]? {
+        var extra: [(String, String)] = []
+        if let genre { extra.append(("genre", genre)) }
+        if skip > 0 {
+            guard catalog.supportsSkip else { return nil }
+            extra.append(("skip", String(skip)))
         }
-        return ([], pager, true)
+        do { return try await entries(addon, catalog, extra: extra) }
+        // Some addons say "not found" for the page after the last one.
+        catch let refusal as Refusal where skip > 0 && refusal.status == 404 { return nil }
     }
 
     /// Everything the addon sent, repeats included.

@@ -46,7 +46,8 @@ enum TMDB {
 
     enum Failure: Error { case http(Int) }
 
-    private static func get<T: Decodable>(_ path: String, _ query: [String: String] = [:]) async throws -> T {
+    /// `fresh`: not from this device's own cache of web answers.
+    private static func get<T: Decodable>(_ path: String, _ query: [String: String] = [:], fresh: Bool = false) async throws -> T {
         // An id with a character a URL can't hold fails this lookup instead of the app.
         guard var parts = URLComponents(string: proxyBase + path) else { throw URLError(.badURL) }
         let items = query.map { URLQueryItem(name: $0.key, value: $0.value) }
@@ -54,6 +55,7 @@ enum TMDB {
         guard let url = parts.url else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
+        if fresh { request.cachePolicy = .reloadIgnoringLocalCacheData }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -61,7 +63,7 @@ enum TMDB {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    // MARK: IMDb ↔ TMDB ids, cached for good since they never change
+    // MARK: IMDb ↔ TMDB ids. A match never changes, so it's kept for good
 
     private static let tmdbForImdb = IdMap("tmdb.byImdb")
     private static let imdbForTmdb = IdMap("tmdb.toImdb")
@@ -72,6 +74,9 @@ enum TMDB {
         private let key: String
         private let lock = NSLock()
         private var map: [String: String]?
+        /// Titles with no match, and when that was the answer. A new release often gets its match days after it
+        /// comes out, so this is only remembered for an hour, and never saved.
+        private var unmatched: [String: Date] = [:]
         private var savePending = false
         private static let limit = 4000
 
@@ -79,6 +84,15 @@ enum TMDB {
 
         subscript(id: String) -> String? {
             lock.withLock { loaded()[id] }
+        }
+
+        /// There was no match when this was asked, less than an hour ago.
+        func hasNoMatch(_ id: String) -> Bool {
+            lock.withLock { unmatched[id].map { Date().timeIntervalSince($0) < 3600 } ?? false }
+        }
+
+        func setNoMatch(_ id: String) {
+            lock.withLock { unmatched[id] = Date() }
         }
 
         func set(_ id: String, _ value: String) {
@@ -101,7 +115,8 @@ enum TMDB {
         /// Call with the lock held.
         private func loaded() -> [String: String] {
             if let map { return map }
-            let stored = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+            // (Older versions also saved "none", for good.)
+            let stored = (UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]).filter { $0.value != "none" }
             map = stored
             return stored
         }
@@ -117,12 +132,18 @@ enum TMDB {
 
     /// "movie:603" or "tv:1396" for an IMDb id.
     static func tmdbId(imdb: String, type: String) async -> (kind: String, id: Int)? {
+        try? await match(imdb: imdb, type: type)
+    }
+
+    /// The same, but it throws when TMDB can't be asked, which isn't the same as having no match.
+    private static func match(imdb: String, type: String) async throws -> (kind: String, id: Int)? {
         if let hit = tmdbForImdb[imdb] {
             let parts = hit.split(separator: ":")
             if parts.count == 2, let n = Int(parts[1]) { return (String(parts[0]), n) }
             return nil
         }
-        guard let found: FindResult = try? await get("/find/\(imdb)", ["external_source": "imdb_id"]) else { return nil }
+        if tmdbForImdb.hasNoMatch(imdb) { return nil }
+        let found: FindResult = try await get("/find/\(imdb)", ["external_source": "imdb_id"], fresh: true)
         let pick: (String, Item)?
         if type == "series" {
             pick = found.tvResults.first.map { ("tv", $0) } ?? found.movieResults.first.map { ("movie", $0) }
@@ -130,7 +151,7 @@ enum TMDB {
             pick = found.movieResults.first.map { ("movie", $0) } ?? found.tvResults.first.map { ("tv", $0) }
         }
         guard let (kind, item) = pick else {
-            tmdbForImdb.set(imdb, "none")
+            tmdbForImdb.setNoMatch(imdb)
             return nil
         }
         tmdbForImdb.set(imdb, "\(kind):\(item.id)")
@@ -139,10 +160,14 @@ enum TMDB {
 
     static func imdbId(kind: String, id: Int) async -> String? {
         let key = "\(kind):\(id)"
-        if let hit = imdbForTmdb[key] { return hit == "none" ? nil : hit }
-        guard let ids: ExternalIds = try? await get("/\(kind)/\(id)/external_ids") else { return nil }
-        let imdb = ids.imdbId.flatMap { $0.hasPrefix("tt") ? $0 : nil }
-        imdbForTmdb.set(key, imdb ?? "none")
+        if let hit = imdbForTmdb[key] { return hit }
+        guard !imdbForTmdb.hasNoMatch(key),
+              let ids: ExternalIds = try? await get("/\(kind)/\(id)/external_ids", fresh: true) else { return nil }
+        guard let imdb = ids.imdbId, imdb.hasPrefix("tt") else {
+            imdbForTmdb.setNoMatch(key)
+            return nil
+        }
+        imdbForTmdb.set(key, imdb)
         return imdb
     }
 
@@ -177,28 +202,30 @@ enum TMDB {
         let results: [Video]
     }
 
-    /// The US age rating ("PG-13", "TV-MA") for an IMDb title, or nil when TMDB has none.
-    static func certification(imdb: String, type: String) async -> String? {
-        guard let (kind, id) = await tmdbId(imdb: imdb, type: type) else { return nil }
+    /// The US age rating ("PG-13", "TV-MA") for an IMDb title, or nil when TMDB has none. Throws when it can't
+    /// be asked.
+    static func certification(imdb: String, type: String) async throws -> String? {
+        guard let (kind, id) = try await match(imdb: imdb, type: type) else { return nil }
         if kind == "movie" {
-            guard let answer: ReleaseDates = try? await get("/movie/\(id)/release_dates"),
-                  let us = answer.results.first(where: { $0.country == "US" }) else { return nil }
+            let answer: ReleaseDates = try await get("/movie/\(id)/release_dates")
+            guard let us = answer.results.first(where: { $0.country == "US" }) else { return nil }
             // Theatrical first, then digital, physical, TV, premiere, limited.
             let order = [3, 4, 5, 6, 1, 2]
             let rated = us.dates.filter { !($0.certification ?? "").trimmingCharacters(in: .whitespaces).isEmpty }
             let best = rated.min { (order.firstIndex(of: $0.type ?? 0) ?? 9) < (order.firstIndex(of: $1.type ?? 0) ?? 9) }
             return best?.certification?.trimmingCharacters(in: .whitespaces)
         }
-        guard let answer: ContentRatings = try? await get("/tv/\(id)/content_ratings"),
-              let rating = answer.results.first(where: { $0.country == "US" })?.rating?
+        let answer: ContentRatings = try await get("/tv/\(id)/content_ratings")
+        guard let rating = answer.results.first(where: { $0.country == "US" })?.rating?
                 .trimmingCharacters(in: .whitespaces), !rating.isEmpty else { return nil }
         return rating
     }
 
     /// A YouTube trailer for an IMDb title: an official English trailer first, then any trailer, then a teaser.
-    static func trailer(imdb: String, type: String) async -> String? {
-        guard let (kind, id) = await tmdbId(imdb: imdb, type: type),
-              let answer: Videos = try? await get("/\(kind)/\(id)/videos") else { return nil }
+    /// Nil when TMDB has none; throws when it can't be asked.
+    static func trailer(imdb: String, type: String) async throws -> String? {
+        guard let (kind, id) = try await match(imdb: imdb, type: type) else { return nil }
+        let answer: Videos = try await get("/\(kind)/\(id)/videos")
         let youtube = answer.results.filter { $0.site == "YouTube" && MetaItem.isYouTubeId($0.key) }
         func score(_ v: Videos.Video) -> Int {
             var s = 0
@@ -323,7 +350,11 @@ final class RecommendationsModel {
     private(set) var hiddenGems: [MetaItem] = []
     private(set) var becauseYouWatched: [Row] = []
     private(set) var loading = false
+    /// Nothing could be reached the last time: the rows are older ones, or none.
+    private(set) var unanswered = false
     @ObservationIgnored private var loadedKey = ""
+    /// Goes up with every load, so only the newest one's rows are shown.
+    @ObservationIgnored private var generation = 0
 
     /// Rows in display order, after Continue Watching.
     var leadingRows: [Row] {
@@ -349,16 +380,21 @@ final class RecommendationsModel {
         }
     }
 
-    func loadCharts(profile: String?) async {
+    /// Returns whether both answered. One that didn't keeps the titles it had.
+    @discardableResult
+    func loadCharts(profile: String?) async -> Bool {
         async let films = TMDB.chart("movie")
         async let series = TMDB.chart("tv")
         let ranked = await (films, series)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return false }
         let excluded = NotInterested.ids(profile: profile)
-        charts = [
-            Row(id: "top-films", title: "Top 10 Movies Today", items: ranked.0.filter { !excluded.contains($0.id) }),
-            Row(id: "top-series", title: "Top 10 Shows Today", items: ranked.1.filter { !excluded.contains($0.id) })
-        ].filter { !$0.items.isEmpty }
+        func row(_ id: String, _ title: String, _ new: [MetaItem]) -> Row {
+            let items = new.isEmpty ? charts.first { $0.id == id }?.items ?? [] : new
+            return Row(id: id, title: title, items: items.filter { !excluded.contains($0.id) })
+        }
+        charts = [row("top-films", "Top 10 Movies Today", ranked.0), row("top-series", "Top 10 Shows Today", ranked.1)]
+            .filter { !$0.items.isEmpty }
+        return !ranked.0.isEmpty && !ranked.1.isEmpty
     }
 
     /// A title for the big banner at the top of Home.
@@ -367,13 +403,17 @@ final class RecommendationsModel {
     }
 
     /// `allRows` also looks up New for You, Hidden Gems and a second Because You Watched, which the simple Home
-    /// leaves out.
-    func load(library: [LibraryEntry], profileId: String?, allRows: Bool, force: Bool = false) async {
+    /// leaves out. When nothing can be reached, what's showing stays. Returns whether it was answered.
+    @discardableResult
+    func load(library: [LibraryEntry], profileId: String?, allRows: Bool, force: Bool = false) async -> Bool {
         let seeds = TasteRecommender.seeds(from: library)
         let key = (profileId ?? "") + "|" + seeds.map(\.0.id).joined(separator: ",") + "|" + (TMDB.isConfigured ? "t" : "") + (allRows ? "a" : "")
-        guard force || key != loadedKey else { return }
+        guard force || key != loadedKey else { return true }
         loadedKey = key
-        loading = recommended.isEmpty && trending.isEmpty
+        generation += 1
+        let mine = generation
+        // (Trying again by itself after a failure doesn't bring the placeholders back.)
+        loading = recommended.isEmpty && trending.isEmpty && (force || !unanswered)
 
         // Titles this profile marked Not Interested never come back, and nudge its taste away from them.
         let dismissed = NotInterested.entries(profile: profileId)
@@ -447,21 +487,23 @@ final class RecommendationsModel {
         }
         trend = Array(trend.filter { !known.contains($0.id) }.prefix(20))
 
-        // A profile switch while this was loading makes these results stale.
-        guard key == loadedKey else { return }
-        // Home was left before this finished (its .task was cancelled, so lookups came back empty):
-        // keep what's showing and load again when Home comes back.
-        if Task.isCancelled {
+        // A newer load, for what changed while this one ran, is on its way.
+        guard mine == generation else { return true }
+        loading = false
+        // Home was left before this finished (its .task was cancelled, so lookups came back empty), or nothing
+        // answered: keep what's showing, and load again when Home comes back or the connection does.
+        if Task.isCancelled || (movies.isEmpty && shows.isEmpty) {
             loadedKey = ""
-            loading = false
-            return
+            unanswered = !Task.isCancelled
+            return false
         }
+        unanswered = false
         recommended = rec
         trending = trend
         newForYou = fresh
         hiddenGems = gems
         becauseYouWatched = because
-        loading = false
+        return true
     }
 
     /// "Not Interested": saved for this profile and taken out of every row right away.

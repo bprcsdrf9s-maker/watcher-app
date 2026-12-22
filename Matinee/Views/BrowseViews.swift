@@ -79,7 +79,9 @@ struct SearchView: View {
         .background(Theme.background)
         .navigationTitle("Search")
         .navigationBarTitleDisplayMode(.large)
-        .task(id: model.activeProfileId) { await popular.loadCharts(profile: model.activeProfileId) }
+        .task(id: "\(model.activeProfileId ?? "")|\(Connectivity.shared.offline)") {
+            await untilAnswered { await popular.loadCharts(profile: model.activeProfileId) }
+        }
         .task(id: trimmed) {
             let q = trimmed
             // Clearing the box drops the old results, so the suggestions come back.
@@ -219,15 +221,8 @@ struct CatalogGridView: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.sizing) private var sizing
-    @State private var items: [MetaItem] = []
-    @State private var loadingMore = false
-    @State private var reachedEnd = false
-    /// Where in the catalog the next page starts, and the titles already shown.
-    @State private var pager = CatalogPager()
-    @State private var loadedKey: String?
+    @State private var list = PagedList()
     @State private var genre: String?
-    /// Bumped on every reload so pages from an earlier genre choice are dropped.
-    @State private var generation = 0
     @State private var showGenres = false
 
     private let allGenres = "All genres"
@@ -253,6 +248,7 @@ struct CatalogGridView: View {
             }
 
             let sports = source?.1.isSports == true
+            let items = list.items
             let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: sizing.regular ? 2 : 1)
             LazyVGrid(columns: sports ? columns : posterColumns(for: items, sizing: sizing), spacing: 10) {
                 ForEach(items) { meta in
@@ -269,19 +265,23 @@ struct CatalogGridView: View {
                     .buttonStyle(.plain)
                     .titlePreviewMenu(meta, model: model)
                     .onAppear {
-                        if meta == items.last { Task { await loadMore() } }
+                        if meta == items.last { Task { await list.loadMore() } }
                     }
                 }
             }
             .padding(.horizontal, sizing.hPad)
 
-            if loadingMore && items.isEmpty {
+            if list.loading && items.isEmpty {
                 ShimmerGrid(columns: source?.1.isSports == true
                             ? Array(repeating: GridItem(.flexible(), spacing: 12), count: sizing.regular ? 2 : 1)
                             : posterColumns(for: [], sizing: sizing),
                             count: 9, aspect: source?.1.isSports == true ? 16.0 / 9.0 : 2.0 / 3.0)
                     .padding(.horizontal, sizing.hPad)
-            } else if loadingMore { ProgressView().padding(30) }
+            } else if list.loading {
+                ProgressView().padding(30)
+            } else if list.failed {
+                ListProblem(list: list)
+            }
         }
         .background(Theme.background)
         .navigationTitle(title)
@@ -292,32 +292,9 @@ struct CatalogGridView: View {
             }
         }
         .task(id: genre) {
-            // Coming back to the page keeps what's on screen; only a new genre (or a page that never
-            // finished loading) starts over.
-            let key = genre ?? ""
-            guard key != loadedKey || items.isEmpty else { return }
-            loadedKey = key
-            generation += 1
-            items = []
-            pager = CatalogPager()
-            reachedEnd = false
-            loadingMore = false
-            await loadMore()
+            guard case let (addon, catalog)? = source else { return }
+            let genre = genre
+            await list.show(genre ?? "") { try await AddonClient.page(addon, catalog, genre: genre, skip: $0) }
         }
-    }
-
-    private func loadMore() async {
-        guard !loadingMore, !reachedEnd, case let (addon, cat)? = source else { return }
-        loadingMore = true
-        let gen = generation
-        // A page for an earlier genre choice doesn't clear the spinner of the one loading now.
-        defer { if gen == generation { loadingMore = false } }
-        let page = await AddonClient.nextPage(addon, cat, genre: genre, after: pager)
-        guard gen == generation else { return }
-        // Left the page mid-load: not "the end" of the catalog.
-        if Task.isCancelled { if items.isEmpty { loadedKey = nil }; return }
-        pager = page.pager
-        if page.ended { reachedEnd = true }
-        items.append(contentsOf: page.titles)
     }
 }

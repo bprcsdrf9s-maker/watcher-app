@@ -92,6 +92,8 @@ struct PersonView: View {
 
     @State private var film: Filmography?
     @State private var loaded = false
+    /// It couldn't be looked up just now.
+    @State private var failed = false
     @State private var showFullBio = false
     @State private var section: CreditTab = .acting
 
@@ -109,6 +111,10 @@ struct PersonView: View {
                         }
                     }
                     credits(film)
+                } else if failed {
+                    EmptyStateView(symbol: "wifi.exclamationmark", title: "Couldn't load",
+                                   message: "Check your connection and try again.",
+                                   actionTitle: "Try Again") { Task { await load() } }
                 } else if loaded {
                     Label("Couldn't find this person's movies and shows.", systemImage: "person.crop.circle.badge.questionmark")
                         .foregroundStyle(.secondary)
@@ -125,12 +131,20 @@ struct PersonView: View {
         .background(Theme.background)
         .navigationTitle(film?.bio.name.isEmpty == false ? film!.bio.name : person.name)
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            guard !loaded else { return }
-            film = await People.shared.filmography(for: person)
+        .task(id: Connectivity.shared.offline) { await load() }
+    }
+
+    private func load() async {
+        guard !loaded else { return }
+        failed = false
+        do {
+            film = try await People.shared.filmography(for: person)
             if let film, film.acting.isEmpty, !film.directing.isEmpty { section = .directing }
             if person.isDirector, let film, !film.directing.isEmpty { section = .directing }
             loaded = true
+        } catch {
+            // (Left mid-load: it loads when the page is back.)
+            if !Task.isCancelled { failed = true }
         }
     }
 

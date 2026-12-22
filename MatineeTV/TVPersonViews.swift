@@ -96,6 +96,8 @@ struct TVPersonView: View {
 
     @State private var film: Filmography?
     @State private var loaded = false
+    /// It couldn't be looked up just now.
+    @State private var failed = false
     @State private var showBio = false
 
     var body: some View {
@@ -112,6 +114,11 @@ struct TVPersonView: View {
                     if !film.directing.isEmpty {
                         TVPosterRow(title: "Directing · \(film.directing.count)", items: film.directing.map(\.meta))
                     }
+                } else if failed {
+                    EmptyStateView(symbol: "wifi.exclamationmark", title: "Couldn't load",
+                                   message: "Check your connection and try again.",
+                                   actionTitle: "Try Again") { Task { await load() } }
+                        .focusSection()
                 } else if loaded {
                     Label("Couldn't find this person's movies and shows.", systemImage: "person.crop.circle.badge.questionmark")
                         .foregroundStyle(.secondary)
@@ -122,10 +129,18 @@ struct TVPersonView: View {
             .padding(.bottom, 80)
         }
         .background { TVBackdrop(meta: film?.knownFor.first?.meta, dim: 0.75) }
-        .task {
-            guard !loaded else { return }
-            film = await People.shared.filmography(for: person)
+        .task(id: Connectivity.shared.offline) { await load() }
+    }
+
+    private func load() async {
+        guard !loaded else { return }
+        failed = false
+        do {
+            film = try await People.shared.filmography(for: person)
             loaded = true
+        } catch {
+            // (Left mid-load: it loads when the page is back.)
+            if !Task.isCancelled { failed = true }
         }
     }
 

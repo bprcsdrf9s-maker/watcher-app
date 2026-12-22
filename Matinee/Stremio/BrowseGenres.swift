@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 
 /// The genres in the Search tab's drop-down. The names are the ones Cinemeta files titles under.
 enum BrowseGenre: String, CaseIterable, Identifiable, Hashable {
@@ -58,48 +57,21 @@ enum BrowseGenre: String, CaseIterable, Identifiable, Hashable {
 
 /// One genre's popular movies and shows, each its own list that grows as it's scrolled.
 @MainActor
-@Observable
 final class GenreListModel {
-    struct List {
-        var items: [MetaItem] = []
-        var loading = false
-        var ended = false
-        fileprivate var pager = CatalogPager()
+    let genre: BrowseGenre
+    private let lists: [String: PagedList]
+
+    init(_ genre: BrowseGenre) {
+        self.genre = genre
+        lists = Dictionary(uniqueKeysWithValues: genre.types.map { ($0, PagedList()) })
     }
 
-    let genre: BrowseGenre
-    private var lists: [String: List] = [:]
-
-    init(_ genre: BrowseGenre) { self.genre = genre }
-
     /// `type` is "movie" or "series".
-    func list(_ type: String) -> List { lists[type] ?? List() }
+    func list(_ type: String) -> PagedList { lists[type] ?? PagedList() }
 
     /// The first page, unless it's here already (coming back to the page keeps what's on screen).
     func start(_ type: String) async {
-        if list(type).items.isEmpty { await load(type, again: true) }
-    }
-
-    func loadMore(_ type: String) async { await load(type, again: false) }
-
-    private func load(_ type: String, again: Bool) async {
-        var now = list(type)
-        guard !now.loading else { return }
-        if again { now = List() }
-        guard !now.ended else { return }
-        now.loading = true
-        lists[type] = now
-        // A page of nothing but repeats is passed over, a few at most.
-        for _ in 0..<4 {
-            let page = await Cinemeta.catalog(type: type, id: "top", genre: genre.rawValue, skip: now.pager.skip)
-            // Left the page mid-load: not the end of the list. It loads when the page comes back.
-            if Task.isCancelled { break }
-            let next = now.pager.add(page)
-            now.items += next.titles
-            now.ended = next.ended
-            if next.ended || !next.titles.isEmpty { break }
-        }
-        now.loading = false
-        lists[type] = now
+        let name = genre.rawValue
+        await list(type).show(type) { try await Cinemeta.page(type: type, id: "top", genre: name, skip: $0) }
     }
 }

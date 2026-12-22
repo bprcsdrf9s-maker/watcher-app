@@ -101,8 +101,15 @@ struct TVHomeView: View {
                 if home.loading || recs.loading {
                     WatcherPlaceholders(width: TVSize.posterWidth)
                 } else if home.rows.isEmpty && model.continueWatching.isEmpty && recs.leadingRows.isEmpty && recs.trailingRows(trendingToo: true).isEmpty && recs.charts.isEmpty && model.savedLibrary.isEmpty && model.sportsCatalogs.isEmpty {
-                    if let error = model.errorMessage {
-                        EmptyStateView(symbol: "wifi.exclamationmark", title: "Couldn't load", message: error)
+                    if Connectivity.shared.offline || model.errorMessage != nil || home.failures > 0 || recs.unanswered {
+                        let offline = Connectivity.shared.offline
+                        EmptyStateView(symbol: offline ? "wifi.slash" : "wifi.exclamationmark",
+                                       title: offline ? "You're offline" : "Couldn't load",
+                                       message: offline ? "Watcher will load as soon as you're connected."
+                                           : model.errorMessage ?? "Check your connection and try again.",
+                                       actionTitle: "Try Again") { Task { await reload() } }
+                            .frame(maxWidth: .infinity)
+                            .focusSection()
                     } else if !model.addons.isEmpty {
                         EmptyStateView(symbol: "square.stack.3d.up.slash", title: "No catalogs",
                                        message: "None of your addons have catalogs. Add Cinemeta from Watcher on your phone (Profile → Advanced → Add-ons).")
@@ -113,7 +120,9 @@ struct TVHomeView: View {
         }
         .focusScope(homeScope)
         .background { TVBackdrop(meta: hero, drifts: true) }
-        .task(id: model.activeProfileId) { await recs.loadCharts(profile: model.activeProfileId) }
+        .task(id: chartsKey) {
+            await untilAnswered { await recs.loadCharts(profile: model.activeProfileId) }
+        }
         .task(id: model.sportsCatalogs.map { $0.addon.transportUrl + $0.catalog.id }.joined() + "\(liveRefresh)") {
             // "Live Now" from your sports addons, refreshed every two minutes while Home can be seen. Empty
             // or offline lists fall through to the next one that has games, a few at a time.
@@ -124,13 +133,19 @@ struct TVHomeView: View {
                 do { try await Task.sleep(for: .seconds(120)) } catch { return }
             }
         }
-        .task(id: model.addons.map(\.transportUrl)) {
-            await home.load(model.boardCatalogs)
-            if hero == nil { hero = firstShown(home.rows.first?.items ?? []) }
+        .task(id: boardsKey) {
+            await untilAnswered {
+                let done = await home.load(model.boardCatalogs)
+                if hero == nil { hero = firstShown(home.rows.first?.items ?? []) }
+                return done
+            }
         }
-        .task(id: "\(model.activeProfileId ?? "")|\(model.library.count)|\(allRows)") {
-            await recs.load(library: model.library, profileId: model.activeProfileId, allRows: allRows)
-            if focused == nil, let pick = recs.heroCandidates.randomElement() { hero = pick }
+        .task(id: suggestionsKey) {
+            await untilAnswered {
+                let done = await recs.load(library: model.library, profileId: model.activeProfileId, allRows: allRows)
+                if focused == nil, let pick = recs.heroCandidates.randomElement() { hero = pick }
+                return done
+            }
         }
         .task(id: hero?.id) {
             if let hero { await ContentRatings.shared.load(hero) }
@@ -154,6 +169,20 @@ struct TVHomeView: View {
                 hero = recs.heroCandidates.first ?? model.continueWatching.first?.asMeta ?? firstShown(home.rows.first?.items ?? [])
             }
         }
+    }
+
+    // What each part of Home was loaded for. Coming back online is part of it, so whatever couldn't be loaded
+    // is asked for again at once.
+    private var chartsKey: String { "\(model.activeProfileId ?? "")|\(Connectivity.shared.offline)" }
+    private var boardsKey: [String] { model.addons.map(\.transportUrl) + ["\(Connectivity.shared.offline)"] }
+    private var suggestionsKey: String { "\(chartsKey)|\(model.library.count)|\(allRows)" }
+
+    private func reload() async {
+        await model.refresh()
+        async let a = home.load(model.boardCatalogs, force: true)
+        async let b = recs.load(library: model.library, profileId: model.activeProfileId, allRows: allRows, force: true)
+        async let c = recs.loadCharts(profile: model.activeProfileId)
+        _ = await (a, b, c)
     }
 
     // MARK: Focused title

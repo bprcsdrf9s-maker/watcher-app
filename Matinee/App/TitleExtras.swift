@@ -35,8 +35,10 @@ final class ContentRatings {
     func load(_ meta: MetaItem) async {
         guard let k = Self.key(meta), ratings[k] == nil, !missing.contains(k), !inFlight.contains(k) else { return }
         inFlight.insert(k)
-        let found = await TMDB.certification(imdb: k, type: meta.type)
-        inFlight.remove(k)
+        defer { inFlight.remove(k) }
+        let found: String?
+        // No answer (no connection, say) isn't "no rating": it's asked for again the next time the title is shown.
+        do { found = try await TMDB.certification(imdb: k, type: meta.type) } catch { return }
         guard let found, !found.isEmpty, found.count <= 8 else { missing.insert(k); return }
         ratings[k] = found
         if ratings.count > Self.limit { ratings = [k: found] }

@@ -97,6 +97,10 @@ struct HomeView: View {
                     } else if let error = model.errorMessage {
                         EmptyStateView(symbol: "wifi.exclamationmark", title: "Couldn't load", message: error,
                                        actionTitle: "Try Again") { Task { await reload() } }
+                    } else if home.failures > 0 || recs.unanswered {
+                        EmptyStateView(symbol: "wifi.exclamationmark", title: "Couldn't load",
+                                       message: "Check your connection and try again.",
+                                       actionTitle: "Try Again") { Task { await reload() } }
                     } else if !model.addons.isEmpty {
                         EmptyStateView(symbol: "square.stack.3d.up.slash", title: "No catalogs",
                                        message: "Add a catalog in Profile → Advanced → Add-ons to see more titles.")
@@ -122,20 +126,31 @@ struct HomeView: View {
         .scrollsToTopOnReselect()
         .background(Theme.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
-        .task(id: model.activeProfileId) { await recs.loadCharts(profile: model.activeProfileId) }
-        .task(id: model.addons.map(\.transportUrl)) {
-            await home.load(model.boardCatalogs)
+        .task(id: chartsKey) {
+            await untilAnswered { await recs.loadCharts(profile: model.activeProfileId) }
         }
-        .task(id: "\(model.activeProfileId ?? "")|\(model.library.count)|\(allRows)") {
-            await recs.load(library: model.library, profileId: model.activeProfileId, allRows: allRows)
+        .task(id: boardsKey) {
+            await untilAnswered { await home.load(model.boardCatalogs) }
+        }
+        .task(id: suggestionsKey) {
+            await untilAnswered {
+                await recs.load(library: model.library, profileId: model.activeProfileId, allRows: allRows)
+            }
         }
     }
 
+    // What each part of Home was loaded for. Coming back online is part of it, so whatever couldn't be loaded
+    // is asked for again at once.
+    private var chartsKey: String { "\(model.activeProfileId ?? "")|\(Connectivity.shared.offline)" }
+    private var boardsKey: [String] { model.addons.map(\.transportUrl) + ["\(Connectivity.shared.offline)"] }
+    private var suggestionsKey: String { "\(chartsKey)|\(model.library.count)|\(allRows)" }
+
     private func reload() async {
         await model.refresh()
-        async let a: Void = home.load(model.boardCatalogs, force: true)
-        async let b: Void = recs.load(library: model.library, profileId: model.activeProfileId, allRows: allRows, force: true)
-        _ = await (a, b)
+        async let a = home.load(model.boardCatalogs, force: true)
+        async let b = recs.load(library: model.library, profileId: model.activeProfileId, allRows: allRows, force: true)
+        async let c = recs.loadCharts(profile: model.activeProfileId)
+        _ = await (a, b, c)
     }
 
     /// The banner's trailer plays while Home is on screen with nothing over it.

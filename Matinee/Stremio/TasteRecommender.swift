@@ -9,19 +9,24 @@ enum Cinemeta {
     private struct MetaResponse: Decodable { let meta: MetaItem? }
 
     /// Popular ("top"), Featured ("imdbRating") or New ("year"), optionally for one genre. About 50 titles a page.
+    /// Empty when it can't be reached.
     static func catalog(type: String, id: String, genre: String? = nil, skip: Int = 0) async -> [MetaItem] {
+        (try? await page(type: type, id: id, genre: genre, skip: skip)) ?? []
+    }
+
+    /// The same, but a page that didn't arrive throws.
+    static func page(type: String, id: String, genre: String? = nil, skip: Int = 0) async throws -> [MetaItem] {
         var path = "\(base)/catalog/\(type)/\(id)"
         var extra: [String] = []
         if let genre, let g = genre.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) { extra.append("genre=\(g)") }
         if skip > 0 { extra.append("skip=\(skip)") }
         if !extra.isEmpty { path += "/" + extra.joined(separator: "&") }
-        guard let url = URL(string: path + ".json") else { return [] }
+        guard let url = URL(string: path + ".json") else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let decoded = try? JSONDecoder().decode(CatalogResponse.self, from: data) else { return [] }
-        return (decoded.metas ?? []).compactMap(\.value)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        return (try JSONDecoder().decode(CatalogResponse.self, from: data).metas ?? []).compactMap(\.value)
     }
 
     /// What the recommender needs to know about a title: genres and people. Cached for good.

@@ -86,6 +86,8 @@ struct TVDetailView: View {
     @State private var didAutoplay = false
     @State private var similar: [MetaItem] = []
     @State private var people: [Person] = []
+    /// The cast was looked up. (Until then it's the names the addon sent, and asked for again.)
+    @State private var castAnswered = false
     @State private var showSummary = false
     @FocusState private var playFocused: Bool
 
@@ -158,8 +160,13 @@ struct TVDetailView: View {
             similar = await TasteRecommender.similar(to: current, known: known)
         }
         .task(id: loaded) {
-            guard loaded, people.isEmpty else { return }
-            people = await People.shared.castAndCrew(for: current)
+            guard loaded, !castAnswered else { return }
+            await untilAnswered {
+                let (found, answered) = await People.shared.castAndCrew(for: current)
+                if !found.isEmpty { people = found }
+                castAnswered = answered
+                return answered
+            }
         }
         .onAppear { playFocused = true }
     }

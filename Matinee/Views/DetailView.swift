@@ -99,6 +99,8 @@ struct DetailView: View {
     @State private var showFullDescription = false
     @State private var similar: [MetaItem] = []
     @State private var people: [Person] = []
+    /// The cast was looked up. (Until then it's the names the addon sent, and asked for again.)
+    @State private var castAnswered = false
     /// The page's width, so the episode layout can fit narrower iPads, Split View and larger text.
     @State private var pageWidth: CGFloat = 0
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -217,8 +219,13 @@ struct DetailView: View {
             similar = await TasteRecommender.similar(to: current, known: known)
         }
         .task(id: loaded) {
-            guard loaded, people.isEmpty else { return }
-            people = await People.shared.castAndCrew(for: current)
+            guard loaded, !castAnswered else { return }
+            await untilAnswered {
+                let (found, answered) = await People.shared.castAndCrew(for: current)
+                if !found.isEmpty { people = found }
+                castAnswered = answered
+                return answered
+            }
         }
     }
 

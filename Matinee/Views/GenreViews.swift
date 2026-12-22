@@ -64,19 +64,18 @@ struct GenreTitles: View {
                         .buttonStyle(.plain)
                         .titlePreviewMenu(meta, model: model)
                         .onAppear {
-                            if meta.id == items.last?.id { Task { await titles.loadMore(type) } }
+                            if meta.id == items.last?.id { Task { await list.loadMore() } }
                         }
                 }
             }
-            if items.isEmpty && !list.ended {
+            if list.failed {
+                ListProblem(list: list, title: "Couldn't load \(titles.genre.title)")
+            } else if items.isEmpty && !list.ended {
                 ShimmerGrid(columns: columns, count: 6)
             } else if list.loading {
                 ProgressView().frame(maxWidth: .infinity).padding(30)
             } else if items.isEmpty {
-                EmptyStateView(symbol: Connectivity.shared.offline ? "wifi.slash" : "film.stack",
-                               title: Connectivity.shared.offline ? "You're offline" : "Couldn't load \(titles.genre.title)",
-                               message: "Check your connection and try again.",
-                               actionTitle: "Try Again") { Task { await titles.start(type) } }
+                EmptyStateView(symbol: "film.stack", title: "Nothing here", message: "There are no titles in this list.")
                     .frame(maxWidth: .infinity)
                     .padding(.top, 30)
             }

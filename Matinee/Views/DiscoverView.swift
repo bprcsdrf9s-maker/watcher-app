@@ -8,17 +8,8 @@ struct DiscoverView: View {
     @State private var type: String?
     @State private var catalogKey: String?
     @State private var genre: String?
-    @State private var items: [MetaItem] = []
-    @State private var loading = false
-    @State private var reachedEnd = false
-    /// Where in the catalog the next page starts, and the titles already shown.
-    @State private var pager = CatalogPager()
+    @State private var list = PagedList()
     @State private var sheet: FilterKind?
-    /// Bumped on every reload so pages from an older filter choice are dropped.
-    @State private var generation = 0
-    /// The filters the grid was last loaded for. Coming back to the page (closing a player, Back from a
-    /// title) keeps what's on screen; only a new filter, or a page that never finished loading, starts over.
-    @State private var loadedKey: String?
 
     init(initialType: String? = nil) {
         _type = State(initialValue: initialType)
@@ -113,6 +104,7 @@ struct DiscoverView: View {
                 Spacer()
             } else {
                 filters
+                let items = list.items
                 ScrollView {
                     LazyVGrid(columns: posterColumns(for: items, sizing: sizing), spacing: 10) {
                         ForEach(items) { meta in
@@ -122,25 +114,27 @@ struct DiscoverView: View {
                             .buttonStyle(.plain)
                             .titlePreviewMenu(meta, model: model)
                             .onAppear {
-                                if meta == items.last { Task { await loadMore() } }
+                                if meta == items.last { Task { await list.loadMore() } }
                             }
                         }
                     }
                     .padding(.horizontal, sizing.hPad)
                     .padding(.top, 4)
 
-                    if loading && items.isEmpty {
+                    if list.loading && items.isEmpty {
                         ShimmerGrid(columns: posterColumns(for: [], sizing: sizing))
                             .padding(.horizontal, sizing.hPad)
-                    } else if loading {
+                    } else if list.loading {
                         ProgressView().padding(30)
-                    } else if items.isEmpty && reachedEnd {
+                    } else if list.failed {
+                        ListProblem(list: list)
+                    } else if items.isEmpty && list.ended {
                         EmptyStateView(symbol: "film.stack", title: "Nothing here",
                                        message: "This catalog didn't return anything.")
                             .padding(.top, 40)
                     }
                 }
-                .refreshable { await reload() }
+                .refreshable { await load(again: true) }
                 .scrollsToTopOnReselect()
             }
         }
@@ -176,11 +170,18 @@ struct DiscoverView: View {
                 }
             }
         }
-        .task(id: "\(currentSource?.key ?? "")|\(currentGenre ?? "")") {
-            let key = "\(currentSource?.key ?? "")|\(currentGenre ?? "")"
-            guard key != loadedKey || items.isEmpty else { return }
-            loadedKey = key
-            await reload()
+        .task(id: listKey) { await load() }
+    }
+
+    /// The list the filters point at.
+    private var listKey: String { "\(currentSource?.key ?? "")|\(currentGenre ?? "")" }
+
+    /// `again`: from its start, even when it's here already.
+    private func load(again: Bool = false) async {
+        guard let source = currentSource else { return }
+        let genre = currentGenre
+        await list.show(listKey, again: again) {
+            try await AddonClient.page(source.addon, source.catalog, genre: genre, skip: $0)
         }
     }
 
@@ -194,32 +195,5 @@ struct DiscoverView: View {
         }
         .padding(.horizontal, sizing.hPad)
         .padding(.bottom, 10)
-    }
-
-    // MARK: Loading
-
-    private func reload() async {
-        generation += 1
-        items = []
-        pager = CatalogPager()
-        reachedEnd = false
-        loading = false
-        await loadMore()
-    }
-
-    private func loadMore() async {
-        guard !loading, !reachedEnd, let source = currentSource else { return }
-        loading = true
-        let gen = generation
-        // A page for an older filter choice doesn't clear the spinner of the one loading now.
-        defer { if gen == generation { loading = false } }
-        let page = await AddonClient.nextPage(source.addon, source.catalog, genre: currentGenre, after: pager)
-        // Drop the page if the filters changed while it loaded.
-        guard gen == generation else { return }
-        // Left the page mid-load: not "the end" of the catalog. It loads again when the page comes back.
-        if Task.isCancelled { if items.isEmpty { loadedKey = nil }; return }
-        pager = page.pager
-        if page.ended { reachedEnd = true }
-        items.append(contentsOf: page.titles)
     }
 }

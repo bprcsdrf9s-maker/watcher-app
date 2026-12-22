@@ -97,37 +97,48 @@ struct Filmography: Hashable {
 final class People {
     static let shared = People()
 
-    private var castCache: [String: [Person]] = [:]
-    private var filmCache: [String: Filmography] = [:]
+    /// An answer, kept for a day, so a new title gets onto its cast's pages without reopening the app. Only whole
+    /// answers are kept: what couldn't be looked up is asked for again.
+    private struct Kept<Value> {
+        let value: Value
+        private let since = Date()
+        init(_ value: Value) { self.value = value }
+        var isFresh: Bool { Date().timeIntervalSince(since) < 86_400 }
+    }
+    private var castCache: [String: Kept<[Person]>] = [:]
+    private var filmCache: [String: Kept<Filmography>] = [:]
 
-    /// The cast (top-billed first) and directors of a title.
-    func castAndCrew(for meta: MetaItem) async -> [Person] {
-        let key = "\(meta.type)|\(meta.id)"
-        if let cached = castCache[key] { return cached }
-
-        let billed = meta.cast
-        let directorNames = meta.directors
-        let imdb = meta.id.split(separator: ":").first.map(String.init) ?? meta.id
-        var found: [Person] = []
-        if imdb.hasPrefix("tt") {
-            found = await Wikidata.castAndCrew(imdb: imdb)
-        }
-        let list = Self.merge(found: found, billed: billed, directorNames: directorNames, isSeries: meta.hasEpisodes)
-        if !list.isEmpty { castCache[key] = list }
-        return list
+    private func keptFilmography(_ id: String?) -> Filmography? {
+        guard let id, let kept = filmCache[id], kept.isFresh else { return nil }
+        return kept.value
     }
 
-    /// Everything a person acted in or directed, with their bio.
-    func filmography(for person: Person) async -> Filmography? {
-        if let id = person.wikidataId, let cached = filmCache[id] { return cached }
+    /// The cast (top-billed first) and directors of a title. When they can't be looked up, the names the addon
+    /// sent, with `answered` false.
+    func castAndCrew(for meta: MetaItem) async -> (people: [Person], answered: Bool) {
+        let key = "\(meta.type)|\(meta.id)"
+        if let kept = castCache[key], kept.isFresh { return (kept.value, true) }
+
+        let imdb = meta.id.split(separator: ":").first.map(String.init) ?? meta.id
+        // (Nil when it couldn't be looked up. Other addons' own ids aren't on Wikidata.)
+        var found: [Person]? = []
+        if imdb.hasPrefix("tt") { found = try? await Wikidata.castAndCrew(imdb: imdb) }
+        let list = Self.merge(found: found ?? [], billed: meta.cast, directorNames: meta.directors, isSeries: meta.hasEpisodes)
+        if found != nil, !list.isEmpty { castCache[key] = Kept(list) }
+        return (list, found != nil)
+    }
+
+    /// Everything a person acted in or directed, with their bio. Nil when nobody by that name is found; throws
+    /// when it can't be looked up right now.
+    func filmography(for person: Person) async throws -> Filmography? {
+        if let kept = keptFilmography(person.wikidataId) { return kept }
         let qid: String?
-        if let id = person.wikidataId { qid = id } else { qid = await Wikidata.findPerson(named: person.name) }
+        if let id = person.wikidataId { qid = id } else { qid = try await Wikidata.findPerson(named: person.name) }
         guard let qid else { return nil }
-        if let cached = filmCache[qid] { return cached }
-        guard let result = await Wikidata.filmography(qid: qid, fallbackName: person.name, fallbackPhoto: person.photo)
-        else { return nil }
-        filmCache[qid] = result
-        return result
+        if let kept = keptFilmography(qid) { return kept }
+        let (film, whole) = try await Wikidata.filmography(qid: qid, fallbackName: person.name, fallbackPhoto: person.photo)
+        if whole { filmCache[qid] = Kept(film) }
+        return film
     }
 
     /// Orders cast like the credits: the addon's billed names first, then everyone else
@@ -166,14 +177,16 @@ final class People {
 
 // MARK: - Wikidata
 
+/// Every lookup throws when it can't be answered (no connection, too busy), so that's never taken for "nothing".
 enum Wikidata {
     private static let session: URLSession = {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 20
         config.urlCache = URLCache(memoryCapacity: 8_000_000, diskCapacity: 40_000_000)
-        config.requestCachePolicy = .returnCacheDataElseLoad
         return URLSession(configuration: config)
     }()
+
+    struct NoAnswer: Error {}
 
     /// Wikidata asks every app to identify itself.
     private static let userAgent = "Watcher/1.0 (personal media app; iOS/tvOS)"
@@ -189,8 +202,8 @@ enum Wikidata {
 
     // MARK: Cast of a title
 
-    static func castAndCrew(imdb: String) async -> [Person] {
-        guard let work = await search("haswbstatement:P345=\(imdb)", limit: 1).first else { return [] }
+    static func castAndCrew(imdb: String) async throws -> [Person] {
+        guard let work = try await search("haswbstatement:P345=\(imdb)", limit: 1).first else { return [] }
         let query = """
         SELECT ?p ?pLabel ?rel (SAMPLE(?img) AS ?photo) (GROUP_CONCAT(DISTINCT ?roleText; separator=" / ") AS ?roles) (MAX(?sl) AS ?fame) WHERE {
           VALUES ?work { wd:\(work) }
@@ -204,7 +217,7 @@ enum Wikidata {
           SERVICE wikibase:label { bd:serviceParam wikibase:language "en,mul". }
         } GROUP BY ?p ?pLabel ?rel ORDER BY DESC(?fame) LIMIT 150
         """
-        let rows = await sparql(query)
+        let rows = try await sparql(query)
         return rows.compactMap { r in
             guard let qid = r["p"].flatMap(entityId), let name = r["pLabel"], !isBareId(name) else { return nil }
             let director = r["rel"] == "director"
@@ -216,31 +229,38 @@ enum Wikidata {
 
     // MARK: Finding a person by name
 
-    static func findPerson(named name: String) async -> String? {
+    static func findPerson(named name: String) async throws -> String? {
         let quoted = name.replacingOccurrences(of: "\"", with: "")
-        return await search("\"\(quoted)\" haswbstatement:P31=Q5", limit: 1).first
+        return try await search("\"\(quoted)\" haswbstatement:P31=Q5", limit: 1).first
     }
 
     // MARK: Filmography
 
-    static func filmography(qid: String, fallbackName: String, fallbackPhoto: URL?) async -> Filmography? {
+    /// `whole` is false when part of it (the bio, some of the titles) couldn't be looked up.
+    static func filmography(qid: String, fallbackName: String,
+                            fallbackPhoto: URL?) async throws -> (film: Filmography, whole: Bool) {
         async let actedIn = search("haswbstatement:P161=\(qid)", limit: 500)
         async let directedIn = search("haswbstatement:P57=\(qid)", limit: 500)
-        async let bioResult = bio(qid: qid)
-        let acted = Set(await actedIn), directed = Set(await directedIn)
-        var bio = await bioResult ?? PersonBio(name: fallbackName)
+        async let about = try? bio(qid: qid)
+        let acted = Set(try await actedIn), directed = Set(try await directedIn)
+        let found = await about
+        var whole = found?.whole ?? false
+        var bio = found?.bio ?? PersonBio(name: fallbackName)
         if bio.photo == nil { bio.photo = fallbackPhoto }
 
         let all = Array(acted.union(directed))
-        guard !all.isEmpty else { return Filmography(bio: bio, credits: []) }
+        guard !all.isEmpty else { return (Filmography(bio: bio, credits: []), whole) }
 
         // Look the titles up in batches, all at once.
         let batches = stride(from: 0, to: all.count, by: 150).map { Array(all[$0..<min($0 + 150, all.count)]) }
         var rows: [[String: String]] = []
-        await withTaskGroup(of: [[String: String]].self) { group in
-            for batch in batches { group.addTask { await titleRows(batch) } }
-            for await part in group { rows += part }
+        await withTaskGroup(of: [[String: String]]?.self) { group in
+            for batch in batches { group.addTask { try? await titleRows(batch) } }
+            for await part in group {
+                if let part { rows += part } else { whole = false }
+            }
         }
+        if rows.isEmpty, !whole { throw NoAnswer() }
 
         struct Work { var imdb: String?; var title: String?; var fame = 0; var year: Int?; var types: Set<String> = [] }
         var works: [String: Work] = [:]
@@ -269,10 +289,10 @@ enum Wikidata {
             return Credit(meta: meta, year: work.year, fame: work.fame,
                           acted: acted.contains(qid), directed: directed.contains(qid))
         }
-        return Filmography(bio: bio, credits: credits)
+        return (Filmography(bio: bio, credits: credits), whole)
     }
 
-    private static func titleRows(_ ids: [String]) async -> [[String: String]] {
+    private static func titleRows(_ ids: [String]) async throws -> [[String: String]] {
         let values = ids.map { "wd:\($0)" }.joined(separator: " ")
         let query = """
         SELECT ?w ?tt ?l ?lm ?sl ?d ?inst WHERE {
@@ -285,10 +305,11 @@ enum Wikidata {
           OPTIONAL { ?w wdt:P31 ?inst }
         }
         """
-        return await sparql(query)
+        return try await sparql(query)
     }
 
-    private static func bio(qid: String) async -> PersonBio? {
+    /// `whole` is false when Wikipedia couldn't be reached for the biography.
+    private static func bio(qid: String) async throws -> (bio: PersonBio?, whole: Bool) {
         let query = """
         SELECT (COALESCE(?le, ?lm) AS ?l) ?desc ?img ?born ?died ?placeLabel ?article WHERE {
           VALUES ?p { wd:\(qid) }
@@ -303,7 +324,7 @@ enum Wikidata {
           SERVICE wikibase:label { bd:serviceParam wikibase:language "en,mul". }
         } LIMIT 1
         """
-        guard let r = await sparql(query).first else { return nil }
+        guard let r = try await sparql(query).first else { return (nil, true) }
         let iso = ISO8601DateFormatter()
         var bio = PersonBio(name: r["l"] ?? "")
         bio.tagline = r["desc"].map(capitalizedFirst)
@@ -312,20 +333,21 @@ enum Wikidata {
         bio.died = r["died"].flatMap { iso.date(from: $0) }
         if let place = r["placeLabel"], !isBareId(place) { bio.birthPlace = place }
         if let article = r["article"], let title = article.components(separatedBy: "/wiki/").last, !title.isEmpty {
-            bio.biography = await wikipediaSummary(title: title)
+            do { bio.biography = try await wikipediaSummary(title: title) } catch { return (bio, false) }
         }
-        return bio
+        return (bio, true)
     }
 
     /// The opening paragraph of an English Wikipedia article.
     /// `title` is already escaped for a URL, as Wikidata gives it.
-    private static func wikipediaSummary(title: String) async -> String? {
+    private static func wikipediaSummary(title: String) async throws -> String? {
         guard let url = URL(string: "https://en.wikipedia.org/api/rest_v1/page/summary/\(title)") else { return nil }
         var req = URLRequest(url: url)
         req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        guard let (data, resp) = try? await session.data(for: req),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let (data, resp) = try await session.data(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 || status == 404 else { throw NoAnswer() }
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let extract = obj["extract"] as? String else { return nil }
         let text = extract.trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? nil : text
@@ -335,7 +357,7 @@ enum Wikidata {
 
     /// Item ids ("Q…") whose statements match a search, best matches first. Much faster than a
     /// reverse lookup in SPARQL.
-    private static func search(_ text: String, limit: Int) async -> [String] {
+    private static func search(_ text: String, limit: Int) async throws -> [String] {
         var c = URLComponents(string: "https://www.wikidata.org/w/api.php")!
         c.queryItems = [
             .init(name: "action", value: "query"), .init(name: "list", value: "search"),
@@ -346,15 +368,15 @@ enum Wikidata {
         guard let url = c.url else { return [] }
         var req = URLRequest(url: url)
         req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        guard let (data, _) = try? await session.data(for: req),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let (data, _) = try await session.data(for: req)
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let query = obj["query"] as? [String: Any],
-              let results = query["search"] as? [[String: Any]] else { return [] }
+              let results = query["search"] as? [[String: Any]] else { throw NoAnswer() }
         return results.compactMap { $0["title"] as? String }.filter { $0.hasPrefix("Q") }
     }
 
     /// Runs a SPARQL query and returns each row as variable → value.
-    private static func sparql(_ query: String) async -> [[String: String]] {
+    private static func sparql(_ query: String) async throws -> [[String: String]] {
         guard let url = URL(string: "https://query.wikidata.org/sparql") else { return [] }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
@@ -365,11 +387,11 @@ enum Wikidata {
         allowed.insert(charactersIn: "-._~")
         let encoded = query.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
         req.httpBody = Data("query=\(encoded)".utf8)
-        guard let (data, resp) = try? await session.data(for: req),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
+        let (data, resp) = try await session.data(for: req)
+        guard (resp as? HTTPURLResponse)?.statusCode == 200,
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let results = obj["results"] as? [String: Any],
-              let bindings = results["bindings"] as? [[String: Any]] else { return [] }
+              let bindings = results["bindings"] as? [[String: Any]] else { throw NoAnswer() }
         return bindings.map { row in
             var out: [String: String] = [:]
             for (k, v) in row {

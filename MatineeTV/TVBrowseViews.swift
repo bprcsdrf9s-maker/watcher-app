@@ -92,7 +92,9 @@ private struct TVSearchBrowse: View {
                 TVPosterGrid(items: suggestions)
             }
         }
-        .task(id: model.activeProfileId) { await popular.loadCharts(profile: model.activeProfileId) }
+        .task(id: "\(model.activeProfileId ?? "")|\(Connectivity.shared.offline)") {
+            await untilAnswered { await popular.loadCharts(profile: model.activeProfileId) }
+        }
     }
 }
 
@@ -121,14 +123,13 @@ private struct TVGenreTitles: View {
                 .frame(width: 560)
                 .focusSection()
             }
-            TVPosterGrid(items: items, onLastAppear: { Task { await titles.loadMore(type) } })
-            if list.loading || (items.isEmpty && !list.ended) {
+            TVPosterGrid(items: items, onLastAppear: { Task { await list.loadMore() } })
+            if list.failed {
+                ListProblem(list: list, title: "Couldn't load \(titles.genre.title)")
+            } else if list.loading || (items.isEmpty && !list.ended) {
                 ProgressView().frame(maxWidth: .infinity).padding(30)
             } else if items.isEmpty {
-                EmptyStateView(symbol: Connectivity.shared.offline ? "wifi.slash" : "film.stack",
-                               title: Connectivity.shared.offline ? "You're offline" : "Couldn't load \(titles.genre.title)",
-                               message: "Check your connection and try again.",
-                               actionTitle: "Try Again") { Task { await titles.start(type) } }
+                EmptyStateView(symbol: "film.stack", title: "Nothing here", message: "There are no titles in this list.")
                     .frame(maxWidth: .infinity)
             }
         }
@@ -150,16 +151,7 @@ struct TVDiscoverView: View {
     @State private var type: String?
     @State private var catalogKey: String?
     @State private var genre: String?
-    @State private var items: [MetaItem] = []
-    @State private var loading = false
-    @State private var reachedEnd = false
-    /// Where in the catalog the next page starts, and the titles already shown.
-    @State private var pager = CatalogPager()
-    /// Bumped on every reload so pages from an older filter choice are dropped.
-    @State private var generation = 0
-    /// The filters the grid was last loaded for. Coming back to the page (closing a player, Back from a
-    /// title) keeps what's on screen; only a new filter, or a page that never finished loading, starts over.
-    @State private var loadedKey: String?
+    @State private var list = PagedList()
 
     private struct Source {
         let addon: AddonDescriptor
@@ -220,13 +212,15 @@ struct TVDiscoverView: View {
                     }
                 } else {
                     filters
-                    TVPosterGrid(items: items, onLastAppear: { Task { await loadMore() } })
-                    if loading && items.isEmpty {
+                    TVPosterGrid(items: list.items, onLastAppear: { Task { await list.loadMore() } })
+                    if list.loading && list.items.isEmpty {
                         ShimmerGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 40), count: 6), count: 12)
                             .padding(.horizontal, 80)
-                    } else if loading {
+                    } else if list.loading {
                         ProgressView().frame(maxWidth: .infinity).padding(30)
-                    } else if items.isEmpty && reachedEnd {
+                    } else if list.failed {
+                        ListProblem(list: list)
+                    } else if list.items.isEmpty && list.ended {
                         EmptyStateView(symbol: "film.stack", title: "Nothing here",
                                        message: "This catalog didn't return anything.")
                     }
@@ -237,10 +231,11 @@ struct TVDiscoverView: View {
         .background(Theme.background.ignoresSafeArea())
         .tvFocusSummary()
         .task(id: "\(currentSource?.key ?? "")|\(currentGenre ?? "")") {
-            let key = "\(currentSource?.key ?? "")|\(currentGenre ?? "")"
-            guard key != loadedKey || items.isEmpty else { return }
-            loadedKey = key
-            await reload()
+            guard let source = currentSource else { return }
+            let genre = currentGenre
+            await list.show("\(source.key)|\(genre ?? "")") {
+                try await AddonClient.page(source.addon, source.catalog, genre: genre, skip: $0)
+            }
         }
     }
 
@@ -282,30 +277,6 @@ struct TVDiscoverView: View {
             Spacer()
         }
         .focusSection()
-    }
-
-    private func reload() async {
-        generation += 1
-        items = []
-        pager = CatalogPager()
-        reachedEnd = false
-        loading = false
-        await loadMore()
-    }
-
-    private func loadMore() async {
-        guard !loading, !reachedEnd, let source = currentSource else { return }
-        loading = true
-        let gen = generation
-        // A page for an older filter choice doesn't clear the spinner of the one loading now.
-        defer { if gen == generation { loading = false } }
-        let page = await AddonClient.nextPage(source.addon, source.catalog, genre: currentGenre, after: pager)
-        guard gen == generation else { return }
-        // Left the page mid-load: not "the end" of the catalog. It loads again when the page comes back.
-        if Task.isCancelled { if items.isEmpty { loadedKey = nil }; return }
-        pager = page.pager
-        if page.ended { reachedEnd = true }
-        items.append(contentsOf: page.titles)
     }
 }
 
@@ -432,15 +403,8 @@ struct TVCatalogGridView: View {
     let title: String
 
     @Environment(AppModel.self) private var model
-    @State private var items: [MetaItem] = []
-    @State private var loadingMore = false
-    @State private var reachedEnd = false
-    /// Where in the catalog the next page starts, and the titles already shown.
-    @State private var pager = CatalogPager()
-    @State private var loadedKey: String?
+    @State private var list = PagedList()
     @State private var genre: String?
-    /// Bumped on every reload so pages from an earlier genre choice are dropped.
-    @State private var generation = 0
 
     private let allGenres = "All Genres"
 
@@ -471,42 +435,23 @@ struct TVCatalogGridView: View {
                 }
                 .focusSection()
 
-                TVPosterGrid(items: items, sports: source?.1.isSports == true,
-                             onLastAppear: { Task { await loadMore() } })
-                if loadingMore { ProgressView().frame(maxWidth: .infinity).padding(30) }
+                TVPosterGrid(items: list.items, sports: source?.1.isSports == true,
+                             onLastAppear: { Task { await list.loadMore() } })
+                if list.loading {
+                    ProgressView().frame(maxWidth: .infinity).padding(30)
+                } else if list.failed {
+                    ListProblem(list: list)
+                }
             }
             .padding(.bottom, 60)
         }
         .background(Theme.background.ignoresSafeArea())
         .tvFocusSummary()
         .task(id: genre) {
-            // Coming back to the page keeps what's on screen; only a new genre (or a page that never
-            // finished loading) starts over.
-            let key = genre ?? ""
-            guard key != loadedKey || items.isEmpty else { return }
-            loadedKey = key
-            generation += 1
-            items = []
-            pager = CatalogPager()
-            reachedEnd = false
-            loadingMore = false
-            await loadMore()
+            guard case let (addon, catalog)? = source else { return }
+            let genre = genre
+            await list.show(genre ?? "") { try await AddonClient.page(addon, catalog, genre: genre, skip: $0) }
         }
-    }
-
-    private func loadMore() async {
-        guard !loadingMore, !reachedEnd, case let (addon, cat)? = source else { return }
-        loadingMore = true
-        let gen = generation
-        // A page for an earlier genre choice doesn't clear the spinner of the one loading now.
-        defer { if gen == generation { loadingMore = false } }
-        let page = await AddonClient.nextPage(addon, cat, genre: genre, after: pager)
-        guard gen == generation else { return }
-        // Left the page mid-load: not "the end" of the catalog.
-        if Task.isCancelled { if items.isEmpty { loadedKey = nil }; return }
-        pager = page.pager
-        if page.ended { reachedEnd = true }
-        items.append(contentsOf: page.titles)
     }
 }
 

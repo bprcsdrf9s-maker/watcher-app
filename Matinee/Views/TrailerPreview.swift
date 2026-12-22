@@ -28,12 +28,15 @@ enum TrailerSource {
         guard base.hasPrefix("tt"), meta.type == "movie" || meta.type == "series" else { return nil }
         if let hit = cache[base] { return hit }
         guard !missing.contains(base) else { return nil }
-        if let found = await TMDB.trailer(imdb: base, type: meta.type) {
+        // No answer (no connection, say) isn't "no trailer": it's asked for again the next time.
+        do {
+            guard let found = try await TMDB.trailer(imdb: base, type: meta.type) else {
+                missing.insert(base)
+                return nil
+            }
             cache[base] = found
             return found
-        }
-        missing.insert(base)
-        return nil
+        } catch { return nil }
     }
 }
 

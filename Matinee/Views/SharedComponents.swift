@@ -360,7 +360,8 @@ struct OfflineBanner: View {
         }
         .onChange(of: connectivity.offline) { _, offline in
             guard !offline else { showBack = false; return }
-            model.retryPendingCloses()
+            // Saves waiting to go out, and an account that couldn't be read when the app was opened offline.
+            Task { await model.refresh() }
             withAnimation { showBack = true }
             Task {
                 try? await Task.sleep(for: .seconds(2.5))
@@ -380,6 +381,40 @@ struct OfflineBanner: View {
             .transition(.move(edge: .top).combined(with: .opacity))
             .accessibilityAddTraits(.updatesFrequently)
     }
+}
+
+/// In a list whose next titles didn't arrive: says so and offers to try again. Tries by itself when the
+/// connection is back.
+struct ListProblem: View {
+    let list: PagedList
+    /// What didn't load, when nothing of the list is showing.
+    var title = "Couldn't load this list"
+
+    var body: some View {
+        Group {
+            if list.items.isEmpty {
+                let offline = Connectivity.shared.offline
+                EmptyStateView(symbol: offline ? "wifi.slash" : "wifi.exclamationmark",
+                               title: offline ? "You're offline" : title,
+                               message: "Check your connection and try again.", actionTitle: "Try Again", action: again)
+            } else {
+                VStack(spacing: 12) {
+                    Text("Couldn't load more titles").font(.subheadline).foregroundStyle(.secondary)
+                    Button("Try Again", action: again).buttonStyle(.bordered)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 30)
+        #if os(tvOS)
+        .focusSection()
+        #endif
+        .onChange(of: Connectivity.shared.offline) { _, offline in
+            if !offline { again() }
+        }
+    }
+
+    private func again() { Task { await list.loadMore() } }
 }
 
 /// Under the player's spinner while a lost connection is being opened again.
