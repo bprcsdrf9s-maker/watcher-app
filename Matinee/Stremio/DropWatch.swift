@@ -128,9 +128,15 @@ enum LanguageCode {
     /// Which of these languages to turn on first, second and so on: the ones in the setting, best fit first,
     /// each language in the order it came.
     static func order(_ codes: [String?], for setting: String) -> [Int] {
-        codes.enumerated()
-            .compactMap { i, code in rank(code, in: setting).map { (i, $0) } }
-            .sorted { $0.1 != $1.1 ? $0.1 < $1.1 : $0.0 < $1.0 }
-            .map(\.0)
+        // In plain steps with the types written out: as one chain, Xcode 27 gave up on working out its types.
+        var fits: [(index: Int, rank: Int)] = []
+        for (index, code) in codes.enumerated() {
+            if let fit = rank(code, in: setting) { fits.append((index: index, rank: fit)) }
+        }
+        fits.sort { (a: (index: Int, rank: Int), b: (index: Int, rank: Int)) -> Bool in
+            if a.rank != b.rank { return a.rank < b.rank }
+            return a.index < b.index
+        }
+        return fits.map { $0.index }
     }
 }
