@@ -9,8 +9,17 @@ struct Profile: Codable, Identifiable, Hashable {
     var email: String?
     /// "watcher" for a Watcher account; nil for a Stremio account.
     var service: String?
+    /// It has been signed in, so with no session it waits for the viewer to sign in again. (The email can't tell:
+    /// some accounts have none.)
+    var hasSignedIn: Bool?
 
     var usesWatcherAccount: Bool { service == "watcher" }
+    /// Just added: it has never been signed in.
+    var isNew: Bool { hasSignedIn != true && email == nil && service == nil }
+
+    /// How the sign-in screen starts when this profile's session has ended, and what it says.
+    var signInMode: SignInMode { usesWatcherAccount ? .signIn : .stremio }
+    var sessionEnded: String { "Your \(usesWatcherAccount ? "Watcher" : "Stremio") session ended. Sign in again and everything is where you left it." }
 
     init(name: String, avatar: Int, email: String? = nil) {
         id = UUID().uuidString

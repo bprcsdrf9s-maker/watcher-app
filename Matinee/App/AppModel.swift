@@ -139,8 +139,11 @@ final class AppModel {
 
     var activeProfile: Profile? { profiles.first { $0.id == activeProfileId } }
 
-    /// A profile that was just added and hasn't signed in to Stremio yet.
-    var isAddingProfile: Bool { activeProfile != nil && authKey == nil }
+    /// The profile on screen, when its session ended and it has to sign in again (not one that was just added).
+    var signedOutProfile: Profile? {
+        guard authKey == nil, let profile = activeProfile, !profile.isNew else { return nil }
+        return profile
+    }
 
     var isSignedIn: Bool { authKey != nil }
 
@@ -153,6 +156,7 @@ final class AppModel {
     init() {
         profiles = ProfileStore.load()
         migrateSingleAccount()
+        markSignedIn()
         activeProfileId = ProfileStore.activeId.flatMap { id in profiles.contains { $0.id == id } ? id : nil }
             ?? profiles.first?.id
         loadActiveSession()
@@ -164,13 +168,24 @@ final class AppModel {
     private func migrateSingleAccount() {
         guard profiles.isEmpty, let key = Keychain.get("authKey") else { return }
         let mail = UserDefaults.standard.string(forKey: "account.email")
-        let profile = Profile(name: Profile.name(fromEmail: mail), avatar: 1, email: mail)
+        var profile = Profile(name: Profile.name(fromEmail: mail), avatar: 1, email: mail)
+        profile.hasSignedIn = true
         Keychain.set(key, for: profile.keychainAccount)
         profiles = [profile]
         ProfileStore.save(profiles)
         ProfileStore.activeId = profile.id
         Keychain.set(nil, for: "authKey")
         UserDefaults.standard.removeObject(forKey: "account.email")
+    }
+
+    /// Versions before `Profile.hasSignedIn` only kept the email, which isn't always known: a session or a saved
+    /// library shows that a profile has been signed in.
+    private func markSignedIn() {
+        for i in profiles.indices where profiles[i].isNew
+            && (Keychain.get(profiles[i].keychainAccount) != nil || DiskCache.has("library-\(profiles[i].id).json")) {
+            profiles[i].hasSignedIn = true
+            ProfileStore.save(profiles)
+        }
     }
 
     private func loadActiveSession() {
@@ -214,9 +229,9 @@ final class AppModel {
         choosingProfile = false
     }
 
-    /// Backs out of signing in a newly added profile.
+    /// Backs out of signing in a newly added profile. (One that was signed in before is never removed by this.)
     func cancelAddingProfile() {
-        guard let profile = activeProfile, authKey == nil else { return }
+        guard let profile = activeProfile, authKey == nil, profile.isNew else { return }
         profiles.removeAll { $0.id == profile.id }
         ProfileStore.save(profiles)
         activeProfileId = ProfileStore.activeId.flatMap { id in profiles.contains { $0.id == id } ? id : nil }
@@ -293,9 +308,18 @@ final class AppModel {
 
     /// `ticket` comes from beginSignIn() when the code sign-in screen opened.
     func signIn(linkAuthKey: String, ticket: SignInTicket) async throws {
-        // The link service hands back an auth key; confirm it and fetch the account email.
-        let mail = try? await StremioAPI.getUserEmail(authKey: linkAuthKey)
-        await finishSignIn(.init(authKey: linkAuthKey, email: mail), ticket: ticket)
+        // The link service hands back an auth key; Stremio says whose it is. The code can't be approved twice, so with
+        // no answer (the app was just in the background, say) this asks again rather than giving up on it.
+        while true {
+            do {
+                let mail = try await StremioAPI.getUserEmail(authKey: linkAuthKey)
+                return await finishSignIn(.init(authKey: linkAuthKey, email: mail), ticket: ticket)
+            } catch let error as StremioError where error.isRefusal {
+                throw error
+            } catch {
+                try await Task.sleep(for: .seconds(2))
+            }
+        }
     }
 
     /// Saves a finished sign-in to the profile it was started for, never to whichever profile
@@ -329,9 +353,10 @@ final class AppModel {
         // Signed in to a different account than before (another email, or Watcher instead of
         // Stremio): drop the old account's cached library, Not Interested list and resume points,
         // so none of it carries over.
+        // (A profile whose email was never known keeps its data, unless it was the other kind of account.)
         let service: String? = StremioAPI.isWatcherKey(account.authKey) ? "watcher" : nil
-        if let old = profiles[i].email, let new = account.email,
-           old.lowercased() != new.lowercased() || profiles[i].service != service {
+        let old = profiles[i]
+        if !old.isNew, old.service != service || (old.email != nil && old.email?.lowercased() != account.email?.lowercased()) {
             DiskCache.remove("addons-\(profileId).json")
             DiskCache.remove("library-\(profileId).json")
             UserDefaults.standard.removeObject(forKey: "watcher.favorites." + profileId)
@@ -346,6 +371,7 @@ final class AppModel {
         }
         profiles[i].email = account.email
         profiles[i].service = service
+        profiles[i].hasSignedIn = true
         ProfileStore.save(profiles)
         Keychain.set(account.authKey, for: profiles[i].keychainAccount)
         // Someone switched to another profile meanwhile: keep the sign-in saved, but don't switch back.
@@ -474,11 +500,7 @@ final class AppModel {
     /// Adds an addon by its link (https://… or stremio://…/manifest.json) to a Watcher account.
     func installAddon(from link: String) async throws {
         guard let key = authKey, usesWatcherAccount else { return }
-        var text = link.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.lowercased().hasPrefix("stremio://") { text = "https://" + text.dropFirst("stremio://".count) }
-        if !text.lowercased().hasPrefix("http") { text = "https://" + text }
-        if !text.hasSuffix("manifest.json") { text += text.hasSuffix("/") ? "manifest.json" : "/manifest.json" }
-        guard let url = URL(string: text), url.scheme == "https", url.host() != nil else { throw AddonError.badLink }
+        guard let url = AddonDescriptor.manifestURL(fromLink: link) else { throw AddonError.badLink }
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         let (data, _) = try await URLSession.shared.data(for: request)
@@ -510,6 +532,12 @@ final class AppModel {
             do {
                 try await StremioAPI.setAddons(authKey: key, snapshot.items, stamp: snapshot.stamp)
                 providerEdits += 1
+                // This is the list now, whether or not the refresh below gets through.
+                if authKey == key, owner == activeProfileId,
+                   let raw = try? JSONSerialization.data(withJSONObject: ["addons": snapshot.items]) {
+                    addons = StremioAPI.decodeAddons(raw)
+                    DiskCache.write(raw, name: cacheName("addons"))
+                }
                 break
             } catch let error as StremioError where error.isConflict && attempt < 2 {
                 continue
@@ -576,30 +604,36 @@ final class AppModel {
     @ObservationIgnored private var refreshingProfileId: String?
     @ObservationIgnored private var refreshingKey: String?
     @ObservationIgnored private var refreshQueued = false
+    @ObservationIgnored private var refreshing: Task<Void, Never>?
 
+    /// Loads the addons and library again. When it returns they're loaded (or couldn't be), also when a refresh was
+    /// under way already.
     func refresh() async {
         guard authKey != nil else { return }
         retryPendingCloses()
-        if isRefreshing {
+        if let refreshing {
             // A refresh for another profile is still running (a profile switch or sign-in):
             // load this profile as soon as it ends, instead of dropping the request.
             // Or a provider edit landed after it started: read once more when it ends.
             if refreshingProfileId != activeProfileId || refreshingKey != authKey
                 || refreshStartEdits != providerEdits { refreshQueued = true }
-            return
+            return await refreshing.value
         }
         isRefreshing = true
-        defer {
+        // Its own task, so the old profile's screen closing (which cancels its .task)
+        // can't cancel the load for the profile that replaced it.
+        let work = Task {
+            repeat {
+                refreshQueued = false
+                await refreshOnce()
+            } while refreshQueued && authKey != nil
             isRefreshing = false
             refreshingProfileId = nil
             refreshingKey = nil
+            refreshing = nil
         }
-        repeat {
-            refreshQueued = false
-            // Its own task, so the old profile's screen closing (which cancels its .task)
-            // can't cancel the load for the profile that replaced it.
-            await Task { await self.refreshOnce() }.value
-        } while refreshQueued && authKey != nil
+        refreshing = work
+        await work.value
     }
 
     /// Counts provider edits that the server accepted. A refresh that started before one of them may carry
@@ -634,8 +668,7 @@ final class AppModel {
             retryPendingCloses()
         } catch let error as StremioError where error.isSessionExpired {
             guard activeProfileId == profileId, authKey == key else { return }
-            endSession()
-            errorMessage = usesWatcherAccount || activeProfile?.usesWatcherAccount == true ? "Your Watcher session ended. Sign in again." : "Your Stremio session ended. Sign in again."
+            endSession()   // the sign-in screen says so (`signedOutProfile`)
         } catch {
             guard activeProfileId == profileId, authKey == key else { return }
             if addons.isEmpty { errorMessage = error.localizedDescription }

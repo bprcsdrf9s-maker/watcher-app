@@ -42,7 +42,7 @@ enum Edition: String, CaseIterable, Identifiable, Sendable {
 
     static func of(_ stream: StreamItem) -> Edition {
         cache.withLock { $0[stream.id] } ?? {
-            let found = of(text: [stream.name ?? "", stream.details, stream.filename ?? ""].joined(separator: "\n"))
+            let found = of(text: stream.text { of(text: $0) != .theatrical })
             cache.withLock {
                 if $0.count > 3000 { $0.removeAll(keepingCapacity: true) }
                 $0[stream.id] = found

@@ -618,6 +618,14 @@ do {
           && MetaItem.releaseTitle("Blade.Runner.2049.2017.2160p.WEB-DL")?.year == "2017", "file names: year in the title kept")
     check(MetaItem.releaseTitle("Blade Runner 2049") == nil && MetaItem.releaseTitle("Apollo 13") == nil
           && MetaItem.releaseTitle("Mr. & Mrs. Smith") == nil, "ordinary titles left alone")
+    check(["S.W.A.T.", "S.W.A.T", "M.A.S.H", "E.T.", "R.I.P.D.", "If....", "Ph.D."].allSatisfy { MetaItem.releaseTitle($0) == nil },
+          "names spelled with dots left alone")
+    func title(_ file: String) -> String? { MetaItem.releaseTitle(file)?.title }
+    check(title("S.W.A.T.2017.1080p.WEB-DL") == "S.W.A.T." && title("L.A.Confidential.1997.1080p.BluRay") == "L.A. Confidential"
+          && title("The.Man.from.U.N.C.L.E.2015.2160p") == "The Man from U.N.C.L.E.", "file names: acronyms keep their dots")
+    check(title("Am.I.A.Monster.2019.1080p") == "Am I A Monster" && title("Vitamin.C.2006.720p") == "Vitamin C"
+          && title("Malcolm_X_1992_1080p") == "Malcolm X", "file names: single letters that are words")
+    check(title("E.T. the Extra-Terrestrial 1982 1080p") == "E.T. the Extra-Terrestrial", "file names: with spaces too")
 }
 
 // One movie listed under several spellings, as in a Trending row made of files and titles.
@@ -796,6 +804,48 @@ do {
     check(LanguageCode.order(["spa", nil, "eng", "en"], for: "en,eng") == [3, 2],
           "language: only the ones asked for")
     check(LanguageCode.list("en,eng, es") == ["en", "es"], "language: the setting as a list")
+}
+
+// Addon links, pasted as they come: a key after "?" stays where it is.
+do {
+    func link(_ text: String) -> String? { AddonDescriptor.manifestURL(fromLink: text)?.absoluteString }
+    let plain = "https://addon.example/abc/manifest.json"
+    check([plain, "stremio://addon.example/abc/manifest.json", "addon.example/abc", " https://addon.example/abc/ ", "HTTPS://addon.example/abc/manifest.json",
+           "https://addon.example/abc/manifest.json/", plain + "#top"].allSatisfy { link($0) == plain }, "addon link: every way to write it")
+    check(link("https://addon.example/manifest.json?key=a1") == "https://addon.example/manifest.json?key=a1"
+          && link("stremio://addon.example/abc?key=a1&b=c%2Fd") == "https://addon.example/abc/manifest.json?key=a1&b=c%2Fd", "addon link: with a key at the end")
+    check(link("addon.example/manifest.json?from=https://x.example") == "https://addon.example/manifest.json?from=https://x.example"
+          && link("https://addon.example/a%7Cb%2Fc/manifest.json") == "https://addon.example/a%7Cb%2Fc/manifest.json", "addon link: its own encoding kept")
+    check(link("addon.example:7000") == "https://addon.example:7000/manifest.json", "addon link: with a port")
+    check(["", "http://addon.example/manifest.json", "https://", "ftp://addon.example"].allSatisfy { link($0) == nil }, "addon link: not one")
+}
+
+// A title's own words aren't labels: "Uncut Gems" isn't an uncut version.
+do {
+    func stream(_ name: String, _ file: String, for titles: String...) -> StreamItem {
+        let json = try! JSONSerialization.data(withJSONObject: ["name": name, "url": "https://x.example/\(file)", "behaviorHints": ["filename": file]])
+        var item = try! JSONDecoder().decode(StreamItem.self, from: json)
+        item.lookedUpFor = titles
+        return item
+    }
+    func cuts(_ streams: StreamItem...) -> [Edition] { Edition.available(in: streams) }
+    let gems = "Uncut Gems"
+    check(cuts(stream("4K", "Uncut.Gems.2019.2160p.mkv", for: gems), stream("1080p", "video.mkv", for: gems), stream("Uncut Gems (2019)", "UncutGems.mkv", for: gems)) == [.theatrical],
+          "a title with \"uncut\" in it has one version")
+    check(cuts(stream("4K", "Uncut.Gems.2019.EXTENDED.mkv", for: gems), stream("4K", "Uncut.Gems.2019.UNCUT.mkv", for: gems)) == [.extended, .uncut],
+          "its real versions still count")
+    check(cuts(stream("", "The.Final.Cut.2004.mkv", for: "The Final Cut"), stream("", "Final.Cut.2004.mkv", for: "The Final Cut"),
+               stream("", "Directors.Cut.2016.mkv", for: "Director's Cut")) == [.theatrical], "Final Cut and Director's Cut as titles")
+    check(cuts(stream("", "Show.S03E05.Uncut.1080p.mkv", for: "Show", "Uncut"), stream("", "Show.S03E05.1080p.mkv", for: "Show", "Uncut")) == [.theatrical],
+          "an episode's title")
+    check(cuts(stream("", "Dawn.of.the.Dead.UNCUT.mkv", for: "Dawn of the Dead"), stream("", "Dawn.of.the.Dead.mkv", for: "Dawn of the Dead")) == [.theatrical, .uncut],
+          "other titles as before")
+    let junk = { (s: StreamItem) in BestStream.Labels.of(s).notJunk == 0 }
+    check(!junk(stream("", "Cam.2018.1080p.WEB-DL.mkv", for: "Cam")) && junk(stream("", "Cam.2018.HDCAM.mkv", for: "Cam")) && junk(stream("", "Movie.2018.CAM.mkv", for: "Movie")),
+          "\"Cam\" the movie isn't a theater recording")
+    let hdr = { (s: StreamItem) in BestStream.Labels.of(s).hdr > 1 }
+    check(!hdr(stream("HDRezka 1080p", "movie.mp4")) && !hdr(stream("", "Movie.2023.HDRip.mkv")) && hdr(stream("HDRezka 4K HDR", "movie.mp4")) && hdr(stream("", "Movie.2023.HDR10.HDRezka.Studio.mkv")),
+          "HDRezka is a site, not HDR")
 }
 
 print("\(passes) passed, \(failures) failed")

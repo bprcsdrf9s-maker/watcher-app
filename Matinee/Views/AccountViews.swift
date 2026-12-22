@@ -23,6 +23,7 @@ struct SignInView: View {
     }
 
     private var subtitle: String {
+        if let old = model.signedOutProfile, mode == old.signInMode { return old.sessionEnded }
         switch mode {
         case .create: return "Just an email and a password. My List, Continue Watching and your progress follow you to every device."
         case .signIn: return "Welcome back. Your lists and progress are waiting."
@@ -122,6 +123,12 @@ struct SignInView: View {
             LinkCodeView()
                 .presentationDetents([.medium])
         }
+        .onAppear {
+            // Signed in before: straight to signing in again, with the email filled in.
+            guard let old = model.signedOutProfile else { return }
+            mode = old.signInMode
+            if email.isEmpty { email = old.email ?? "" }
+        }
     }
 
     private func switchTo(_ next: Mode) {
@@ -189,7 +196,7 @@ struct LinkCodeView: View {
         .task { await run() }
     }
 
-    /// Shows a code and waits for it to be approved. Codes expire, so a new one replaces it every 5 minutes.
+    /// Shows a code and waits for it to be approved. Codes expire, so a new one replaces it after 5 minutes.
     private func run() async {
         // The profile this sign-in is for, fixed now in case another one becomes active meanwhile.
         let ticket = model.beginSignIn()
@@ -198,15 +205,10 @@ struct LinkCodeView: View {
                 let created = try await StremioAPI.createLinkCode()
                 code = created
                 error = nil
-                let expires = Date().addingTimeInterval(300)
-                while Date() < expires {
-                    try await Task.sleep(for: .seconds(3))
-                    if let key = try await StremioAPI.readLinkCode(created.code) {
-                        try await model.signIn(linkAuthKey: key, ticket: ticket)
-                        dismiss()
-                        return
-                    }
-                }
+                guard let key = try await StremioAPI.approval(of: created) else { continue }
+                try await model.signIn(linkAuthKey: key, ticket: ticket)
+                dismiss()
+                return
             } catch is CancellationError {
                 return
             } catch {

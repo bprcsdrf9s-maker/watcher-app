@@ -91,7 +91,8 @@ struct TVTabs: View {
                     .environment(\.watcherTabVisible, selection == .library)
             }
             Tab("Profile", systemImage: "person.crop.circle", value: TVTab.settings) {
-                NavigationStack { TVSettingsView().tvDestinations() }
+                NavigationStack(path: path(.settings)) { TVSettingsView().tvDestinations() }
+                    .environment(\.watcherTabVisible, selection == .settings)
             }
         }
         .task {
@@ -110,9 +111,7 @@ struct TVTabs: View {
         }
         .onChange(of: model.pendingDetail) { _, item in
             guard let item else { return }
-            let tab = selection == .settings ? TVTab.home : selection
-            selection = tab
-            paths[tab, default: NavigationPath()].append(TVRoute.meta(item))
+            paths[selection, default: NavigationPath()].append(TVRoute.meta(item))
             model.pendingDetail = nil
         }
     }
@@ -132,6 +131,8 @@ enum TVRoute: Hashable {
     case liveSports
     /// Discover, opened on a type or on the first one: pushed by value so it keeps its grid.
     case discover(type: String?)
+    case advancedSettings
+    case about
 }
 
 extension View {
@@ -152,6 +153,10 @@ extension View {
                 TVLiveSportsView()
             case let .discover(type):
                 TVDiscoverView(initialType: type)
+            case .advancedSettings:
+                TVAdvancedSettingsView()
+            case .about:
+                TVAboutView()
             }
         }
     }

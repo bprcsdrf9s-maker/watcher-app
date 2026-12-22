@@ -32,7 +32,7 @@ struct TVStreamPickerView: View {
         .task {
             // The list Play or the title page fetched a moment ago, when there is one.
             streams = StreamPrefetch.shared.model(for: target, addons: model.addons)
-            await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId, titleId: target.meta.id)
+            await streams.load(addons: model.addons, for: target)
         }
     }
 

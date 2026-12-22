@@ -59,6 +59,22 @@ struct AddonDescriptor: Decodable, Identifiable, Hashable {
     static func == (lhs: AddonDescriptor, rhs: AddonDescriptor) -> Bool { lhs.transportUrl == rhs.transportUrl }
     func hash(into hasher: inout Hasher) { hasher.combine(transportUrl) }
 
+    /// The manifest an addon link leads to: https://… or stremio://…, with or without /manifest.json, keeping a key
+    /// after "?". Nil for anything else.
+    static func manifestURL(fromLink link: String) -> URL? {
+        var text = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.lowercased().hasPrefix("stremio://") { text = "https://" + text.dropFirst("stremio://".count) }
+        if !text.prefix(while: { !"/?#".contains($0) }).hasSuffix(":") { text = "https://" + text }
+        guard var parts = URLComponents(string: text), parts.scheme?.lowercased() == "https",
+              let host = parts.host, !host.isEmpty else { return nil }
+        parts.scheme = "https"
+        parts.fragment = nil
+        var path = parts.percentEncodedPath
+        while path.hasSuffix("/") { path.removeLast() }
+        parts.percentEncodedPath = path.hasSuffix("/manifest.json") ? path : path + "/manifest.json"
+        return parts.url
+    }
+
     /// Mirrors stremio-core's `Manifest::is_resource_supported` for meta, stream and subtitles.
     func supports(resource: String, type: String, id: String) -> Bool {
         guard let res = manifest.resources.first(where: { $0.name == resource }) else { return false }
@@ -497,6 +513,8 @@ struct StreamItem: Decodable, Identifiable, Hashable {
     let videoSize: Int64?
     let notWebReady: Bool
     let requestHeaders: [String: String]
+    /// The name of the movie it was looked up for, or of the show and its episode.
+    var lookedUpFor: [String] = []
 
     struct Hints: Decodable {
         let filename: String?
@@ -529,6 +547,20 @@ struct StreamItem: Decodable, Identifiable, Hashable {
 
     /// The text block addons put under the stream name (Torrentio puts the file name, size and source here).
     var details: String { (description ?? title ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// Its name, description and file name in lower case, to look for a label in. `names` says whether a text has that
+    /// label: a title that has it itself is left out ("Uncut Gems" isn't an uncut version, "Cam" no theater recording).
+    func text(lookingFor names: (String) -> Bool) -> String {
+        var text = [name ?? "", details, filename ?? ""].joined(separator: "\n").lowercased()
+        for title in lookedUpFor.map({ $0.lowercased() }) where names(title) {
+            var words = title.split { !$0.isLetter && !$0.isNumber }.map { NSRegularExpression.escapedPattern(for: String($0)) }
+            if words.count > 1, ["the", "a", "an"].contains(words[0]) { words.removeFirst() }
+            text = text.replacingOccurrences(
+                of: #"(?<![\p{L}\p{N}])"# + words.joined(separator: #"[^\p{L}\p{N}]*"#) + #"(?![\p{L}\p{N}])"#,
+                with: " ", options: .regularExpression)
+        }
+        return text
+    }
 
     var isPlayableInApp: Bool { url != nil }
 
@@ -895,12 +927,23 @@ extension MetaItem {
     static func releaseTitle(_ name: String) -> (title: String, year: String?)? {
         let text = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let tags = #"2160p|1080p|720p|576p|480p|4k|uhd|bluray|blu-ray|bdrip|brrip|remux|web-?dl|webrip|hdrip|dvdrip|hdtv|x264|x265|hevc|h\.?26[45]|av1"#
-        let joined = !text.contains(" ") && text.filter({ $0 == "." || $0 == "_" }).count >= 2
+        // "S.W.A.T." and "If...." have dots too, but aren't several words joined with them.
+        let pieces = text.split { $0 == "." || $0 == "_" }
+        let joined = !text.contains(" ") && pieces.count >= 3 && !pieces.allSatisfy { $0.count == 1 }
         let tagged = text.range(of: #"(^|[ ._\-\[\(])(\#(tags))($|[ ._\-\]\)])"#,
                                 options: [.regularExpression, .caseInsensitive]) != nil
         guard joined || tagged else { return nil }
+        /// Dots and underscores become spaces, except in an acronym: "S.W.A.T.2017…" is "S.W.A.T.".
         func clean(_ s: Substring) -> String {
-            s.replacingOccurrences(of: #"[._\s]+"#, with: " ", options: .regularExpression)
+            var out = "", rest = String(s)
+            while let run = rest.range(of: #"(?<![\p{L}\p{N}])\p{L}(\.\p{L})+(?![\p{L}\p{N}])"#, options: .regularExpression) {
+                // ("Am.I.A.Monster" is words.)
+                let letters = rest[run] == "I.A" ? "I A" : rest[run].replacingOccurrences(of: ".", with: "\u{0}") + "\u{0}"
+                out += "\(rest[..<run.lowerBound])\(letters) "
+                rest = String(rest[run.upperBound...])
+            }
+            return (out + rest).replacingOccurrences(of: #"[._\s]+"#, with: " ", options: .regularExpression)
+                .replacingOccurrences(of: "\u{0}", with: ".")
                 .trimmingCharacters(in: CharacterSet(charactersIn: " -([")).trimmingCharacters(in: .whitespaces)
         }
         let ns = text as NSString

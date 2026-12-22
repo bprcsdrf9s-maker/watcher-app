@@ -18,6 +18,12 @@ enum StremioError: LocalizedError {
         }
     }
 
+    /// The server answered, and the answer was no (rather than a connection problem or a garbled reply).
+    var isRefusal: Bool {
+        if case .api = self { return true }
+        return false
+    }
+
     /// Stremio's API answers a dead session with code 1 ("Session does not exist").
     var isSessionExpired: Bool {
         if case let .api(message, code) = self {
@@ -80,28 +86,29 @@ enum StremioAPI {
         let email: String?
     }
 
-    private static func account(from result: Any) throws -> Account {
+    /// `email` is the one typed to sign in, for an answer that leaves it out.
+    private static func account(from result: Any, email: String? = nil) throws -> Account {
         guard let dict = result as? [String: Any], let key = dict["authKey"] as? String else {
             throw StremioError.badResponse
         }
         let user = dict["user"] as? [String: Any]
-        return Account(authKey: key, email: user?["email"] as? String)
+        return Account(authKey: key, email: user?["email"] as? String ?? email)
     }
 
     static func login(email: String, password: String) async throws -> Account {
         let result = try await call("login", ["type": "Login", "email": email, "password": password, "facebook": false])
-        return try account(from: result)
+        return try account(from: result, email: email)
     }
 
     /// Creates a Watcher account (no Stremio needed). It starts with Cinemeta and OpenSubtitles.
     static func registerWatcher(email: String, password: String) async throws -> Account {
         let result = try await call("register", ["email": email, "password": password], base: watcherBase)
-        return try account(from: result)
+        return try account(from: result, email: email)
     }
 
     static func loginWatcher(email: String, password: String) async throws -> Account {
         let result = try await call("login", ["email": email, "password": password], base: watcherBase)
-        return try account(from: result)
+        return try account(from: result, email: email)
     }
 
     /// Ends every other session of this Watcher account (other phones, tablets, TVs, the web); this one stays.
@@ -121,9 +128,11 @@ enum StremioAPI {
         return try account(from: result)
     }
 
+    /// The account's email; nil when it has none.
     static func getUserEmail(authKey: String) async throws -> String? {
         let result = try await call("getUser", ["type": "GetUser", "authKey": authKey])
-        return (result as? [String: Any])?["email"] as? String
+        guard let user = result as? [String: Any] else { throw StremioError.badResponse }
+        return user["email"] as? String
     }
 
     static func logout(authKey: String) async {
@@ -147,15 +156,29 @@ enum StremioAPI {
         return LinkCode(code: code, link: (dict["link"] as? String).flatMap(URL.init(string:)))
     }
 
+    /// Waits until a code is approved and returns the auth key; nil once it's `lifetime` seconds old. A check that
+    /// doesn't get through (approving it in Safari puts the app in the background, which ends its requests) says
+    /// nothing about the code: it's kept until Stremio has answered.
+    static func approval(of code: LinkCode, lifetime: TimeInterval = 300, every seconds: Double = 3) async throws -> String? {
+        let expires = Date().addingTimeInterval(lifetime)
+        while true {
+            try await Task.sleep(for: .seconds(seconds))
+            do {
+                if let key = try await readLinkCode(code.code) { return key }
+            } catch { continue }
+            if Date() >= expires { return nil }
+        }
+    }
+
     /// Returns the auth key once the code has been approved, or nil while it's still waiting.
-    static func readLinkCode(_ code: String) async throws -> String? {
+    private static func readLinkCode(_ code: String) async throws -> String? {
         var comps = URLComponents(url: linkBase.appendingPathComponent("read"), resolvingAgainstBaseURL: false)!
         comps.queryItems = [URLQueryItem(name: "type", value: "Read"), URLQueryItem(name: "code", value: code)]
         let (data, _) = try await session.data(from: comps.url!)
         do {
             let result = try unwrap(data)
             return (result as? [String: Any])?["authKey"] as? String
-        } catch is StremioError {
+        } catch let error as StremioError where error.isRefusal {
             // "not approved yet" comes back as an API error; keep polling.
             return nil
         }

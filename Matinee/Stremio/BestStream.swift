@@ -196,9 +196,12 @@ enum BestStream {
             // Theater recordings and fake 4K never win while anything else is available. A ".ts" at the end
             // of a name is the MPEG transport-stream file type, not a telesync label, so it's taken off
             // first; "HDTS", "telesync" or a "ts" label before the extension still count.
-            let labels = lower.replacingOccurrences(of: #"(?m)\.ts(?=\s|$)"#, with: "", options: .regularExpression)
-            let junk = labels.range(of: "(^|[^a-z0-9])(cam|camrip|hdcam|ts|hdts|telesync|tc|telecine|scr|screener|dvdscr)([^a-z0-9]|$)",
-                                    options: .regularExpression) != nil
+            func saysTheater(_ text: String) -> Bool {
+                text.replacingOccurrences(of: #"(?m)\.ts(?=\s|$)"#, with: "", options: .regularExpression)
+                    .range(of: "(^|[^a-z0-9])(cam|camrip|hdcam|ts|hdts|telesync|tc|telecine|scr|screener|dvdscr)([^a-z0-9]|$)",
+                           options: .regularExpression) != nil
+            }
+            let junk = saysTheater(stream.text(lookingFor: saysTheater))
                 || has("upscale", "upscaling", "ai-enhanced", "ai enhanced")
             notJunk = junk ? 0 : 1
 
@@ -207,8 +210,8 @@ enum BestStream {
 
             let dv = has("dolby vision", "dovi") || word("dv")
             let hdr10plus = has("hdr10+", "hdr10plus", "hdr10 plus")
-            // "HDRip"/"HDRRip" is a low-quality rip, not HDR.
-            let hdr10 = lower.range(of: "hdr(?!-?r?ip)", options: .regularExpression) != nil
+            // "HDRip"/"HDRRip" is a low-quality rip, not HDR; HDRezka is a site.
+            let hdr10 = lower.range(of: "hdr(?!-?r?ip|ezka)", options: .regularExpression) != nil
             saysHDR10Plus = hdr10plus
             if dv && (hdr10plus || hdr10) { hdr = 5 }   // DV with an HDR10 base layer
             else if hdr10plus { hdr = 4 }

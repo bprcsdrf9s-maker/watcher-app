@@ -125,6 +125,10 @@ enum DiskCache {
         try? Data(contentsOf: folder.appendingPathComponent(name))
     }
 
+    static func has(_ name: String) -> Bool {
+        FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path)
+    }
+
     static func remove(_ name: String) {
         try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
     }

@@ -22,11 +22,14 @@ struct TVSignInView: View {
                     Image(systemName: "play.circle.fill").font(.system(size: 64)).foregroundStyle(Theme.accent)
                     Text("Watcher").font(.system(size: 72, weight: .heavy))
                 }
+                let old = model.signedOutProfile.flatMap { mode == $0.signInMode ? $0 : nil }
                 if mode == .stremio {
+                    if let old { Text(old.sessionEnded).font(.callout).multilineTextAlignment(.center) }
                     stremioCode
                 } else {
-                    Text(mode == .create ? "All you need is an email and a password." : "Welcome back.")
+                    Text(old?.sessionEnded ?? (mode == .create ? "All you need is an email and a password." : "Welcome back."))
                         .font(.watcher(.title3, .semibold))
+                        .multilineTextAlignment(.center)
                     Text("My List, Continue Watching and your progress follow your Watcher account to every device. Tip: type with your iPhone when the keyboard appears.")
                         .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
@@ -75,6 +78,12 @@ struct TVSignInView: View {
             LinearGradient(colors: [Color(red: 0.13, green: 0.09, blue: 0.27), Theme.background],
                            startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
+        }
+        .onAppear {
+            // Signed in before: straight to signing in again, with the email filled in.
+            guard let old = model.signedOutProfile else { return }
+            mode = old.signInMode
+            if email.isEmpty { email = old.email ?? "" }
         }
         .task(id: mode == .stremio) {
             if mode == .stremio { await runLinkCode() }
@@ -131,7 +140,7 @@ struct TVSignInView: View {
         working = false
     }
 
-    /// Shows a link code and waits for it to be approved on another device. Codes expire, so get a new one every 5 minutes.
+    /// Shows a link code and waits for it to be approved on another device. Codes expire, so a new one replaces it after 5 minutes.
     private func runLinkCode() async {
         // The profile this sign-in is for, fixed now in case another one becomes active meanwhile.
         let ticket = model.beginSignIn()
@@ -140,17 +149,13 @@ struct TVSignInView: View {
                 let created = try await StremioAPI.createLinkCode()
                 code = created
                 codeError = nil
-                let expires = Date().addingTimeInterval(300)
-                while !Task.isCancelled && Date() < expires {
-                    try await Task.sleep(for: .seconds(3))
-                    if let key = try await StremioAPI.readLinkCode(created.code) {
-                        try await model.signIn(linkAuthKey: key, ticket: ticket)
-                        return
-                    }
-                }
+                guard let key = try await StremioAPI.approval(of: created) else { continue }
+                try await model.signIn(linkAuthKey: key, ticket: ticket)
+                return
             } catch is CancellationError {
                 return
             } catch {
+                code = nil
                 codeError = "Couldn't get a sign-in code. Check the Apple TV's internet connection."
                 try? await Task.sleep(for: .seconds(10))
             }
@@ -196,13 +201,13 @@ struct TVSettingsView: View {
                 }
                 BasicWatchOptions()
                 Section {
-                    NavigationLink("Advanced") { TVAdvancedSettingsView() }
+                    NavigationLink("Advanced", value: TVRoute.advancedSettings)
                 }
                 Section {
                     Button("Sign Out", role: .destructive) { confirmSignOut = true }
                 }
                 Section {
-                    NavigationLink("About Watcher") { TVAboutView() }
+                    NavigationLink("About Watcher", value: TVRoute.about)
                 } footer: {
                     Text("Recommendations use TMDB. Press and hold a title and choose Not Interested to stop seeing it.")
                 }

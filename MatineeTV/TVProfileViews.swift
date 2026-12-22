@@ -154,9 +154,9 @@ struct TVProfileSignInHeader: View {
         if let profile = model.activeProfile {
             HStack(spacing: 24) {
                 ProfileAvatar(avatar: profile.avatar, size: 70)
-                Text(profile.email == nil ? "New profile: \(profile.name)" : profile.name)
+                Text(profile.isNew ? "New profile: \(profile.name)" : profile.name)
                     .font(.headline)
-                if profile.email == nil {
+                if profile.isNew {
                     Button("Cancel") { model.cancelAddingProfile() }
                 } else if model.profiles.count > 1 {
                     Button("Switch Profile") { model.choosingProfile = true }

@@ -261,7 +261,7 @@ final class Downloads {
         guard let account = model.currentAccount, !model.addons.isEmpty else { return }
         model.notice = "Finding a file to download…"
         let streams = StreamsModel()
-        await streams.load(addons: model.addons, type: target.meta.type, videoId: target.videoId, titleId: target.meta.id)
+        await streams.load(addons: model.addons, for: target)
         guard !Task.isCancelled, account.key == model.currentAccount?.key,
               account.profileId == model.activeProfileId else { return }
         if let id, !items.contains(where: { $0.id == id && $0.state == .failed }) { return }

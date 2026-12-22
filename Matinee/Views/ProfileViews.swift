@@ -198,11 +198,11 @@ struct ProfileSignInHeader: View {
         if let profile = model.activeProfile {
             HStack(spacing: 10) {
                 ProfileAvatar(avatar: profile.avatar, size: 34)
-                Text(profile.email == nil ? "New profile: \(profile.name)" : profile.name)
+                Text(profile.isNew ? "New profile: \(profile.name)" : profile.name)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
                 Spacer()
-                if profile.email == nil {
+                if profile.isNew {
                     Button("Cancel") { model.cancelAddingProfile() }
                         .font(.subheadline.weight(.semibold))
                 } else if model.profiles.count > 1 {

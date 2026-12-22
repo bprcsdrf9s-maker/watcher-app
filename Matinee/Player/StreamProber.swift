@@ -319,7 +319,7 @@ final class TitleQuality {
             // Shared with Play: the streams looked up here are the ones Play starts from. If Play or the stream
             // list already asked, this waits for that same answer.
             let streams = StreamPrefetch.shared.model(for: target, addons: addons)
-            await streams.load(addons: addons, type: target.meta.type, videoId: target.videoId, titleId: target.meta.id)
+            await streams.load(addons: addons, for: target)
             let probes = ProbeCache.shared
             @MainActor func readBest() -> [String]? {
                 let pool = EditionChoice.shared.filter(streams.groups.flatMap(\.streams).filter {

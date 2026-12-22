@@ -7,8 +7,9 @@ struct SearchView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.sizing) private var sizing
     @State private var query = ""
-    @State private var sections: [AddonClient.SearchSection] = []
-    /// The trimmed query `sections` answer. Results show only while it matches what's typed now.
+    /// Every addon's answers in one grid, each title once.
+    @State private var found: [MetaItem] = []
+    /// The trimmed query `found` answers. Results show only while it matches what's typed now.
     @State private var resultsFor = ""
     /// Popular titles to browse before typing.
     @State private var popular = RecommendationsModel()
@@ -22,12 +23,7 @@ struct SearchView: View {
     /// (nothing from the old search can be tapped) and shows loading until the new answer arrives.
     private var upToDate: Bool { resultsFor == trimmed }
 
-    /// Every addon's answers in one grid, each title once, for the current query only.
-    private var results: [MetaItem] {
-        guard upToDate else { return [] }
-        var seen = Set<String>()
-        return sections.flatMap(\.items).filter { seen.insert($0.id).inserted }
-    }
+    private var results: [MetaItem] { upToDate ? found : [] }
 
     private var suggestions: [MetaItem] {
         var seen = NotInterested.ids(profile: model.activeProfileId)
@@ -85,13 +81,14 @@ struct SearchView: View {
         .task(id: trimmed) {
             let q = trimmed
             // Clearing the box drops the old results, so the suggestions come back.
-            guard q.count >= 2 else { sections = []; resultsFor = ""; return }
+            guard q.count >= 2 else { found = []; resultsFor = ""; return }
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled else { return }
-            let found = await AddonClient.search(q, addons: model.addons)
+            let sections = await AddonClient.search(q, addons: model.addons)
             // An answer for a query that has since changed is dropped, never shown.
             guard !Task.isCancelled, q == trimmed else { return }
-            sections = found
+            // (Two addons can list one title under different ids.)
+            found = MetaItem.unique(sections.flatMap(\.items))
             resultsFor = q
         }
     }
