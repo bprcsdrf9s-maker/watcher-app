@@ -49,7 +49,8 @@ struct PlaybackRequest {
     var automaticEngine: PlayerEngine {
         // A file Apple's player already showed with sound but no picture goes straight to mpv next time.
         if AppleCantShow.contains(self) { return .mpv }
-        let wantsSubtitles = subtitleLoader != nil && UserDefaults.standard.bool(forKey: Pref.autoSubtitles)
+        // (Addons have none for live channels and games.)
+        let wantsSubtitles = subtitleLoader != nil && !isLive && UserDefaults.standard.bool(forKey: Pref.autoSubtitles)
         // The file was opened: its real container, video storage and sound decide, not its name.
         if let probe {
             let av1 = BestStream.hardwareAV1
@@ -327,12 +328,16 @@ final class PlaybackSession {
     func recoverOrWait(markWhenReplaced url: URL? = nil) {
         connectionCheck?.cancel()
         connectionCheck = Task { [weak self] in
+            var outage = false
             while !Task.isCancelled, await !NetworkStatus.shared.reachesInternet() {
+                outage = true
                 try? await Task.sleep(for: .seconds(3))
             }
+            // It was the internet, not the stream: a stalled one gets a moment to go on by itself, and isn't hidden.
+            if outage, url != nil { try? await Task.sleep(for: .seconds(10)) }
             guard let self, !Task.isCancelled else { return }
             if self.isPlayingFine?() == true { return }   // it went on by itself meanwhile
-            self.switchOrWait(stalled: url)
+            self.switchOrWait(stalled: outage ? nil : url)
         }
     }
 
@@ -406,7 +411,8 @@ final class PlaybackSession {
     func reachedEnd() {
         guard !finished, !recovering, !isPlaceholderClip else { return }
         if isMovie {
-            openMoreLikeThis(movieOver: true)
+            // (Without a known length it may just be all there was before the connection dropped.)
+            if duration > 0 { openMoreLikeThis(movieOver: true) }
         } else if startsNextEpisode, upNextStart != nil, !upNextDismissed {
             if nextRequest != nil {
                 playNext()

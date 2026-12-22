@@ -110,6 +110,9 @@ final class MPVPlayer: ObservableObject {
     private var reopenedAt: Double = 0
     private var nextTry = Date.distantPast
     private var wasOffline = false
+    /// Wi-Fi with nothing behind it (an outage, a router starting up) counts as no network at all.
+    private var internetDown = false
+    private var checkingInternet = false
     private var kept = KeptTracks()
 
     /// The audio and subtitles to go back to when the stream opens again. mpv forgets them, and an addon's
@@ -883,6 +886,7 @@ final class MPVPlayer: ObservableObject {
                 return nil
             }
             lost = false
+            internetDown = false
             // The viewer jumped somewhere else while the stream was opening again: go there.
             if !source.isLive, abs(drop.place - reopenedAt) > 1 { return drop.place }
             drop.landed()
@@ -919,20 +923,31 @@ final class MPVPlayer: ObservableObject {
         waitForConnection(h)
     }
 
-    /// The stream didn't open. With no network that says nothing about it, and one that was already playing
+    /// The stream didn't open. With no internet that says nothing about it, and one that was already playing
     /// gets a few more tries.
     private func openingFailed(_ h: OpaquePointer, error: Int32) {
         reopening = false
-        if !source.isFile, isLost || !NetworkStatus.shared.isOnline {
+        if source.isFile {
+            fail(.notVideo, Self.cantPlay)
+        } else if isLost {
             waitForConnection(h)
+        } else if error == MPV_ERROR_LOADING_FAILED.rawValue {
+            checkInternet(h) { reached in
+                if reached { self.fail(.connection, Self.cantPlay) } else { self.waitForConnection(h) }
+            }
         } else {
-            fail(error == MPV_ERROR_LOADING_FAILED.rawValue ? .connection : .notVideo, "This stream couldn't be played.")
+            fail(.notVideo, Self.cantPlay)
         }
     }
+    private static let cantPlay = "This stream couldn't be played."
 
     private func waitForConnection(_ h: OpaquePointer) {
         guard let wait = withDrop({ lost = true; return drop.wait }) else {
-            fail(.connection, "The connection to this stream was lost.")
+            // The last try failed too. But that isn't the stream's doing while the internet is what's missing.
+            nextTry = .distantFuture
+            checkInternet(h) { reached in
+                if reached { self.fail(.connection, "The connection to this stream was lost.") }
+            }
             return
         }
         nextTry = Date().addingTimeInterval(wait)
@@ -940,14 +955,32 @@ final class MPVPlayer: ObservableObject {
             self.buffering = true
             self.reconnecting = true
         }
+        checkInternet(h)
         reopenIfDue(h)
+    }
+
+    /// Asks whether the internet answers, and keeps the answer in `internetDown`.
+    private func checkInternet(_ h: OpaquePointer, then done: ((Bool) -> Void)? = nil) {
+        guard !checkingInternet || done != nil else { return }
+        checkingInternet = true
+        Task { [weak self] in
+            let reached = await NetworkStatus.shared.reachesInternet()
+            guard let self else { return }
+            self.eventQueue.async {
+                guard self.mpv == h else { return }
+                self.checkingInternet = false
+                self.internetDown = !reached
+                done?(reached)
+            }
+        }
     }
 
     /// Opens the stream again where playback was. Also asked every 2 seconds, by the picture watchdog's timer.
     private func reopenIfDue(_ h: OpaquePointer) {
         guard isLost, !reopening, !queueFailed else { return }
-        guard NetworkStatus.shared.isOnline else {
+        guard NetworkStatus.shared.isOnline, !internetDown else {
             wasOffline = true
+            if internetDown { checkInternet(h) }
             return
         }
         if wasOffline {
@@ -1038,8 +1071,8 @@ final class MPVPlayer: ObservableObject {
         // switch to a backup when there is one, at the same spot. Reported again after each recovery.
         let userPaused = getFlag(h, "pause"), seeking = getFlag(h, "seeking")
         let notStarted = !queueStarted && !queueFailed
-        // With no network at all, another stream couldn't do better.
-        let offline = !source.isFile && !NetworkStatus.shared.isOnline
+        // With no internet, another stream couldn't do better.
+        let offline = !source.isFile && (!NetworkStatus.shared.isOnline || internetDown)
         if !userPaused, !seeking, !offline, notStarted || isLost || getFlag(h, "paused-for-cache") {
             pictureWatch.stuckTicks += 1
             if pictureWatch.stuckTicks >= 10, !pictureWatch.stallReported {
