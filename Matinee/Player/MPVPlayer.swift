@@ -11,6 +11,16 @@ struct MPVTrack: Identifiable, Hashable {
     let selected: Bool
 }
 
+/// Why a stream can't go on.
+enum StreamFailure {
+    /// It played without a picture or sound here: this device can't show the file.
+    case cantShow
+    /// It opened, but isn't something that plays (a web page instead of a video, for one).
+    case notVideo
+    /// It didn't open, or its connection was lost and never came back.
+    case connection
+}
+
 /// Workarounds from MPVKit's Metal demo: MoltenVK sometimes sets a 1x1 drawable, and the
 /// EDR flag only takes effect when set on the main thread.
 final class MPVMetalLayer: CAMetalLayer {
@@ -45,13 +55,18 @@ final class MPVPlayer: ObservableObject {
     @Published private(set) var paused = false
     @Published private(set) var buffering = true
     @Published private(set) var started = false
+    /// The video reached its real end (never just a lost connection).
     @Published private(set) var ended = false
+    /// The connection was lost: the stream opens again by itself, at the same spot, once it can.
+    @Published private(set) var reconnecting = false
     @Published private(set) var speed: Double = 1
     /// The video's own frame rate (23.976, 25, 29.97…), once mpv knows it.
     @Published private(set) var videoFrameRate: Double = 0
     @Published private(set) var audioTracks: [MPVTrack] = []
     @Published private(set) var subtitleTracks: [MPVTrack] = []
     @Published var errorMessage: String?
+    /// Goes with `errorMessage`, and is set just before it.
+    private(set) var failure = StreamFailure.connection
     /// True while the stream hasn't started within 20 seconds, or has been stuck loading for 20
     /// seconds while playing (not paused or seeking); false again once it moves.
     @Published private(set) var longStall = false
@@ -72,11 +87,63 @@ final class MPVPlayer: ObservableObject {
     private var queueStarted = false
     private var queueFailed = false
 
+    /// What to open, now and again after a lost connection. Set once, in start().
+    private struct Source {
+        var target = ""
+        var isFile = true
+        var isLive = false
+    }
+    private var source = Source()
+    /// Where playback really is, and whether the connection is lost right now. Jumps come from the main
+    /// thread and times from eventQueue, so both are only touched through `withDrop`.
+    private var drop = DropWatch(startAt: 0)
+    private var lost = false
+    private let dropLock = NSLock()
+
+    // Only on eventQueue:
+    private var length: Double = 0
+    private var atEnd = false
+    /// mpv was asked to open the stream again and hasn't answered yet.
+    private var reopening = false
+    /// It opened (while still lost): the next picture means playback goes on.
+    private var reopened = false
+    private var reopenedAt: Double = 0
+    private var nextTry = Date.distantPast
+    private var wasOffline = false
+    private var kept = KeptTracks()
+
+    /// The audio and subtitles to go back to when the stream opens again. mpv forgets them, and an addon's
+    /// subtitles have to be added again.
+    private struct KeptTracks {
+        var audio: String?
+        var subtitle: String?
+        /// The chosen subtitle is an addon's: its link.
+        var addonSubtitle: String?
+    }
+
+    /// Subtitles from addons, in the order they came. Only on eventQueue.
+    private struct ExternalSubtitle {
+        let url: String
+        let title: String
+        let language: String
+    }
+    private var externals: [ExternalSubtitle] = []
+    /// With Subtitles on: the addon subtitles in the viewer's language, best first, until one is on.
+    private var wantedSubtitles: [String] = []
+    /// Links whose subtitle couldn't be loaded.
+    private var failedSubtitles: Set<String> = []
+    /// How often the 2-second timer has seen a wanted subtitle still loading.
+    private var subtitleWaits = 0
+    private var subtitleLanguages = ""
+    private var autoSubtitles = false
+
     struct Options {
         var hardwareDecoding = true
         var audioLanguages = "en,eng"
         var subtitleLanguages = "en,eng"
         var autoSubtitles = false
+        /// A live channel or game: reopened at the live edge, never at an old time.
+        var isLive = false
     }
 
     deinit {
@@ -142,7 +209,9 @@ final class MPVPlayer: ObservableObject {
         set("video-rotate", "no")
         set("sub-use-margins", "no")
         applyMargins(set)
+        // mpv stops at the end of the file and says so; `fileEnded` tells the real end from a lost connection.
         set("keep-open", "yes")
+        set("keep-open-pause", "no")
         set("ytdl", "no")
         set("cache", "yes")
         set("demuxer-max-bytes", "300MiB")
@@ -158,21 +227,23 @@ final class MPVPlayer: ObservableObject {
         set("audio-exclusive", "yes")
 
         set("subs-match-os-language", "no")
+        autoSubtitles = options.autoSubtitles
+        subtitleLanguages = options.subtitleLanguages
         if options.autoSubtitles {
             set("slang", options.subtitleLanguages)
             set("subs-fallback", "yes")
+            // Full subtitles, not the track that only translates signs and foreign lines.
+            set("subs-fallback-forced", "no")
         } else {
             set("sid", "no")
         }
         if startAt > 1 { set("start", String(format: "%.3f", startAt)) }
-        for (name, value) in headers where !name.isEmpty {
-            set("http-header-fields-append", "\(name): \(value)")
-        }
 
         guard mpv_initialize(h) >= 0 else {
             errorMessage = "Something went wrong starting playback."
             return
         }
+        for field in Self.headerFields(headers) { command(["change-list", "http-header-fields", "append", field]) }
 
         mpv_observe_property(h, 0, "time-pos", MPV_FORMAT_DOUBLE)
         mpv_observe_property(h, 0, "duration", MPV_FORMAT_DOUBLE)
@@ -191,8 +262,18 @@ final class MPVPlayer: ObservableObject {
             Unmanaged<MPVPlayer>.fromOpaque(ctx).takeUnretainedValue().drainEvents()
         }, Unmanaged.passUnretained(self).toOpaque())
 
-        let target = url.isFileURL ? url.path : url.absoluteString
-        command(["loadfile", target, "replace"])
+        source = Source(target: url.isFileURL ? url.path : url.absoluteString, isFile: url.isFileURL, isLive: options.isLive)
+        withDrop { drop = DropWatch(startAt: startAt) }
+        command(["loadfile", source.target, "replace"])
+    }
+
+    /// The request headers a stream needs, as mpv takes them: one "Name: value" each. (Added one at a time
+    /// with change-list, so a value may contain commas.)
+    static func headerFields(_ headers: [String: String]) -> [String] {
+        headers.sorted { $0.key < $1.key }.compactMap { name, value in
+            let field = "\(name): \(value)"
+            return name.isEmpty || field.contains(where: \.isNewline) ? nil : field
+        }
     }
 
     /// Stops playback and frees mpv off the main thread. Holds on to self until mpv is gone,
@@ -220,13 +301,30 @@ final class MPVPlayer: ObservableObject {
     func pause() { setFlag("pause", true) }
 
     func seek(to seconds: Double) {
-        position = seconds
-        command(["seek", String(format: "%.3f", max(0, seconds)), "absolute+exact"])
+        let target = max(0, seconds)
+        position = target
+        leaveEnd()
+        // While the connection is lost, the stream opens again at the new spot instead.
+        let waiting = withDrop { drop.jumped(to: target); return lost }
+        if !waiting { command(["seek", String(format: "%.3f", target), "absolute+exact"]) }
     }
 
     func skip(_ seconds: Double) {
-        command(["seek", String(format: "%.3f", seconds), "relative"])
+        leaveEnd()
+        let (target, waiting) = withDrop {
+            let limit = duration > 1 ? duration - 1 : .greatestFiniteMagnitude
+            drop.jumped(to: min(drop.place + seconds, max(limit, drop.place)))
+            return (drop.place, lost)
+        }
+        if waiting {
+            position = target
+        } else {
+            command(["seek", String(format: "%.3f", seconds), "relative"])
+        }
     }
+
+    /// A jump away from the end: Play pressed right after it counts.
+    private func leaveEnd() { eventQueue.async { self.atEnd = false } }
 
     func setSpeed(_ value: Double) {
         guard let h = mpv else { return }
@@ -235,21 +333,96 @@ final class MPVPlayer: ObservableObject {
     }
 
     func selectAudio(_ id: Int) { setString("aid", String(id)) }
-    func selectSubtitle(_ id: Int?) { setString("sid", id.map(String.init) ?? "no") }
+    func selectSubtitle(_ id: Int?) {
+        // The viewer's own choice (Off included) is never changed by subtitles that arrive later.
+        eventQueue.async { self.wantedSubtitles = [] }
+        setString("sid", id.map(String.init) ?? "no")
+    }
 
-    /// Adds an external subtitle. mpv downloads it on its own thread (an async command), so nothing waits
-    /// on the download, and closing the player simply drops any that haven't finished.
-    func addSubtitle(url: URL, title: String, lang: String) {
-        guard let h = mpv else { return }
-        Self.asyncCommand(h, ["sub-add", url.absoluteString, "auto", title, lang])
+    /// Adds an addon's subtitles to the menu, a few per language. With Subtitles on, the first one in the
+    /// viewer's language comes on, unless the file already shows its own.
+    func addSubtitles(_ subtitles: [AddonSubtitle]) {
+        var perLanguage: [String: Int] = [:]
+        let picked = subtitles.compactMap { sub -> ExternalSubtitle? in
+            let count = perLanguage[sub.lang, default: 0] + 1
+            guard count <= 3 else { return nil }
+            perLanguage[sub.lang] = count
+            let name = Locale.current.localizedString(forLanguageCode: sub.lang) ?? sub.lang
+            return ExternalSubtitle(url: sub.url.absoluteString, title: "\(name) \(count)", language: sub.lang)
+        }
+        eventQueue.async {
+            guard let h = self.mpv, !picked.isEmpty else { return }
+            self.externals = picked
+            if self.autoSubtitles {
+                self.wantedSubtitles = LanguageCode.order(picked.map(\.language), for: self.subtitleLanguages)
+                    .map { picked[$0].url }
+                self.subtitleWaits = 0
+            }
+            self.loadExternals(h)
+        }
+    }
+
+    /// mpv downloads each one on its own thread (an async command), so nothing waits on them, and closing the
+    /// player simply drops any that haven't finished. The answer comes back in `process`, with the place in
+    /// `externals` as its number.
+    private func loadExternals(_ h: OpaquePointer) {
+        failedSubtitles = []
+        for (i, sub) in externals.enumerated() {
+            Self.asyncCommand(h, ["sub-add", sub.url, sub.url == kept.addonSubtitle ? "select" : "auto",
+                                  sub.title, sub.language], reply: Self.subtitleReply + UInt64(i))
+        }
+    }
+    private static let subtitleReply: UInt64 = 1000
+
+    /// With Subtitles on: the file's own full subtitles in the viewer's language. (Left alone, mpv can settle on
+    /// a forced track, which only translates signs and foreign lines, or on none.)
+    private func showOwnSubtitle(_ h: OpaquePointer) {
+        guard autoSubtitles else { return }
+        var ids: [Int] = [], languages: [String?] = []
+        for i in 0..<max(0, getInt(h, "track-list/count")) where getString(h, "track-list/\(i)/type") == "sub" {
+            let title = (getString(h, "track-list/\(i)/title") ?? "").lowercased()
+            if getFlag(h, "track-list/\(i)/external") || getFlag(h, "track-list/\(i)/forced")
+                || title.contains("forced") || title.contains("commentary") { continue }
+            // The file's default track goes first among those in the same language.
+            let place = getFlag(h, "track-list/\(i)/default") ? 0 : ids.count
+            ids.insert(getInt(h, "track-list/\(i)/id"), at: place)
+            languages.insert(getString(h, "track-list/\(i)/lang"), at: place)
+        }
+        if let best = LanguageCode.order(languages, for: subtitleLanguages).first {
+            mpv_set_property_string(h, "sid", String(ids[best]))
+        }
+    }
+
+    /// Turns on the best addon subtitle in the viewer's language that has loaded, waiting a few seconds for a
+    /// better one that's still loading.
+    private func showWantedSubtitle(_ h: OpaquePointer, patient: Bool = true) {
+        guard !wantedSubtitles.isEmpty else { return }
+        var loaded: [String: Int] = [:]
+        for i in 0..<max(0, getInt(h, "track-list/count")) where getString(h, "track-list/\(i)/type") == "sub" {
+            if getFlag(h, "track-list/\(i)/selected") {
+                // Already showing one that will do: in the viewer's language, or with none given.
+                let language = getString(h, "track-list/\(i)/lang")
+                let fits = LanguageCode.canonical(language) == nil || LanguageCode.rank(language, in: subtitleLanguages) != nil
+                if fits, !getFlag(h, "track-list/\(i)/forced") { wantedSubtitles = []; return }
+            }
+            if let link = getString(h, "track-list/\(i)/external-filename") { loaded[link] = getInt(h, "track-list/\(i)/id") }
+        }
+        for link in wantedSubtitles {
+            if let id = loaded[link] {
+                wantedSubtitles = []
+                mpv_set_property_string(h, "sid", String(id))
+                return
+            }
+            if patient, !failedSubtitles.contains(link) { return }
+        }
     }
 
     /// Hands a command to mpv without waiting for it. mpv copies the arguments before this returns.
-    private static func asyncCommand(_ h: OpaquePointer, _ args: [String]) {
+    private static func asyncCommand(_ h: OpaquePointer, _ args: [String], reply: UInt64 = 0) {
         var cargs: [UnsafePointer<CChar>?] = args.map { UnsafePointer(strdup($0)) }
         cargs.append(nil)
         defer { for ptr in cargs where ptr != nil { free(UnsafeMutablePointer(mutating: ptr)) } }
-        _ = mpv_command_async(h, 0, &cargs)
+        _ = mpv_command_async(h, reply, &cargs)
     }
 
     /// mpv's MoltenVK output never notices the layer being resized (e.g. on rotation): it keeps
@@ -554,6 +727,10 @@ final class MPVPlayer: ObservableObject {
 
     private func command(_ args: [String]) {
         guard let h = mpv else { return }
+        run(h, args)
+    }
+
+    private func run(_ h: OpaquePointer, _ args: [String]) {
         var cargs: [UnsafePointer<CChar>?] = args.map { UnsafePointer(strdup($0)) }
         cargs.append(nil)
         defer {
@@ -607,43 +784,59 @@ final class MPVPlayer: ObservableObject {
             let name = String(cString: prop.name)
             switch name {
             case "time-pos":
-                if let v = double(prop) { onMain { self.position = v } }
+                if let v = double(prop) { moved(to: v) }
             case "duration":
-                if let v = double(prop) { onMain { self.duration = v } }
+                if let v = double(prop) {
+                    length = v
+                    onMain { self.duration = v }
+                }
             case "speed":
                 if let v = double(prop) { onMain { self.speed = v } }
             case "container-fps":
                 if let v = double(prop) { onMain { self.videoFrameRate = v } }
             case "pause":
-                if let v = flag(prop) { onMain { self.paused = v } }
+                guard let v = flag(prop) else { break }
+                if !v, atEnd {
+                    mpv_set_property_string(h, "pause", "yes")   // nothing left to play: stay paused there
+                } else {
+                    onMain { self.paused = v }
+                }
             case "paused-for-cache":
-                if let v = flag(prop) { onMain { self.buffering = v } }
+                if let v = flag(prop), !isLost { onMain { self.buffering = v } }
             case "eof-reached":
-                if let v = flag(prop) { onMain { self.ended = v } }
+                guard let v = flag(prop) else { break }
+                if v {
+                    fileEnded(h)
+                } else {
+                    atEnd = false
+                    onMain { self.ended = false }
+                }
             case "track-list/count", "aid", "sid":
                 refreshTracks(h)
             default:
                 break
             }
         case MPV_EVENT_FILE_LOADED:
+            if reopening {
+                reopening = false
+                reopened = true
+                restoreTracks(h)
+            } else {
+                showOwnSubtitle(h)
+            }
             refreshTracks(h)
             onMain { self.onFileLoaded?() }
         case MPV_EVENT_PLAYBACK_RESTART:
-            queueStarted = true
-            onMain {
-                self.buffering = false
-                self.started = true
-            }
+            playbackRestarted(h)
         case MPV_EVENT_END_FILE:
             guard let data = event.data else { return }
             let end = data.assumingMemoryBound(to: mpv_event_end_file.self).pointee
-            if end.reason == MPV_END_FILE_REASON_ERROR {
-                queueFailed = true
-                onMain {
-                    self.buffering = false
-                    self.errorMessage = "This stream couldn't be played."
-                }
-            }
+            if end.reason == MPV_END_FILE_REASON_ERROR { openingFailed(h, error: end.error) }
+        case MPV_EVENT_COMMAND_REPLY:
+            guard event.reply_userdata >= Self.subtitleReply else { return }
+            let i = Int(event.reply_userdata - Self.subtitleReply)
+            if event.error < 0, externals.indices.contains(i) { failedSubtitles.insert(externals[i].url) }
+            showWantedSubtitle(h)
         default:
             break
         }
@@ -657,6 +850,152 @@ final class MPVPlayer: ObservableObject {
     private func flag(_ prop: mpv_event_property) -> Bool? {
         guard prop.format == MPV_FORMAT_FLAG, let d = prop.data else { return nil }
         return d.assumingMemoryBound(to: Int32.self).pointee != 0
+    }
+
+    // MARK: A lost connection
+    //
+    // When the connection drops, mpv tries again for about 11 seconds, then takes it for the end of the file:
+    // it plays what it has and stops, and nothing makes it go on. So an end that comes too early opens the
+    // stream again at the same spot, as soon as there's a network, for a couple of minutes at most.
+
+    private func withDrop<T>(_ work: () -> T) -> T {
+        dropLock.lock()
+        defer { dropLock.unlock() }
+        return work()
+    }
+
+    private var isLost: Bool { withDrop { lost } }
+
+    private func moved(to time: Double) {
+        guard withDrop({ drop.moved(to: time, duration: length) }) else { return }
+        onMain { self.position = time }
+    }
+
+    /// The picture is there: the file opened, or a jump landed.
+    private func playbackRestarted(_ h: OpaquePointer) {
+        queueStarted = true
+        let back = reopened
+        reopened = false
+        if !back, isLost { return }   // the old file, still waiting where it stopped
+        let elsewhere = withDrop { () -> Double? in
+            guard back else {
+                drop.landed()
+                return nil
+            }
+            lost = false
+            // The viewer jumped somewhere else while the stream was opening again: go there.
+            if !source.isLive, abs(drop.place - reopenedAt) > 1 { return drop.place }
+            drop.landed()
+            return nil
+        }
+        if let elsewhere {
+            run(h, ["seek", String(format: "%.3f", elsewhere), "absolute+exact"])
+        } else if let time = getDouble(h, "time-pos") {
+            moved(to: time)
+        }
+        onMain {
+            self.buffering = false
+            self.reconnecting = false
+            self.started = true
+        }
+    }
+
+    /// mpv has nothing left to play: the end of the video, or of what it got before the connection dropped.
+    private func fileEnded(_ h: OpaquePointer) {
+        guard !queueFailed else { return }
+        // A live channel whose playlist is finished is a recording now, with a real end.
+        let live = source.isLive && !(getFlag(h, "seekable") && !getFlag(h, "partially-seekable"))
+        let (over, first) = withDrop { (drop.isOver(duration: length, isLive: live), drop.tries == 0) }
+        if source.isFile || over {
+            atEnd = true
+            mpv_set_property_string(h, "pause", "yes")
+            onMain {
+                self.buffering = false
+                self.ended = true
+            }
+            return
+        }
+        if first { keepTracks(h) }
+        waitForConnection(h)
+    }
+
+    /// The stream didn't open. With no network that says nothing about it, and one that was already playing
+    /// gets a few more tries.
+    private func openingFailed(_ h: OpaquePointer, error: Int32) {
+        reopening = false
+        if !source.isFile, isLost || !NetworkStatus.shared.isOnline {
+            waitForConnection(h)
+        } else {
+            fail(error == MPV_ERROR_LOADING_FAILED.rawValue ? .connection : .notVideo, "This stream couldn't be played.")
+        }
+    }
+
+    private func waitForConnection(_ h: OpaquePointer) {
+        guard let wait = withDrop({ lost = true; return drop.wait }) else {
+            fail(.connection, "The connection to this stream was lost.")
+            return
+        }
+        nextTry = Date().addingTimeInterval(wait)
+        onMain {
+            self.buffering = true
+            self.reconnecting = true
+        }
+        reopenIfDue(h)
+    }
+
+    /// Opens the stream again where playback was. Also asked every 2 seconds, by the picture watchdog's timer.
+    private func reopenIfDue(_ h: OpaquePointer) {
+        guard isLost, !reopening, !queueFailed else { return }
+        guard NetworkStatus.shared.isOnline else {
+            wasOffline = true
+            return
+        }
+        if wasOffline {
+            wasOffline = false
+            nextTry = .distantPast
+            withDrop { drop.networkReturned() }
+        }
+        guard Date() >= nextTry else { return }
+        reopening = true
+        reopened = false
+        reopenedAt = withDrop { drop.triedAgain(); return drop.place }
+        mpv_set_property_string(h, "start", source.isLive || reopenedAt < 1 ? "none" : String(format: "%.3f", reopenedAt))
+        run(h, ["loadfile", source.target, "replace"])
+    }
+
+    private func fail(_ why: StreamFailure, _ message: String) {
+        queueFailed = true
+        withDrop { lost = false }
+        onMain {
+            self.buffering = false
+            self.reconnecting = false
+            guard self.errorMessage == nil else { return }
+            self.failure = why
+            self.errorMessage = message
+        }
+    }
+
+    private func keepTracks(_ h: OpaquePointer) {
+        kept = KeptTracks(audio: "no", subtitle: "no")
+        for i in 0..<max(0, getInt(h, "track-list/count")) where getFlag(h, "track-list/\(i)/selected") {
+            let id = String(getInt(h, "track-list/\(i)/id"))
+            switch getString(h, "track-list/\(i)/type") {
+            case "audio": kept.audio = id
+            case "sub":
+                if getFlag(h, "track-list/\(i)/external") {
+                    kept.addonSubtitle = getString(h, "track-list/\(i)/external-filename")
+                } else {
+                    kept.subtitle = id
+                }
+            default: break
+            }
+        }
+    }
+
+    private func restoreTracks(_ h: OpaquePointer) {
+        if let audio = kept.audio { mpv_set_property_string(h, "aid", audio) }
+        if let subtitle = kept.subtitle { mpv_set_property_string(h, "sid", subtitle) }
+        loadExternals(h)
     }
 
     // MARK: Picture watchdog
@@ -690,11 +1029,18 @@ final class MPVPlayer: ObservableObject {
             pictureTimer?.cancel()
             return
         }
+        reopenIfDue(h)
+        if !wantedSubtitles.isEmpty, !externals.isEmpty {
+            subtitleWaits += 1
+            if subtitleWaits > 2 { showWantedSubtitle(h, patient: false) }
+        }
         // Not started after 20 seconds, or stuck loading for 20 seconds while playing: the players
         // switch to a backup when there is one, at the same spot. Reported again after each recovery.
         let userPaused = getFlag(h, "pause"), seeking = getFlag(h, "seeking")
         let notStarted = !queueStarted && !queueFailed
-        if !userPaused, !seeking, notStarted || getFlag(h, "paused-for-cache") {
+        // With no network at all, another stream couldn't do better.
+        let offline = !source.isFile && !NetworkStatus.shared.isOnline
+        if !userPaused, !seeking, !offline, notStarted || isLost || getFlag(h, "paused-for-cache") {
             pictureWatch.stuckTicks += 1
             if pictureWatch.stuckTicks >= 10, !pictureWatch.stallReported {
                 pictureWatch.stallReported = true
@@ -729,9 +1075,8 @@ final class MPVPlayer: ObservableObject {
         // A movie file with no sound track at all.
         if !hasTrack(h, type: "audio") {
             pictureWatch.done = true
-            queueFailed = true
             mpv_set_property_string(h, "pause", "yes")
-            onMain { if self.errorMessage == nil { self.errorMessage = "This stream has no sound on this device." } }
+            fail(.cantShow, "This stream has no sound on this device.")
             return
         }
         let fps = getDouble(h, "container-fps").flatMap { $0 > 1 ? $0 : nil } ?? 24
@@ -741,13 +1086,8 @@ final class MPVPlayer: ObservableObject {
         pictureWatch.strikes = (noOutput || shownTooFew || droppingMost) ? pictureWatch.strikes + 1 : 0
         guard pictureWatch.strikes >= 2 else { return }
         pictureWatch.done = true
-        queueFailed = true
         mpv_set_property_string(h, "pause", "yes")
-        onMain {
-            if self.errorMessage == nil {
-                self.errorMessage = "This stream has no picture on this device."
-            }
-        }
+        fail(.cantShow, "This stream has no picture on this device.")
     }
 
     private func hasTrack(_ h: OpaquePointer, type: String) -> Bool {
@@ -824,7 +1164,9 @@ final class MPVPlayer: ObservableObject {
         if let lang, !lang.isEmpty, !["und", "unk", "mis", "zxx"].contains(lang.lowercased()) {
             // "pt-BR" keeps its region ("Portuguese (Brazil)") so two variants stay apart.
             let regional = lang.contains("-") || lang.contains("_") ? Locale.current.localizedString(forIdentifier: lang) : nil
-            name = regional ?? Locale.current.localizedString(forLanguageCode: lang) ?? lang.uppercased()
+            // "fre" and "pob" (subtitle sites' own codes) read "French" and "Portuguese".
+            name = regional ?? Locale.current.localizedString(forLanguageCode: LanguageCode.canonical(lang) ?? lang)
+                ?? lang.uppercased()
         } else if let title, !title.isEmpty, title.count <= 24, !title.contains("."), tags.isEmpty {
             name = title
         } else {

@@ -26,9 +26,22 @@ enum StreamProber {
         tag(0xF8, 0x34, 0x30, 0x33),   // 403
         tag(0xF8, 0x34, 0x30, 0x34),   // 404
         tag(0xF8, 0x34, 0x58, 0x58),   // other 4xx
-        tag(0xF8, 0x35, 0x58, 0x58),   // 5xx
         tag(0x49, 0x4E, 0x44, 0x41),   // INDA: not a media file (an error page)
     ]
+    /// The server can't send it right now.
+    private static let busyServer: Set<Int32> = [
+        tag(0xF8, 0x35, 0x58, 0x58),   // 5xx
+        tag(0xF8, 0x34, 0x32, 0x39),   // 429: too many requests
+    ]
+
+    /// `probe`, off the main thread.
+    static func look(at url: URL, headers: [String: String], timeout: TimeInterval = 10) async -> ProbeOutcome {
+        await withCheckedContinuation { done in
+            DispatchQueue.global(qos: .utility).async {
+                done.resume(returning: probe(url: url, headers: headers, timeout: timeout))
+            }
+        }
+    }
 
     /// Blocking; call off the main thread. `timeout` covers the whole read.
     static func probe(url: URL, headers: [String: String], timeout: TimeInterval) -> ProbeOutcome {
@@ -66,7 +79,7 @@ enum StreamProber {
         let opened = avformat_open_input(&input, url.absoluteString, nil, &options)
         guard opened == 0, let fmt = input else {
             // On failure FFmpeg has already freed the context.
-            return deadLink.contains(opened) ? .unplayable : .unknown
+            return deadLink.contains(opened) ? .unplayable : busyServer.contains(opened) ? .busy : .unknown
         }
         defer { avformat_close_input(&input) }
 
@@ -87,6 +100,7 @@ enum StreamProber {
 
         var video: ProbedFile.Video?
         var audio: [ProbedFile.Audio] = []
+        var subtitles: [String] = []
         for i in 0..<Int(fmt.pointee.nb_streams) {
             guard let stream = fmt.pointee.streams[i], let par = stream.pointee.codecpar else { continue }
             let codec = String(cString: avcodec_get_name(par.pointee.codec_id))
@@ -119,12 +133,17 @@ enum StreamProber {
                 let profile = avcodec_profile_name(par.pointee.codec_id, par.pointee.profile).map { String(cString: $0) }
                 audio.append(ProbedFile.Audio(codec: codec, channels: Int(par.pointee.ch_layout.nb_channels),
                                               profile: profile))
+            case AVMEDIA_TYPE_SUBTITLE:
+                // Forced tracks (0x0040) only translate signs and foreign lines.
+                guard stream.pointee.disposition & 0x0040 == 0,
+                      let language = av_dict_get(stream.pointee.metadata, "language", nil, 0)?.pointee.value else { continue }
+                subtitles.append(String(cString: language))
             default:
                 break
             }
         }
         let file = ProbedFile(container: container, duration: duration, size: Int64(size),
-                              video: video, audio: audio)
+                              video: video, audio: audio, subtitles: subtitles)
         if video == nil && !file.audioOnlyFile { return .unknown }
         return .file(file)
     }
@@ -139,7 +158,8 @@ enum StreamProber {
 }
 
 /// What's been learned about each stream's file this session. Each link is opened once, at most four
-/// at a time, and only for the few streams that are in the running to play.
+/// at a time, and only for the few streams that are in the running to play. One that couldn't play is opened
+/// again after a few minutes, in case it's ready by then.
 @MainActor
 final class ProbeCache {
     static let shared = ProbeCache()
@@ -154,29 +174,37 @@ final class ProbeCache {
             headers = stream.requestHeaders
         }
     }
-    private var outcomes: [RequestKey: ProbeOutcome] = [:]
+    private var outcomes: [RequestKey: (result: ProbeOutcome, at: Date)] = [:]
     private var running: [RequestKey: Task<ProbeOutcome, Never>] = [:]
     private let gate = DispatchSemaphore(value: 4)
     private let queue = DispatchQueue(label: "watcher.probe", qos: .userInitiated, attributes: .concurrent)
 
+    private func outcome(_ key: RequestKey) -> ProbeOutcome? {
+        guard let known = outcomes[key] else { return nil }
+        if Date().timeIntervalSince(known.at) < known.result.goodFor { return known.result }
+        outcomes[key] = nil
+        retried.remove(key)
+        return nil
+    }
+
     /// The file's contents, once it has been read.
     func file(for stream: StreamItem) -> ProbedFile? {
-        RequestKey(stream).flatMap { outcomes[$0]?.file }
+        RequestKey(stream).flatMap { outcome($0)?.file }
     }
 
     /// Opening the file showed it can't play: a dead link, or a debrid "not cached yet" clip where the movie
     /// or episode should be.
     func isUnplayable(_ stream: StreamItem, isTitle: Bool, isLive: Bool) -> Bool {
-        guard let key = RequestKey(stream), let outcome = outcomes[key] else { return false }
+        guard let key = RequestKey(stream), let outcome = outcome(key) else { return false }
         switch outcome {
-        case .unplayable: return true
+        case .unplayable, .busy: return true
         case let .file(f): return (isTitle && !isLive && f.audioOnlyFile) || f.isPlaceholderClip(isTitle: isTitle, isLive: isLive)
         case .unknown: return false
         }
     }
 
     func isChecked(_ stream: StreamItem) -> Bool {
-        RequestKey(stream).map { outcomes[$0] != nil } ?? true
+        RequestKey(stream).map { outcome($0) != nil } ?? true
     }
 
     private var retried: Set<RequestKey> = []
@@ -186,7 +214,7 @@ final class ProbeCache {
     func recheckSlow(_ streams: [StreamItem], timeout: TimeInterval) async {
         let slow = streams.filter { stream in
             guard let key = RequestKey(stream) else { return false }
-            return outcomes[key] == .unknown && running[key] == nil && !retried.contains(key)
+            return outcome(key) == .unknown && running[key] == nil && !retried.contains(key)
         }
         guard !slow.isEmpty else { return }
         for stream in slow {
@@ -201,7 +229,7 @@ final class ProbeCache {
     /// Starts reading the files not read yet (no waiting).
     func start(_ streams: [StreamItem], timeout: TimeInterval = 6) {
         for stream in streams {
-            guard let key = RequestKey(stream), outcomes[key] == nil, running[key] == nil else { continue }
+            guard let key = RequestKey(stream), outcome(key) == nil, running[key] == nil else { continue }
             let url = key.url, headers = key.headers
             let gate = gate, queue = queue
             running[key] = Task { [weak self] in
@@ -213,7 +241,7 @@ final class ProbeCache {
                         done.resume(returning: result)
                     }
                 }
-                self?.outcomes[key] = outcome
+                self?.outcomes[key] = (outcome, Date())
                 self?.running[key] = nil
                 return outcome
             }

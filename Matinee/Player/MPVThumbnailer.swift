@@ -99,10 +99,8 @@ final class MPVThumbnailer: @unchecked Sendable {
         opt("demuxer-readahead-secs", "1")
         opt("network-timeout", "20")
         opt("sws-scaler", "fast-bilinear")
-        for (name, value) in headers where !name.isEmpty {
-            opt("http-header-fields-append", "\(name): \(value)")
-        }
         guard mpv_initialize(h) >= 0 else { return }
+        for field in MPVPlayer.headerFields(headers) { command(["change-list", "http-header-fields", "append", field]) }
 
         var params = [
             mpv_render_param(type: MPV_RENDER_PARAM_API_TYPE, data: UnsafeMutableRawPointer(apiType)),

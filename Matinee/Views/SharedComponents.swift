@@ -382,6 +382,18 @@ struct OfflineBanner: View {
     }
 }
 
+/// Under the player's spinner while a lost connection is being opened again.
+struct ReconnectingNote: View {
+    var body: some View {
+        Text(Connectivity.shared.offline ? "No internet connection" : "Reconnecting…")
+            .font(.headline)
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.6), radius: 4)
+            .fixedSize()
+            .accessibilityAddTraits(.updatesFrequently)
+    }
+}
+
 struct Chip: View {
     let text: String
     var highlighted = false

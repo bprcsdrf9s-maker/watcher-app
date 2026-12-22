@@ -304,6 +304,27 @@ final class NetworkStatus: @unchecked Sendable {
         return online
     }
 
+    /// Whether the internet really answers. Wi-Fi can be connected with nothing behind it: a router starting
+    /// up, or a hotel's sign-in page. Any reply from either of two well-known servers will do.
+    func reachesInternet() async -> Bool {
+        guard isOnline else { return false }
+        return await withTaskGroup(of: Bool.self) { group in
+            for address in ["https://www.apple.com/library/test/success.html", "https://v3-cinemeta.strem.io/manifest.json"] {
+                group.addTask {
+                    guard let url = URL(string: address) else { return false }
+                    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 6)
+                    request.httpMethod = "HEAD"
+                    return (try? await URLSession.shared.data(for: request)) != nil
+                }
+            }
+            for await answered in group where answered {
+                group.cancelAll()
+                return true
+            }
+            return false
+        }
+    }
+
     /// Low Data Mode is on for this network.
     var isConstrained: Bool {
         lock.lock()

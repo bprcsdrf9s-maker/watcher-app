@@ -21,6 +21,7 @@ final class MPVPlayerViewController: UIViewController {
     private var addedSubtitles = false
     private var errorWatch: AnyCancellable?
     private var stallWatch: AnyCancellable?
+    private var endWatch: AnyCancellable?
     private var frameRateWatch: AnyCancellable?
     private weak var displayManager: AVDisplayManager?
     private lazy var scrub = TVScrubber(player: player)
@@ -105,22 +106,26 @@ final class MPVPlayerViewController: UIViewController {
             hardwareDecoding: defaults.bool(forKey: Pref.hardwareDecoding),
             audioLanguages: defaults.string(forKey: Pref.audioLanguages) ?? "en,eng",
             subtitleLanguages: defaults.string(forKey: Pref.subtitleLanguages) ?? "en,eng",
-            autoSubtitles: defaults.bool(forKey: Pref.autoSubtitles)
+            autoSubtitles: defaults.bool(forKey: Pref.autoSubtitles),
+            isLive: request.isLive
         )
         player.onFileLoaded = { [weak self] in
             self?.loadAddonSubtitles()
             self?.loadChapterSkips()
         }
-        // A stream that fails here is hidden from the stream list for a week.
-        let failedURL = request.url
         errorWatch = player.$errorMessage
             .compactMap { $0 }
             .first()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                BadStreams.mark(failedURL)
-                self?.session.recoverOrWait()
+                guard let self else { return }
+                self.session.streamFailed(self.player.failure)
             }
+        endWatch = player.$ended
+            .removeDuplicates()
+            .filter { $0 }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.session.reachedEnd() }
         frameRateWatch = player.$videoFrameRate
             .filter { $0 > 1 }
             .removeDuplicates()
@@ -134,8 +139,8 @@ final class MPVPlayerViewController: UIViewController {
                 guard let self else { return }
                 if stuck {
                     // Only hidden for a week when it's actually replaced; a stall can clear by itself.
-                    self.session.recoverOrWait(markWhenReplaced: failedURL)
-                } else {
+                    self.session.recoverOrWait(markWhenReplaced: self.session.request.url)
+                } else if self.player.errorMessage == nil {
                     self.session.stopWaitingForBackup()
                 }
             }
@@ -189,8 +194,9 @@ final class MPVPlayerViewController: UIViewController {
 
     private func report() {
         guard player.started else { return }
+        // The screen may lock during a long wait for the connection.
         session.tick(position: player.position, duration: player.duration, playing: !player.paused && !player.buffering,
-                     keepAwake: !player.paused)
+                     keepAwake: !player.paused && !player.reconnecting)
         headphones?.update(position: player.position, duration: player.duration,
                            playing: !player.paused && !player.buffering)
         updateSkip()
@@ -233,14 +239,7 @@ final class MPVPlayerViewController: UIViewController {
         Task { [weak self] in
             let subs = await loader()
             guard let self, !self.closed else { return }
-            var perLanguage: [String: Int] = [:]
-            for sub in subs {
-                let count = perLanguage[sub.lang, default: 0]
-                guard count < 3 else { continue }
-                perLanguage[sub.lang] = count + 1
-                let name = Locale.current.localizedString(forLanguageCode: sub.lang) ?? sub.lang
-                self.player.addSubtitle(url: sub.url, title: "\(name) \(count + 1)", lang: sub.lang)
-            }
+            self.player.addSubtitles(subs)
         }
     }
 
@@ -557,6 +556,9 @@ struct TVMPVControlsView: View {
 
             if (player.buffering || !player.started) && player.errorMessage == nil {
                 ProgressView().scaleEffect(1.5)
+                    .overlay {
+                        if player.reconnecting { ReconnectingNote().offset(y: 110) }
+                    }
             }
 
             if player.paused && player.started && !panel && !scrub.active && player.errorMessage == nil {

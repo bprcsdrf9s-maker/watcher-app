@@ -700,6 +700,77 @@ do {
     check(run { _ in .picture } == nil, "credits found: none in a movie without a crawl")
 }
 
+// A lost connection isn't the end of the video.
+do {
+    /// Plays from here to there, a frame's worth at a time.
+    func play(_ w: inout DropWatch, _ from: Double, _ to: Double, of length: Double) {
+        var t = from
+        while t <= to { _ = w.moved(to: t, duration: length); t += 0.5 }
+    }
+    var movie = DropWatch(startAt: 0)
+    play(&movie, 0, 840, of: 7200)
+    check(!movie.isOver(duration: 7200, isLive: false) && movie.place == 840, "drop: 14 minutes into a movie is a lost connection")
+    play(&movie, 840, 7190, of: 7200)
+    check(movie.isOver(duration: 7200, isLive: false), "drop: 10 seconds before the end is the end")
+
+    // Skipping ahead with no connection: mpv lands on the last second. The jump's own spot is kept.
+    var jump = DropWatch(startAt: 0)
+    play(&jump, 0, 600, of: 7200)
+    jump.jumped(to: 630)
+    check(!jump.moved(to: 600.04, duration: 7200), "drop: the old spot isn't shown during a jump")
+    jump.landed()
+    check(!jump.moved(to: 7200, duration: 7200), "drop: the last second nobody asked for isn't shown")
+    check(jump.place == 630 && !jump.isOver(duration: 7200, isLive: false), "drop: a jump that couldn't load picks up where it was going")
+    jump.jumped(to: 7195); jump.landed()
+    check(jump.moved(to: 7199.9, duration: 7200) && jump.isOver(duration: 7200, isLive: false), "drop: jumping to the end really ends it")
+
+    // A jump that lands a little before the asked spot (the nearest keyframe), or can't happen at all.
+    var near = DropWatch(startAt: 0)
+    play(&near, 0, 100, of: 3000)
+    near.jumped(to: 110); near.landed()
+    check(near.moved(to: 104, duration: 3000) && near.place == 104, "drop: a jump that lands early counts from there")
+    near.jumped(to: 900)
+    play(&near, 104, 107, of: 3000)
+    check(near.place == 107, "drop: a stream that can't jump keeps its real spot")
+
+    // Tries: spaced out, forgotten after 10 steady seconds or when the network returns, and limited.
+    var tries = DropWatch(startAt: 100)
+    check(tries.wait == 0, "drop: the first try is right away")
+    var waits: [Double] = []
+    while let wait = tries.wait, waits.count < 50 { waits.append(wait); tries.triedAgain() }
+    check(waits.count == 8 && waits.reduce(0, +) > 60 && waits.reduce(0, +) < 180, "drop: gives up after a couple of minutes")
+    tries.networkReturned()
+    check(tries.wait == 0, "drop: starts over when the network is back")
+    tries.triedAgain(); tries.landed()
+    play(&tries, 100, 105, of: 7200)
+    check(tries.tries == 1, "drop: five seconds of playback isn't settled yet")
+    play(&tries, 105.5, 112, of: 7200)
+    check(tries.tries == 0, "drop: ten steady seconds is")
+
+    // A file that says it's longer than it is, a live channel, and an unknown length.
+    var short = DropWatch(startAt: 0)
+    play(&short, 0, 2500, of: 2650)
+    check(!short.isOver(duration: 2650, isLive: false), "drop: two and a half minutes early is looked at again")
+    short.triedAgain(); short.triedAgain()
+    check(short.isOver(duration: 2650, isLive: false), "drop: a file that stops there every time is over")
+    check(!movie.isOver(duration: 7200, isLive: true) && short.isOver(duration: 0, isLive: false), "drop: live never ends; an unknown length does")
+}
+
+// Languages: the codes in the settings, from add-ons and inside files.
+do {
+    check(LanguageCode.canonical("eng") == "en" && LanguageCode.canonical("en-US") == "en" && LanguageCode.canonical("PT_br") == "pt",
+          "language: eng, en-US and PT_br")
+    check(LanguageCode.canonical("fre") == "fr" && LanguageCode.canonical("fra") == "fr" && LanguageCode.canonical("pob") == "pt", "language: both three-letter kinds")
+    check(LanguageCode.canonical("und") == nil && LanguageCode.canonical(nil) == nil && LanguageCode.canonical("") == nil, "language: none given")
+    check(LanguageCode.canonical("xyz") == "xyz", "language: a code it doesn't know")
+    check(LanguageCode.rank("eng", in: "en,eng") != nil && LanguageCode.rank("spa", in: "en,eng") == nil && LanguageCode.rank("spa", in: "es") != nil,
+          "language: fits the setting")
+    check(LanguageCode.order(["por", "eng", "pob", "spa"], for: "pob,por,en") == [2, 0, 1], "language: the setting's order, Brazilian first")
+    check(LanguageCode.order(["spa", nil, "eng", "en"], for: "en,eng") == [3, 2],
+          "language: only the ones asked for")
+    check(LanguageCode.list("en,eng, es") == ["en", "es"], "language: the setting as a list")
+}
+
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)
 

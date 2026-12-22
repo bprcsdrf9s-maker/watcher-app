@@ -40,6 +40,8 @@ struct ProbedFile: Equatable, Sendable {
     var size: Int64
     var video: Video?
     var audio: [Audio]
+    /// The languages of the file's own subtitles ("eng"), without the ones only for signs and foreign lines.
+    var subtitles: [String] = []
 
     var isMP4: Bool { container.contains("mp4") || container.contains("mov") }
     var isHLS: Bool { container == "hls" }
@@ -95,12 +97,21 @@ struct ProbedFile: Equatable, Sendable {
     /// screen and profile 5 (Dolby Vision only, no HDR10 base) shows wrong colors; Apple's player shows
     /// MP4 Dolby Vision properly.
     func showsPicture(hardwareAV1: Bool) -> Bool {
+        appleCanPlay(hardwareAV1: hardwareAV1) || mpvShowsPicture(hardwareAV1: hardwareAV1)
+    }
+
+    /// The same for mpv alone.
+    func mpvShowsPicture(hardwareAV1: Bool) -> Bool {
         guard let v = video else { return true }
-        if !decodable(hardwareAV1: hardwareAV1) { return false }
-        if appleCanPlay(hardwareAV1: hardwareAV1) { return true }
-        if v.dvProfile == 7 { return false }
-        if v.dvProfile == 5 || (v.dvProfile != nil && v.dvCompatibility == 0) { return false }
-        return true
+        guard decodable(hardwareAV1: hardwareAV1) else { return false }
+        return !(v.dvProfile == 7 || v.dvProfile == 5 || (v.dvProfile != nil && v.dvCompatibility == 0))
+    }
+
+    /// Whether Apple's player, which can't load addon subtitles, should play this file (one it can play) when
+    /// the viewer wants subtitles: when the file has its own in one of `languages` ("en,eng"), or when only
+    /// Apple's player shows its picture properly.
+    func appleSuitsSubtitles(languages: String, hardwareAV1: Bool) -> Bool {
+        subtitles.contains { LanguageCode.rank($0, in: languages) != nil } || !mpvShowsPicture(hardwareAV1: hardwareAV1)
     }
 
     /// HDR on the same scale as `BestStream.Score.hdr` (5 Dolby Vision with an HDR10 base, 4 HDR10+,
@@ -211,11 +222,20 @@ enum ProbeOutcome: Equatable, Sendable {
     case file(ProbedFile)
     /// The link is dead: the server refused it (an HTTP error) or sent something that isn't a video.
     case unplayable
+    /// The server answered that it can't send the file right now (an error on its side, or too many requests).
+    case busy
     /// No answer in time (or a network error): unknown, so the stream is judged by its description.
     case unknown
 
     var file: ProbedFile? {
         if case let .file(f) = self { return f }
         return nil
+    }
+
+    /// How long this answer counts. A file that was read stays what it is. A refused link, a busy server or a
+    /// "not cached yet" clip can be the real file a few minutes later, once the service has finished with it.
+    var goodFor: TimeInterval {
+        if let file, !file.isPlaceholderClip(isTitle: true, isLive: false) { return .infinity }
+        return 180
     }
 }

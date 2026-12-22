@@ -45,12 +45,18 @@ struct PlaybackRequest {
     var resumeKey: String { videoId ?? localKey ?? "file:" + url.lastPathComponent }
 
     /// Apple's player for formats it handles natively (AirPlay, PiP, Dolby audio passthrough);
-    /// mpv for MKV and anything else it can't open.
+    /// mpv for MKV and anything else it can't open, and when Subtitles is on and they come from addons.
     var automaticEngine: PlayerEngine {
         // A file Apple's player already showed with sound but no picture goes straight to mpv next time.
         if AppleCantShow.contains(self) { return .mpv }
+        let wantsSubtitles = subtitleLoader != nil && UserDefaults.standard.bool(forKey: Pref.autoSubtitles)
         // The file was opened: its real container, video storage and sound decide, not its name.
-        if let probe { return probe.appleCanPlay(hardwareAV1: BestStream.hardwareAV1) ? .apple : .mpv }
+        if let probe {
+            let av1 = BestStream.hardwareAV1
+            guard probe.appleCanPlay(hardwareAV1: av1) else { return .mpv }
+            let languages = UserDefaults.standard.string(forKey: Pref.subtitleLanguages) ?? ""
+            return !wantsSubtitles || probe.appleSuitsSubtitles(languages: languages, hardwareAV1: av1) ? .apple : .mpv
+        }
         let name = (filenameHint ?? url.lastPathComponent).lowercased()
         let ext = (name as NSString).pathExtension
         // Audio formats AVPlayer can't decode would play silently, so send those to mpv.
@@ -58,7 +64,7 @@ struct PlaybackRequest {
         let apple: Set<String> = ["mp4", "m4v", "mov", "m3u8", "mp3", "m4a", "aac", "wav", "caf"]
         let mpv: Set<String> = ["mkv", "mka", "avi", "webm", "flv", "wmv", "asf", "ts", "m2ts", "mts", "mpg",
                                 "mpeg", "vob", "ogv", "ogg", "divx", "xvid", "rm", "rmvb", "3gp", "iso", "flac", "opus"]
-        if apple.contains(ext) { return .apple }
+        if apple.contains(ext) { return wantsSubtitles ? .mpv : .apple }
         if mpv.contains(ext) { return .mpv }
         // Unknown (many debrid links have no extension): mpv plays anything. Apple's player would
         // often show its audio-only screen (sound, no picture) for an MKV or HEVC file it can't show.
@@ -86,6 +92,25 @@ enum AppleCantShow {
         list.removeAll { $0 == n }
         list.append(n)
         UserDefaults.standard.set(Array(list.suffix(limit)), forKey: key)
+    }
+}
+
+/// The Subtitles setting in Apple's player: with it on, the file's own subtitles in the viewer's language come
+/// on. With it off, the device's own caption setting decides, as in any other app.
+@MainActor
+enum AppleSubtitles {
+    /// The file's subtitle choices, for the player's menu.
+    @discardableResult
+    static func turnOn(for item: AVPlayerItem) async -> AVMediaSelectionGroup? {
+        guard let group = try? await item.asset.loadMediaSelectionGroup(for: .legible) else { return nil }
+        let defaults = UserDefaults.standard
+        guard defaults.bool(forKey: Pref.autoSubtitles) else { return group }
+        let options = group.options.filter { !$0.hasMediaCharacteristic(.containsOnlyForcedSubtitles) }
+        let languages = options.map { $0.extendedLanguageTag ?? $0.locale?.identifier }
+        if let best = LanguageCode.order(languages, for: defaults.string(forKey: Pref.subtitleLanguages) ?? "").first {
+            item.select(options[best], in: group)
+        }
+        return group
     }
 }
 
@@ -277,10 +302,41 @@ final class PlaybackSession {
         }
     }
 
+    /// The player gave up on this stream. One this device can't show is hidden from the stream list for a week.
+    /// One that didn't open, or lost its connection, is looked at once more first: only a link its server
+    /// really refuses is hidden, never one that failed because the internet did.
+    func streamFailed(_ failure: StreamFailure) {
+        let url = request.url, headers = request.headers
+        if failure == .cantShow {
+            BadStreams.mark(url)
+        } else if !url.isFileURL {
+            Task {
+                guard await NetworkStatus.shared.reachesInternet() else { return }
+                let outcome = await StreamProber.look(at: url, headers: headers)
+                if outcome == .unplayable || (failure == .notVideo && outcome.file != nil) { BadStreams.mark(url) }
+            }
+        }
+        recoverOrWait()
+    }
+
+    private var connectionCheck: Task<Void, Never>?
+
     /// Switches to the best backup now, or as soon as one arrives from a slower provider.
     /// `markWhenReplaced` is a stalled stream's URL, hidden only if a backup actually replaces it.
-    /// (A stream that failed with a real playback error is hidden by the player itself.)
+    /// While the internet can't be reached nothing is switched or hidden: no backup could play either.
     func recoverOrWait(markWhenReplaced url: URL? = nil) {
+        connectionCheck?.cancel()
+        connectionCheck = Task { [weak self] in
+            while !Task.isCancelled, await !NetworkStatus.shared.reachesInternet() {
+                try? await Task.sleep(for: .seconds(3))
+            }
+            guard let self, !Task.isCancelled else { return }
+            if self.isPlayingFine?() == true { return }   // it went on by itself meanwhile
+            self.switchOrWait(stalled: url)
+        }
+    }
+
+    private func switchOrWait(stalled url: URL?) {
         if backups.isEmpty {
             waitingForBackup = !finished && !recovering && UserDefaults.standard.bool(forKey: Pref.recover)
             markWhenReplaced = waitingForBackup ? url : nil
@@ -291,6 +347,7 @@ final class PlaybackSession {
 
     /// Playback recovered on its own (a stall cleared): stop waiting to switch.
     func stopWaitingForBackup() {
+        connectionCheck?.cancel()
         waitingForBackup = false
         markWhenReplaced = nil
     }
@@ -327,18 +384,43 @@ final class PlaybackSession {
         return duration - 30
     }
 
-    private func updateUpNext(position: Double, playing: Bool) {
-        guard UserDefaults.standard.bool(forKey: Pref.autoplayNext), !Pref.manual,
-              !recovering, let start = upNextStart, !finished,
-              account?.key == model?.currentAccount?.key else { return }
-        // Find the next episode's stream a minute early, so it starts the moment it's needed.
-        if position >= start - 60, nextLookup == nil, let target = request.nextTarget, target.video?.isUpcoming != true,
-           let model {
-            nextLookup = Task { @MainActor [weak self] in
-                let next = await UpNext.request(for: target, model: model)
-                self?.nextRequest = next
+    private var startsNextEpisode: Bool {
+        UserDefaults.standard.bool(forKey: Pref.autoplayNext) && !Pref.manual && !recovering && !finished
+            && account?.key == model?.currentAccount?.key
+    }
+
+    /// The episode was over before the next one's stream was found: it starts as soon as it is.
+    private var endedBeforeNext = false
+
+    private func findNextEpisode() {
+        guard nextLookup == nil, let target = request.nextTarget, target.video?.isUpcoming != true, let model else { return }
+        nextLookup = Task { @MainActor [weak self] in
+            let next = await UpNext.request(for: target, model: model)
+            guard let self else { return }
+            self.nextRequest = next
+            if self.endedBeforeNext { self.playNext() }
+        }
+    }
+
+    /// The video reached its very end. The players say so themselves, since Apple's stops reporting the time there.
+    func reachedEnd() {
+        guard !finished, !recovering, !isPlaceholderClip else { return }
+        if isMovie {
+            openMoreLikeThis(movieOver: true)
+        } else if startsNextEpisode, upNextStart != nil, !upNextDismissed {
+            if nextRequest != nil {
+                playNext()
+            } else {
+                endedBeforeNext = true
+                findNextEpisode()
             }
         }
+    }
+
+    private func updateUpNext(position: Double, playing: Bool) {
+        guard startsNextEpisode, let start = upNextStart else { return }
+        // Find the next episode's stream a minute early, so it starts the moment it's needed.
+        if position >= start - 60 { findNextEpisode() }
         if position < start - 1 {
             // Seeked back out of the credits: hide the card, and offer it again next time.
             upNext.hide()
@@ -491,7 +573,7 @@ final class PlaybackSession {
         isPlaceholderClip = true
         unsyncedWatched = 0
         // Not hidden for a week: the file is downloading and will play properly in a few minutes.
-        recoverOrWait()
+        switchOrWait(stalled: nil)
     }
 
     func tick(position: Double, duration: Double, playing: Bool, keepAwake: Bool? = nil) {
@@ -529,6 +611,7 @@ final class PlaybackSession {
         established = true
         lastPosition = position
         self.position = position
+        if position < duration - 5 { endedBeforeNext = false }
     }
 
     func finish() {
@@ -540,6 +623,7 @@ final class PlaybackSession {
         #endif
         UIApplication.shared.isIdleTimerDisabled = false
         nextLookup?.cancel()
+        connectionCheck?.cancel()
         if let account, model?.ownsSession(account.key, profileId: account.profileId) != true { return }
         if recovering {
             if unsyncedWatched > 0 { sync(closing: false) }
@@ -799,6 +883,7 @@ final class ApplePlayerViewController: ApplePlayerBase {
     private var appeared = false
     private var contextKey = ""
     private var failedBeforeAppearing = false
+    private var networkFailed = false
     #if os(iOS)
     var player: AVPlayer? {
         didSet { videoView.playerLayer.player = player }
@@ -905,10 +990,8 @@ final class ApplePlayerViewController: ApplePlayerBase {
         watchdog = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.watchdogTick() }
         }
-        if session.isMovie {
-            endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.session.openMoreLikeThis(movieOver: true) }
-            }
+        endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.session.reachedEnd() }
         }
         #if os(iOS)
         moreButton.pin(in: view)
@@ -1006,6 +1089,8 @@ final class ApplePlayerViewController: ApplePlayerBase {
             checkPictureSupport(item)
             #if os(iOS)
             playback.loadTracks()
+            #else
+            Task { await AppleSubtitles.turnOn(for: item) }
             #endif
             let start = session.request.startAt
             if start > 1 {
@@ -1026,10 +1111,21 @@ final class ApplePlayerViewController: ApplePlayerBase {
                 player?.play()
             }
         case .failed:
-            handOffToMPV()
+            handOffToMPV(networkFailed: Self.isNetworkError(item.error))
         default:
             break
         }
+    }
+
+    /// The connection failed, not the file.
+    private static func isNetworkError(_ error: Error?) -> Bool {
+        if !NetworkStatus.shared.isOnline { return true }
+        var next = error as NSError?
+        while let e = next {
+            if e.domain == NSURLErrorDomain { return true }
+            next = e.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -1038,7 +1134,7 @@ final class ApplePlayerViewController: ApplePlayerBase {
         #if os(iOS)
         becomeFirstResponder()
         #endif
-        if failedBeforeAppearing { handOffToMPV() }
+        if failedBeforeAppearing { handOffToMPV(networkFailed: networkFailed) }
     }
 
     #if os(iOS)
@@ -1089,13 +1185,17 @@ final class ApplePlayerViewController: ApplePlayerBase {
         }
     }
 
-    private func handOffToMPV() {
+    private func handOffToMPV(networkFailed: Bool = false) {
         // Wait until the presentation finishes; dismissing mid-animation is ignored by UIKit.
-        guard appeared else { failedBeforeAppearing = true; return }
+        guard appeared else {
+            failedBeforeAppearing = true
+            self.networkFailed = networkFailed
+            return
+        }
         guard !handingOff, !closed else { return }
         handingOff = true
-        // Opened, but not shown: next time this file goes straight to mpv.
-        if didStart { AppleCantShow.remember(session.request) }
+        // Opened, but not shown: next time this file goes straight to mpv. (A lost connection says nothing about it.)
+        if didStart, !networkFailed { AppleCantShow.remember(session.request) }
         let position = player?.currentTime().seconds ?? 0
         cleanup()
         onFailure?(position.isFinite ? position : 0)

@@ -14,6 +14,8 @@ final class ApplePlayback: ObservableObject, PlayerControlling {
     @Published private(set) var speed: Double = 1
     @Published private(set) var audioTracks: [MPVTrack] = []
     @Published private(set) var subtitleTracks: [MPVTrack] = []
+    /// AVPlayer waits for the connection and goes on by itself.
+    let reconnecting = false
     /// Always nil: a file the Apple Engine can't play goes to the Universal Engine instead.
     @Published var errorMessage: String?
 
@@ -45,10 +47,10 @@ final class ApplePlayback: ObservableObject, PlayerControlling {
 
     /// Once the file has opened: read its audio and subtitle choices.
     func loadTracks() {
-        guard let asset = player?.currentItem?.asset else { return }
+        guard let item = player?.currentItem else { return }
         Task { @MainActor [weak self] in
-            let audio = try? await asset.loadMediaSelectionGroup(for: .audible)
-            let legible = try? await asset.loadMediaSelectionGroup(for: .legible)
+            let audio = try? await item.asset.loadMediaSelectionGroup(for: .audible)
+            let legible = await AppleSubtitles.turnOn(for: item)
             guard let self else { return }
             self.audioGroup = audio
             self.legibleGroup = legible

@@ -30,6 +30,10 @@ final class HeadphoneControls {
     private var interruptionObserver: NSObjectProtocol?
     private var pausedByRouteAt: Date?
     private var lastPlaying = false
+    /// The last time the player said it was playing.
+    private var playedAt = Date.distantPast
+    /// A call or Siri stopped a video that was playing: it goes on afterwards. One the viewer had paused doesn't.
+    private var interruptedWhilePlaying = false
     private var active = true
 
     /// How long after headphones disconnect we still resume when they come back.
@@ -62,6 +66,7 @@ final class HeadphoneControls {
         }
         add(center.pauseCommand) { [weak self] in
             guard !Self.justPressedLocally else { return }
+            self?.interruptedWhilePlaying = false
             self?.actions.pause()
         }
         add(center.togglePlayPauseCommand) { [weak self] in
@@ -104,6 +109,7 @@ final class HeadphoneControls {
     func update(position: Double, duration: Double, playing: Bool) {
         guard active else { return }
         lastPlaying = playing
+        if playing { playedAt = Date() }
         guard handlesCommands else { return }
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: title,
@@ -168,9 +174,12 @@ final class HeadphoneControls {
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         switch type {
         case .began:
-            // A call or Siri took the audio.
+            // A call or Siri took the audio. Apple's player may have paused itself already, so a moment ago counts.
+            interruptedWhilePlaying = !actions.isPaused() || Date().timeIntervalSince(playedAt) < 2
             actions.pause()
         case .ended:
+            guard interruptedWhilePlaying else { return }
+            interruptedWhilePlaying = false
             let opts = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt)
                 .map(AVAudioSession.InterruptionOptions.init(rawValue:)) ?? []
             if opts.contains(.shouldResume) {
