@@ -197,7 +197,7 @@ struct TVDiscoverView: View {
 
     private var currentGenre: String? {
         if let genre { return genre }
-        return genreRequired ? currentSource?.catalog.genres.first : nil
+        return genreRequired ? currentSource?.catalog.openingGenre() : nil
     }
 
     var body: some View {
@@ -222,7 +222,7 @@ struct TVDiscoverView: View {
                         ListProblem(list: list)
                     } else if list.items.isEmpty && list.ended {
                         EmptyStateView(symbol: "film.stack", title: "Nothing here",
-                                       message: "This catalog didn't return anything.")
+                                       message: currentSource?.catalog.emptyNote(for: currentGenre) ?? "")
                     }
                 }
             }

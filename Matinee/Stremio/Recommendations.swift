@@ -444,8 +444,7 @@ final class RecommendationsModel {
             // A fixed copy for the lookups that run side by side.
             let settled = taste
             async let candidates = TasteRecommender.pool(TasteRecommender.requests(for: settled))
-            async let newCandidates = allRows
-                ? TasteRecommender.pool(TasteRecommender.requests(for: settled, catalogs: ["year"], genresPerType: 2)) : []
+            async let newCandidates = allRows ? TasteRecommender.newPool(for: settled) : []
             async let gemCandidates = allRows ? TasteRecommender.gemPool(for: settled) : []
             rec = TasteRecommender.rank(await candidates, taste: taste, excluding: known, limit: 24)
             fresh = TasteRecommender.rank(await newCandidates, taste: taste, excluding: known.union(rec.map(\.id)), limit: 20, minRating: 6.0)

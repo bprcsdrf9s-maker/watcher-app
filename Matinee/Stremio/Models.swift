@@ -109,8 +109,19 @@ struct Manifest: Decodable {
         types = (try? c.decodeIfPresent([String].self, forKey: .types)) ?? []
         idPrefixes = (try? c.decodeIfPresent([String].self, forKey: .idPrefixes)) ?? nil
         resources = c.lossyArray(ManifestResource.self, .resources)
-        catalogs = c.lossyArray(ManifestCatalog.self, .catalogs)
+        var catalogs = c.lossyArray(ManifestCatalog.self, .catalogs)
+        // An account keeps an addon's manifest from the day it was added, so Cinemeta's New lists miss the years that
+        // have begun since.
+        if id == "com.linvo.cinemeta" {
+            for i in catalogs.indices where catalogs[i].id == "year" { catalogs[i].addYears(through: ReleaseYear.on(.now)) }
+        }
+        self.catalogs = catalogs
     }
+}
+
+/// Years as release dates have them, whatever calendar the device is set to.
+enum ReleaseYear {
+    static func on(_ date: Date) -> Int { Calendar(identifier: .gregorian).component(.year, from: date) }
 }
 
 /// A manifest resource is either a bare name ("stream") or an object with its own types and id prefixes.
@@ -141,8 +152,8 @@ struct ManifestCatalog: Decodable, Hashable {
     let name: String?
     let requiredExtras: Set<String>
     let supportedExtras: Set<String>
-    /// Values offered for the "genre" extra, if the catalog has one.
-    let genres: [String]
+    /// Values offered for the "genre" extra, if the catalog has one. (Cinemeta's New lists offer years, newest first.)
+    private(set) var genres: [String]
 
     struct Extra: Decodable {
         let name: String
@@ -168,6 +179,26 @@ struct ManifestCatalog: Decodable, Hashable {
         requiredExtras = required
         supportedExtras = supported
         genres = extras.first(where: { $0.name == "genre" })?.options ?? []
+    }
+
+    /// Puts the years after the newest one offered in front of it.
+    mutating func addYears(through year: Int) {
+        guard let newest = genres.first.flatMap({ Int($0) }), (year - 100..<year).contains(newest) else { return }
+        genres.insert(contentsOf: (newest + 1...year).reversed().map(String.init), at: 0)
+    }
+
+    /// What Discover opens on when this needs a genre and none is picked: the first. A list picked by year stays on the
+    /// old year through January, when hardly anything from the new one is out.
+    func openingGenre(on date: Date = .now) -> String? {
+        let monthAgo = ReleaseYear.on(date.addingTimeInterval(-31 * 86_400))
+        guard genres.first == String(monthAgo + 1) else { return genres.first }
+        return genres.first { $0 == String(monthAgo) } ?? genres.first
+    }
+
+    /// Why there's nothing in this list. (A new year's starts out empty.)
+    func emptyNote(for genre: String?, on date: Date = .now) -> String {
+        guard let genre, let year = Int(genre), year >= ReleaseYear.on(date) else { return "This catalog didn't return anything." }
+        return "Titles from \(genre) will show up here as they come out."
     }
 
     /// Catalogs that load with no extra parameters are the ones shown on Home.

@@ -686,6 +686,29 @@ do {
           "simple Home: other kinds when there are no movies or shows")
 }
 
+// Lists picked by year, like Cinemeta's New: an account made in 2026 offers 2027 too, once it's there.
+do {
+    func list(_ options: [String], addon: String = "com.linvo.cinemeta", id: String = "year") -> ManifestCatalog {
+        let genre: [String: Any] = ["name": "genre", "options": options, "isRequired": true]
+        let manifest: [String: Any] = ["id": addon, "name": "A", "catalogs": [["type": "movie", "id": id, "extra": [genre, ["name": "skip"]]]]]
+        return try! JSONDecoder().decode(Manifest.self, from: JSONSerialization.data(withJSONObject: manifest)).catalogs[0]
+    }
+    func day(_ text: String) -> Date { ISO8601DateFormatter().date(from: text + "T12:00:00Z")! }
+    let now = ReleaseYear.on(.now), old = [now - 2, now - 3].map(String.init)
+    check(list(old).genres == [now, now - 1, now - 2, now - 3].map(String.init) && list([String(now)]).genres == [String(now)],
+          "years: the ones since the account was made are offered")
+    check(list(old, addon: "other").genres == old && list(old, id: "top").genres == old && list(["Action", "Drama"]).genres == ["Action", "Drama"],
+          "years: other lists stay as they are")
+    check(list([]).genres.isEmpty && list(["-9000000000000000000"]).genres.count == 1 && list(["99999"]).genres.count == 1, "years: a wild number adds nothing")
+    let new = list(["2027", "2026", "2025"], addon: "other")
+    check(["2026-12-31", "2027-01-01", "2027-01-30"].allSatisfy { new.openingGenre(on: day($0)) == "2026" }, "years: New opens on the old year in January")
+    check(["2027-02-02", "2027-07-01", "2027-12-30"].allSatisfy { new.openingGenre(on: day($0)) == "2027" }, "years: and on the new one from February")
+    check(list(["Action", "Drama"]).openingGenre() == "Action" && list(["2027"], addon: "other").openingGenre(on: day("2027-01-05")) == "2027"
+          && list([]).openingGenre() == nil, "years: a list by genre, or with one year, opens on its first")
+    check(new.emptyNote(for: "2027", on: day("2027-01-01")).contains("2027") && new.emptyNote(for: "2026", on: day("2027-01-01")) == new.emptyNote(for: nil)
+          && new.emptyNote(for: "Action") == new.emptyNote(for: nil), "years: an empty new year says why")
+}
+
 // Version picks are kept per title: an IMDb episode under its show, every other id whole.
 do {
     check(EditionChoice.titleId("tt0903747:1:2") == "tt0903747", "edition key: an episode counts as its show")

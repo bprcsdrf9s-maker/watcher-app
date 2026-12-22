@@ -69,7 +69,7 @@ struct DiscoverView: View {
 
     private var currentGenre: String? {
         if let genre { return genre }
-        return genreRequired ? currentSource?.catalog.genres.first : nil
+        return genreRequired ? currentSource?.catalog.openingGenre() : nil
     }
 
     private let allGenres = "All genres"
@@ -130,7 +130,7 @@ struct DiscoverView: View {
                         ListProblem(list: list)
                     } else if items.isEmpty && list.ended {
                         EmptyStateView(symbol: "film.stack", title: "Nothing here",
-                                       message: "This catalog didn't return anything.")
+                                       message: currentSource?.catalog.emptyNote(for: currentGenre) ?? "")
                             .padding(.top, 40)
                     }
                 }

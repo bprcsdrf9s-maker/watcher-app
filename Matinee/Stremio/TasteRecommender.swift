@@ -8,8 +8,8 @@ enum Cinemeta {
     private struct CatalogResponse: Decodable { let metas: [Lossy<MetaItem>]? }
     private struct MetaResponse: Decodable { let meta: MetaItem? }
 
-    /// Popular ("top"), Featured ("imdbRating") or New ("year"), optionally for one genre. About 50 titles a page.
-    /// Empty when it can't be reached.
+    /// Popular ("top") or Featured ("imdbRating"), optionally for one genre, or New ("year"), which takes a year as its
+    /// genre and nothing else. About 50 titles a page. Empty when it can't be reached.
     static func catalog(type: String, id: String, genre: String? = nil, skip: Int = 0) async -> [MetaItem] {
         (try? await page(type: type, id: id, genre: genre, skip: skip)) ?? []
     }
@@ -198,11 +198,16 @@ enum TasteRecommender {
         return t
     }
 
-    /// Fetches catalogs in parallel and merges them, keeping the first copy of each title.
+    /// The first page of each of these catalogs, merged.
     static func pool(_ requests: [(type: String, catalog: String, genre: String?)]) async -> [MetaItem] {
+        await pool(pages: requests.map { ($0.type, $0.catalog, $0.genre, 0) })
+    }
+
+    /// Fetches pages of catalogs in parallel and merges them, keeping the first copy of each title.
+    private static func pool(pages: [(type: String, catalog: String, genre: String?, skip: Int)]) async -> [MetaItem] {
         let lists: [(Int, [MetaItem])] = await withTaskGroup(of: (Int, [MetaItem]).self) { group in
-            for (i, r) in requests.enumerated() {
-                group.addTask { (i, await Cinemeta.catalog(type: r.type, id: r.catalog, genre: r.genre)) }
+            for (i, p) in pages.enumerated() {
+                group.addTask { (i, await Cinemeta.catalog(type: p.type, id: p.catalog, genre: p.genre, skip: p.skip)) }
             }
             var out: [(Int, [MetaItem])] = []
             for await r in group { out.append(r) }
@@ -238,23 +243,38 @@ enum TasteRecommender {
     }
 
     /// Candidate requests for a taste: Popular and Featured in each type's strongest genres.
-    static func requests(for taste: Taste, catalogs: [String] = ["top", "imdbRating"], genresPerType: Int = 3) -> [(type: String, catalog: String, genre: String?)] {
+    static func requests(for taste: Taste) -> [(type: String, catalog: String, genre: String?)] {
         var out: [(type: String, catalog: String, genre: String?)] = []
         let total = taste.types.values.reduce(0, +)
         for type in ["movie", "series"] {
             let share = total > 0 ? (taste.types[type] ?? 0) / total : 0
-            let n = share >= 0.25 ? genresPerType : share > 0 ? 1 : 0
+            let n = share >= 0.25 ? 3 : share > 0 ? 1 : 0
             for g in taste.topGenres(for: type, limit: n) {
-                for c in catalogs { out.append((type, c, g)) }
+                for c in ["top", "imdbRating"] { out.append((type, c, g)) }
             }
         }
         return out
     }
 
+    /// Candidates for New for You: movies and shows of the last few months. Cinemeta files those by year, newest first.
+    static func newPool(for taste: Taste) async -> [MetaItem] {
+        let now = Date()
+        let years = Set([now, now.addingTimeInterval(-90 * 86_400)].map { String(ReleaseYear.on($0)) })
+        var pages: [(type: String, catalog: String, genre: String?, skip: Int)] = []
+        for type in ["movie", "series"] where (taste.types[type] ?? 0) > 0 {
+            for year in years { for skip in [0, 50, 100] { pages.append((type, "year", year, skip)) } }
+        }
+        // Left out: the odd older title filed under a year by mistake, and titles hardly anyone has seen, which are rated
+        // 9 by a handful of people.
+        return await pool(pages: pages).filter {
+            years.contains(String(($0.year ?? "").prefix(4))) && ($0.popularity ?? 0) >= 0.1
+        }
+    }
+
     /// Candidates for Hidden Gems: deeper pages of the Featured and Popular catalogs in the profile's
     /// strongest genres, where well-rated titles fewer people have seen turn up.
     static func gemPool(for taste: Taste) async -> [MetaItem] {
-        var pages: [(type: String, catalog: String, genre: String, skip: Int)] = []
+        var pages: [(type: String, catalog: String, genre: String?, skip: Int)] = []
         let total = taste.types.values.reduce(0, +)
         for type in ["movie", "series"] {
             let share = total > 0 ? (taste.types[type] ?? 0) / total : 0
@@ -264,16 +284,7 @@ enum TasteRecommender {
                 pages.append((type, "top", g, 100))
             }
         }
-        let lists: [(Int, [MetaItem])] = await withTaskGroup(of: (Int, [MetaItem]).self) { group in
-            for (i, p) in pages.enumerated() {
-                group.addTask { (i, await Cinemeta.catalog(type: p.type, id: p.catalog, genre: p.genre, skip: p.skip)) }
-            }
-            var out: [(Int, [MetaItem])] = []
-            for await r in group { out.append(r) }
-            return out.sorted { $0.0 < $1.0 }
-        }
-        var seen = Set<String>()
-        return lists.flatMap(\.1).filter { $0.id.hasPrefix("tt") && seen.insert($0.id).inserted }
+        return await pool(pages: pages)
     }
 
     /// Hidden Gems: rated 7.3+ on IMDb, in the less-known half of those by popularity, ranked by taste.
