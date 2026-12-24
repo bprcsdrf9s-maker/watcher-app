@@ -12,12 +12,12 @@ final class PipProbeTests: XCTestCase {
     func wait(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
     func home() { note("home"); XCUIDevice.shared.press(.home) }
 
-    func open(_ engine: String, _ test: String, next: Bool = false) -> XCUIApplication {
+    func open(_ engine: String, _ test: String, next: Bool = false, variant: String = "") -> XCUIApplication {
         let set = (try? String(contentsOfFile: out + "/set", encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "x"
         dir = "\(out)/\(set)-\(engine)-\(test)"
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let app = XCUIApplication(), ext = engine == "mpv" ? "mkv" : "mp4"
-        app.launchEnvironment = ["PROBE_DIR": dir, "PROBE_VIDEO": "\(out)/probe.\(ext)", "PROBE_ENGINE": engine]
+        app.launchEnvironment = ["PROBE_DIR": dir, "PROBE_VIDEO": "\(out)/probe.\(ext)", "PROBE_ENGINE": engine, "PROBE_VARIANT": variant]
         if next { app.launchEnvironment["PROBE_NEXT"] = "\(out)/second.\(ext)" }
         app.launch()
         wait(20); shot("1-playing")
@@ -63,6 +63,13 @@ final class PipProbeTests: XCTestCase {
         note("reopen"); app.activate(); wait(4); shot("5-reopened"); wait(2); shot("6-reopened-later")
         app.terminate()
     }
+    func variant(_ v: String) {
+        let app = open("mpv", "variant-" + v, variant: v)
+        home(); wait(6); shot("2-home"); app.terminate()
+    }
+    func testVariantPaint() { variant("paint") }
+    func testVariantHide() { variant("hide") }
+    func testVariantTop() { variant("top") }
     func testSwipeMPV() { swipe("mpv") }
     func testSwipeApple() { swipe("apple") }
     func testCloseMPV() { close("mpv") }

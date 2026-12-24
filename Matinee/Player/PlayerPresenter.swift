@@ -620,6 +620,13 @@ final class PlaybackSession {
         if position < duration - 5 { endedBeforeNext = false }
     }
 
+    /// The Picture in Picture window was closed: iOS may quit the app before the player is, so this spot is
+    /// saved now.
+    func saveNow() {
+        guard established, !finished, !request.isLive else { return }
+        sync(closing: false)
+    }
+
     func finish() {
         guard !finished else { return }
         finished = true
@@ -703,22 +710,11 @@ final class PlayerPresenter {
     private var scopedURL: URL?
     private var pendingNext: PlaybackRequest?
 
-    func play(_ request: PlaybackRequest, engine: PlayerEngine? = nil) {
-        PlaybackActivity.shared.playing = true
-        if let session { session.finish() }
-        let session = PlaybackSession(request: request, model: model)
-        self.session = session
-        session.onPlayNext = { [weak self, weak session] next in
-            guard let self, let session else { return }
-            // The next episode keeps saving to the same account as this one.
-            var next = next
-            next.account = session.account
-            // Close this player; end(_:) starts the next episode once it's gone.
-            self.pendingNext = next
-            if let close = session.requestClose { close() } else { self.pendingNext = nil; self.play(next) }
-        }
-        try? AVAudioSession.sharedInstance().setActive(true)
+    /// The player on screen.
+    private weak var screen: UIViewController?
 
+    func play(_ request: PlaybackRequest, engine: PlayerEngine? = nil) {
+        let session = begin(request)
         let choice = engine ?? Pref.currentEngine
         let useMPV: Bool
         switch choice {
@@ -731,6 +727,121 @@ final class PlayerPresenter {
         } else {
             presentApple(session)
         }
+    }
+
+    private func begin(_ request: PlaybackRequest) -> PlaybackSession {
+        PlaybackActivity.shared.playing = true
+        if let session { session.finish() }
+        let session = PlaybackSession(request: request, model: model)
+        self.session = session
+        session.onPlayNext = { [weak self, weak session] next in
+            guard let self, let session else { return }
+            // The next episode keeps saving to the same account as this one.
+            var next = next
+            next.account = session.account
+            #if os(iOS)
+            if self.carryOnInPip(next, after: session) { return }
+            #endif
+            // Close this player; end(_:) starts the next episode once it's gone.
+            self.pendingNext = next
+            if let close = session.requestClose { close() } else { self.pendingNext = nil; self.play(next) }
+        }
+        try? AVAudioSession.sharedInstance().setActive(true)
+        return session
+    }
+
+    #if os(iOS)
+    // MARK: The next episode in Picture in Picture
+
+    /// The next episode (or a backup for a stream that failed) while the video is in a Picture in Picture window:
+    /// it goes on in that window. False when there's no window, or it needs the other player.
+    private func carryOnInPip(_ next: PlaybackRequest, after session: PlaybackSession) -> Bool {
+        guard self.session === session, belongsHere(next) else { return false }
+        // iOS would stop the app in the silence between the two.
+        let time = BackgroundTime()
+        if let old = screen as? MPVPlayerViewController, Pref.currentEngine != .apple {
+            return old.handOverPip { [weak self, weak old] window in
+                guard let self else { return }
+                self.end(session)
+                guard window.isActive, self.belongsHere(next) else {
+                    // The window was closed meanwhile.
+                    window.stop()
+                    old?.dismiss(animated: false)
+                    self.playInFront(next)
+                    return
+                }
+                let session = self.begin(next)
+                let vc = MPVPlayerViewController(session: session, startAt: next.startAt, notice: nil, pip: window)
+                vc.onClose = { [weak self] in self?.end(session) }
+                self.swap(old, for: vc, session)
+                time.end(after: 20)
+            }
+        }
+        if let old = screen as? ApplePlayerViewController,
+           Pref.currentEngine == .apple || (Pref.currentEngine == .automatic && next.automaticEngine == .apple),
+           let window = old.handOverPip() {
+            end(session)
+            let session = begin(next)
+            swap(old, for: appleScreen(session, pip: window), session)
+            time.end(after: 20)
+            return true
+        }
+        return false
+    }
+
+    /// Puts the next episode's player where this one was, behind the window.
+    private func swap(_ old: UIViewController?, for new: UIViewController, _ session: PlaybackSession) {
+        new.modalPresentationStyle = .fullScreen
+        new.loadViewIfNeeded()   // starts it, and takes the window over
+        let show = { [weak self] in
+            guard let self, self.session === session else { return }
+            if self.present(new, animated: false) { return }
+            self.end(session)
+        }
+        if let old, old.presentingViewController != nil { old.dismiss(animated: false, completion: show) } else { show() }
+    }
+
+    /// Plays it now, or once the app is opened: outside the app, a video with no window can't show anything.
+    private func playInFront(_ next: PlaybackRequest) {
+        guard UIApplication.shared.applicationState == .background else {
+            if session == nil, belongsHere(next) { play(next) }
+            return
+        }
+        stopWaitingForFront()
+        waitingForFront = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.stopWaitingForFront()
+                if self.session == nil, self.belongsHere(next) { self.play(next) }
+            }
+        }
+    }
+    private var waitingForFront: NSObjectProtocol?
+    private func stopWaitingForFront() {
+        if let waitingForFront { NotificationCenter.default.removeObserver(waitingForFront) }
+        waitingForFront = nil
+    }
+
+    /// Time to finish something after the sound stops outside the app. Given back when it's let go.
+    @MainActor
+    private final class BackgroundTime {
+        private var id = UIBackgroundTaskIdentifier.invalid
+        init() { id = UIApplication.shared.beginBackgroundTask { [weak self] in self?.end() } }
+        deinit { if id != .invalid { let id = id; Task { @MainActor in UIApplication.shared.endBackgroundTask(id) } } }
+        func end(after seconds: Double) { DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { self.end() } }
+        private func end() {
+            guard id != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(id)
+            id = .invalid
+        }
+    }
+    #endif
+
+    /// Still the account and profile this was started for.
+    private func belongsHere(_ request: PlaybackRequest) -> Bool {
+        guard let account = request.account else { return false }
+        return model?.currentAccount?.key == account.key && model?.activeProfileId == account.profileId
     }
 
     func playLocalFile(_ url: URL) {
@@ -749,7 +860,13 @@ final class PlayerPresenter {
     // MARK: Apple player
 
     private func presentApple(_ session: PlaybackSession) {
-        let vc = ApplePlayerViewController(session: session)
+        let vc = appleScreen(session)
+        // Nothing to show it on (no window yet): end the session, so nothing waits on a player that never opened.
+        if !present(vc) { end(session) }
+    }
+
+    private func appleScreen(_ session: PlaybackSession, pip: ApplePipWindow? = nil) -> ApplePlayerViewController {
+        let vc = ApplePlayerViewController(session: session, pip: pip)
         vc.onFailure = { [weak self, weak vc] _ in
             guard let self else { return }
             // Where the viewer really was (a rewind counts, even to zero) once playback was established;
@@ -765,8 +882,7 @@ final class PlayerPresenter {
             }
         }
         vc.onClose = { [weak self] in self?.end(session) }
-        // Nothing to show it on (no window yet): end the session, so nothing waits on a player that never opened.
-        if !present(vc) { end(session) }
+        return vc
     }
 
     // MARK: mpv
@@ -812,10 +928,12 @@ final class PlayerPresenter {
             pendingNext = nil
             // Wait for the player to finish closing, then start the next episode.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
-                guard let self, self.session == nil, let account = next.account,
-                      self.model?.currentAccount?.key == account.key,
-                      self.model?.activeProfileId == account.profileId else { return }
+                guard let self, self.session == nil, self.belongsHere(next) else { return }
+                #if os(iOS)
+                self.playInFront(next)
+                #else
                 self.play(next)
+                #endif
             }
         }
     }
@@ -852,10 +970,11 @@ final class PlayerPresenter {
 
     /// False when there's no screen to show it on.
     @discardableResult
-    private func present(_ vc: UIViewController) -> Bool {
+    private func present(_ vc: UIViewController, animated: Bool = true) -> Bool {
         vc.modalPresentationStyle = .fullScreen
         guard let top = Self.topViewController() else { return false }
-        top.present(vc, animated: true)
+        if vc is MPVPlayerViewController || vc is ApplePlayerViewController { screen = vc }
+        top.present(vc, animated: animated)
         return true
     }
 
@@ -875,6 +994,14 @@ typealias ApplePlayerBase = UIViewController
 #else
 typealias ApplePlayerBase = AVPlayerViewController
 #endif
+
+/// Apple's Picture in Picture window and the view it plays from, kept up from one episode to the next.
+struct ApplePipWindow {
+    #if os(iOS)
+    let view: PlayerLayerView
+    let controller: AVPictureInPictureController
+    #endif
+}
 
 /// The Apple Engine (AVPlayer). On iPhone and iPad it wears the same Watcher controls as the
 /// Universal Engine, with Picture in Picture and AirPlay; on Apple TV it's Apple's own player.
@@ -904,8 +1031,10 @@ final class ApplePlayerViewController: ApplePlayerBase {
     }
     private let playback = ApplePlayback()
     private let skipState = SkipState()
-    private let videoView = PlayerLayerView()
+    private let videoView: PlayerLayerView
     private var pip: AVPictureInPictureController?
+    /// The video goes on in the app when its window closes: the window's button, or the app was opened.
+    private var restoring = false
     private var headphones: HeadphoneControls?
     private let moreButton = PostPlayButton.make()
     /// Mac: the pointer goes away after 8 seconds still.
@@ -920,8 +1049,12 @@ final class ApplePlayerViewController: ApplePlayerBase {
     #endif
     private var endObserver: NSObjectProtocol?
 
-    init(session: PlaybackSession) {
+    init(session: PlaybackSession, pip: ApplePipWindow? = nil) {
         self.session = session
+        #if os(iOS)
+        videoView = pip?.view ?? PlayerLayerView()
+        self.pip = pip?.controller
+        #endif
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -1008,6 +1141,8 @@ final class ApplePlayerViewController: ApplePlayerBase {
             MainActor.assumeIsolated { self?.session.reachedEnd() }
         }
         #if os(iOS)
+        NotificationCenter.default.addObserver(self, selector: #selector(didBecomeActive),
+                                               name: UIApplication.didBecomeActiveNotification, object: nil)
         moreButton.pin(in: view)
         idleCursor.attach(to: view)
         moreButton.onTap = { [weak self] in self?.session.openMoreLikeThis() }
@@ -1031,7 +1166,9 @@ final class ApplePlayerViewController: ApplePlayerBase {
     #if os(iOS)
     /// The Watcher controls over the video, with Picture in Picture and AirPlay.
     private func setUpControls() {
-        if AVPictureInPictureController.isPictureInPictureSupported(),
+        if let pip {
+            pip.delegate = self
+        } else if AVPictureInPictureController.isPictureInPictureSupported(),
            let controller = AVPictureInPictureController(playerLayer: videoView.playerLayer) {
             controller.delegate = self
             // Swipe home while a video plays and it goes into PiP.
@@ -1072,6 +1209,24 @@ final class ApplePlayerViewController: ApplePlayerBase {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         showcase.layout()
+    }
+
+    /// Back in the app: the video goes from the small window to full screen by itself.
+    @objc private func didBecomeActive() {
+        guard let pip, pip.isPictureInPictureActive, !restoring else { return }
+        restoring = true
+        pip.closeIntoApp { [weak self] in self?.restoring = false }
+    }
+
+    /// Closes this player but leaves its Picture in Picture window up, for the next episode to go on in.
+    /// Nil when there's no window.
+    func handOverPip() -> ApplePipWindow? {
+        guard !closed, !handingOff, let pip, pip.isPictureInPictureActive else { return nil }
+        closed = true
+        reportTime()
+        self.pip = nil
+        cleanup()
+        return ApplePipWindow(view: videoView, controller: pip)
     }
 
     private func openIn(_ app: ExternalPlayerApp) {
@@ -1326,6 +1481,7 @@ final class ApplePlayerViewController: ApplePlayerBase {
         playback.detach()
         previews.close()
         idleCursor.detach()
+        NotificationCenter.default.removeObserver(self, name: UIApplication.didBecomeActiveNotification, object: nil)
         if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() }
         #endif
         if let timeObserver { player?.removeTimeObserver(timeObserver) }
@@ -1364,7 +1520,17 @@ extension ApplePlayerViewController: AVPictureInPictureControllerDelegate {
     // The player stays on screen under the PiP window, so tapping "back to app" returns here.
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
                                     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        restoring = true
         completionHandler(true)
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        // Closed with its ✕: the video waits, paused, at this spot.
+        if !restoring {
+            player?.pause()
+            session.saveNow()
+        }
+        restoring = false
     }
 }
 #endif

@@ -11,7 +11,7 @@ jobs:
   probe:
     strategy:
       fail-fast: false
-      matrix: {os: [macos-15-intel, macos-26, macos-15]}
+      matrix: {os: [macos-26, macos-15]}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -41,13 +41,7 @@ jobs:
           GO
       - name: The new code
         run: |
-          git fetch -q origin review/pip-swipe && rm -rf Matinee && git checkout -q FETCH_HEAD -- Matinee
           bash /tmp/go.sh new
-      - name: The released version
-        if: always()
-        run: |
-          rm -rf Matinee && cp -R /tmp/old-Matinee Matinee
-          bash /tmp/go.sh old -only-testing:PipProbeTests/PipProbeTests/testSwipeMPV -only-testing:PipProbeTests/PipProbeTests/testCloseMPV
       - name: Logs
         if: always()
         run: |

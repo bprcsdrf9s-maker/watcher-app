@@ -18,7 +18,23 @@ enum PipProbe {
         guard let h = FileHandle(forWritingAtPath: path) else { return }
         h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()
     }
+    static let variant = ProcessInfo.processInfo.environment["PROBE_VARIANT"] ?? ""
+    nonisolated(unsafe) static var started = false
+    /// Looks at (and, in one variant, paints over) each frame on its way to the window.
+    static func frame(_ b: CVPixelBuffer) {
+        frames += 1
+        CVPixelBufferLockBaseAddress(b, []); defer { CVPixelBufferUnlockBaseAddress(b, []) }
+        let p = CVPixelBufferGetBaseAddress(b)!.assumingMemoryBound(to: UInt8.self), row = CVPixelBufferGetBytesPerRow(b)
+        let w = CVPixelBufferGetWidth(b), h = CVPixelBufferGetHeight(b)
+        if variant == "paint" { for i in stride(from: 0, to: row * h, by: 4) { p[i] = 0; p[i+1] = 200; p[i+2] = 0; p[i+3] = 255 } }
+        if frames % 60 == 20 {
+            let px = [w / 8, w / 3, w * 2 / 3].map { x in (0..<4).map { p[row * (h / 2) + x * 4 + $0] } }
+            log("FRAME \(frames) \(w)x\(h) row \(row) pixels \(px)")
+        }
+    }
     @MainActor static func start() {
+        guard !started else { return }
+        started = true
         let env = ProcessInfo.processInfo.environment
         guard let video = env["PROBE_VIDEO"] else { return }
         log("supported \(AVPictureInPictureController.isPictureInPictureSupported()) \(UIDevice.current.systemVersion)")
@@ -43,6 +59,7 @@ enum PipProbe {
             session.onPlayNext?(PlaybackRequest(url: URL(fileURLWithPath: next), title: "Second"))
         }
         if let vc = top as? MPVPlayerViewController {
+            if variant == "hide", vc.player.position > 6 { vc.player.layer.isHidden = true }
             log("\(app) mpv \(vc.session.request.title) pos \(String(format: "%.1f", vc.player.position)) paused \(vc.player.paused) pipActive \(vc.pip?.isActive ?? false) possible \(vc.pip?.controller?.isPictureInPicturePossible ?? false) rendering \(vc.player.isRenderingForPip) frames \(frames) layer \(vc.pip?.displayLayer.frame ?? .zero) status \(vc.pip?.displayLayer.sampleBufferRenderer.status.rawValue ?? -1) window \(vc.view.window != nil)")
         } else if let vc = top as? ApplePlayerViewController {
             log("\(app) apple \(vc.session.request.title) pos \(String(format: "%.1f", vc.player?.currentTime().seconds ?? -1)) rate \(vc.player?.rate ?? -1) pipActive \(vc.pip?.isPictureInPictureActive ?? false) possible \(vc.pip?.isPictureInPicturePossible ?? false)")

@@ -33,13 +33,18 @@ final class MPVPlayerViewController: UIViewController {
     private lazy var showcase = InPlayerShowcase(player: self, video: videoView, session: session) { [weak self] in
         [self?.controlsView].compactMap { $0 }
     }
-    private lazy var pip: MPVPictureInPicture? = MPVPictureInPicture(player: player)
+    /// The Picture in Picture window the episode before this one was playing in, still up.
+    private let inheritedPip: MPVPictureInPicture?
+    private lazy var pip: MPVPictureInPicture? = inheritedPip ?? MPVPictureInPicture(player: player)
+    /// The picture is off: the app went to the background, or the window was closed there.
+    private var videoOff = false
     private let keyEvents = PassthroughSubject<PlayerKey, Never>()
     private lazy var previews = ScrubPreviews(url: session.request.url, headers: session.request.headers,
                                               enabled: !session.request.isLive)
 
-    init(session: PlaybackSession, startAt: Double, notice: String?) {
+    init(session: PlaybackSession, startAt: Double, notice: String?, pip: MPVPictureInPicture? = nil) {
         self.session = session
+        inheritedPip = pip
         self.startAt = startAt
         self.notice = notice
         super.init(nibName: nil, bundle: nil)
@@ -128,7 +133,7 @@ final class MPVPlayerViewController: UIViewController {
             // Under the Metal layer: out of sight, but on screen with a recent frame, so iOS can
             // take it into PiP when the app is swiped away.
             videoView.layer.insertSublayer(pip.displayLayer, below: player.layer)
-            pip.onStop = { [weak self] _ in self?.view.setNeedsLayout() }
+            pip.onStop = { [weak self] restored, showing in self?.pipEnded(restored: restored, showing: showing) }
         }
         session.requestClose = { [weak self] in self?.close() }
 
@@ -138,8 +143,10 @@ final class MPVPlayerViewController: UIViewController {
             audioLanguages: defaults.string(forKey: Pref.audioLanguages) ?? "en,eng",
             subtitleLanguages: defaults.string(forKey: Pref.subtitleLanguages) ?? "en,eng",
             autoSubtitles: defaults.bool(forKey: Pref.autoSubtitles),
-            isLive: request.isLive
+            isLive: request.isLive,
+            pictureInPicture: inheritedPip?.isActive == true
         )
+        inheritedPip?.show(player)
         player.onFileLoaded = { [weak self] in
             self?.loadAddonSubtitles()
             self?.loadChapterSkips()
@@ -202,6 +209,8 @@ final class MPVPlayerViewController: UIViewController {
                            name: UIApplication.didEnterBackgroundNotification, object: nil)
         center.addObserver(self, selector: #selector(willEnterForeground),
                            name: UIApplication.willEnterForegroundNotification, object: nil)
+        center.addObserver(self, selector: #selector(didBecomeActive),
+                           name: UIApplication.didBecomeActiveNotification, object: nil)
     }
 
     override func viewDidLayoutSubviews() {
@@ -317,30 +326,66 @@ final class MPVPlayerViewController: UIViewController {
         if pip?.isActive == true || player.isRenderingForPip { return }
         player.pause()
         player.setVideoEnabled(false)
+        videoOff = true
     }
 
     @objc private func willEnterForeground() {
-        if pip?.isActive == true || player.isRenderingForPip { return }
+        if pip?.isActive != true { showVideoAgain() }
+    }
+
+    @objc private func didBecomeActive() {
+        // Back in the app: the video goes from the small window to full screen by itself. (Asked any sooner, iOS
+        // ignores it.)
+        if pip?.isActive == true { pip?.comeBack() } else { showVideoAgain() }
+    }
+
+    private func showVideoAgain() {
+        guard videoOff else { return }
+        videoOff = false
         player.setVideoEnabled(true)
         outputPixels = player.layer.drawableSize
+    }
+
+    private func pipEnded(restored: Bool, showing: Bool) {
+        if !showing { videoOff = true }
+        // Closed with its ✕: the video waits, paused, at this spot.
+        if !restored { session.saveNow() }
+        view.setNeedsLayout()
+    }
+
+    /// Closes this player but leaves its Picture in Picture window up, for the next episode to go on in.
+    /// False when there's no window. `next` runs once this player is gone.
+    func handOverPip(_ next: @escaping (MPVPictureInPicture) -> Void) -> Bool {
+        guard !closed, let window = pip, window.isActive else { return false }
+        closed = true
+        stopWatching()
+        window.onStop = nil
+        pip = nil
+        player.onPipFrame = nil
+        player.shutdown { next(window) }
+        return true
     }
 
     private func close() {
         guard !closed else { return }
         closed = true
+        stopWatching()
+        pip?.stop()
+        player.shutdown()
+        onClose?()
+        dismiss(animated: true)
+    }
+
+    private func stopWatching() {
         report()
         timer?.invalidate()
         timer = nil
         headphones?.invalidate()
         headphones = nil
         NotificationCenter.default.removeObserver(self)
-        pip?.stop()
         introDetector?.stop()
         previews.close()
         idleCursor.detach()
-        player.shutdown()
-        onClose?()
-        dismiss(animated: true)
     }
 
     typealias ExternalApp = ExternalPlayerApp
@@ -852,13 +897,27 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
 
 // MARK: - Picture in Picture for mpv
 
+extension AVPictureInPictureController {
+    /// Closes the window because the app is open again. iOS can ignore that while the app is still coming up, so
+    /// it's asked again until it's done; `gaveUp` when the app was left again first.
+    func closeIntoApp(tries: Int = 8, gaveUp: @escaping () -> Void) {
+        guard isPictureInPictureActive else { return }
+        guard tries > 0, UIApplication.shared.applicationState == .active else { gaveUp(); return }
+        stopPictureInPicture()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            self?.closeIntoApp(tries: tries - 1, gaveUp: gaveUp)
+        }
+    }
+}
+
 /// Floats mpv's video in an iOS Picture in Picture window, with play/pause and skip buttons.
 /// mpv's frames go into an AVSampleBufferDisplayLayer, which iOS can move into the PiP window.
 final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
                                  AVPictureInPictureSampleBufferPlaybackDelegate {
     let displayLayer = AVSampleBufferDisplayLayer()
-    /// Called on the main thread when PiP ends; true when the user tapped "back to app".
-    var onStop: ((Bool) -> Void)?
+    /// Called on the main thread when PiP ends. `restored`: the video goes on in the app (the window's button, or
+    /// the app was opened); false when the window was closed. `showing`: the app is on screen right now.
+    var onStop: ((_ restored: Bool, _ showing: Bool) -> Void)?
     var isActive: Bool { controller?.isPictureInPictureActive ?? false }
 
     private weak var player: MPVPlayer?
@@ -875,6 +934,7 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
     private var restoring = false
     private var nextPreview = Date.distantPast
     private var lastPaused: Bool?
+    private var lastDuration: Double = 0
 
     init?(player: MPVPlayer) {
         guard AVPictureInPictureController.isPictureInPictureSupported() else { return nil }
@@ -893,6 +953,20 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
         pip.canStartPictureInPictureAutomaticallyFromInline = true
         controller = pip
         player.onPipFrame = { [weak self] buffer in self?.enqueue(buffer) }
+    }
+
+    /// The window is up and another player (the next episode) goes on in it.
+    func show(_ player: MPVPlayer) {
+        self.player = player
+        lastPaused = nil
+        player.onPipFrame = { [weak self] buffer in self?.enqueue(buffer) }
+    }
+
+    /// The app is opened while the window is up: the video goes back to full screen, still playing.
+    func comeBack() {
+        guard isActive, !restoring else { return }
+        restoring = true
+        controller?.closeIntoApp { [weak self] in self?.restoring = false }
     }
 
     /// PiP button: switch mpv to frames for the PiP layer, then open the window once the first frame is up.
@@ -914,9 +988,10 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
         guard let player else { return }
         CMTimebaseSetTime(timebase, time: CMTime(seconds: max(0, player.position), preferredTimescale: 600))
         CMTimebaseSetRate(timebase, rate: player.paused ? 0 : 1)
-        // iOS only offers automatic PiP while it knows the video is playing.
-        if lastPaused != player.paused {
+        // iOS only offers automatic PiP while it knows the video is playing. The window's bar needs the length.
+        if lastPaused != player.paused || lastDuration != player.duration {
             lastPaused = player.paused
+            lastDuration = player.duration
             controller?.invalidatePlaybackState()
         }
     }
@@ -929,6 +1004,7 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
         nextPreview = Date().addingTimeInterval(4)
         player.capturePipPreview()
     }
+
     private func tryStart(attempt: Int) {
         guard waitingToStart, let controller else { return }
         if controller.isPictureInPicturePossible, displayLayer.sampleBufferRenderer.status != .failed, format != nil {
@@ -969,13 +1045,14 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
     }
 
     private func finish(restored: Bool) {
-        player?.stopPictureInPictureRendering()
+        let showing = UIApplication.shared.applicationState != .background
+        player?.stopPictureInPictureRendering(showing: showing)
         displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
         format = nil
         nextPreview = .distantPast   // refill the layer so the next swipe home works too
         // Closing the PiP window with its X stops the video, like Apple's player.
         if !restored { player?.pause() }
-        onStop?(restored)
+        onStop?(restored, showing)
     }
 
     // MARK: AVPictureInPictureControllerDelegate
@@ -990,7 +1067,8 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
 
     func pictureInPictureController(_ controller: AVPictureInPictureController,
                                     failedToStartPictureInPictureWithError error: Error) {
-        finish(restored: true)
+        // Outside the app there's nothing to see it in: it pauses, as without Picture in Picture.
+        finish(restored: UIApplication.shared.applicationState != .background)
     }
 
     func pictureInPictureController(_ controller: AVPictureInPictureController,
