@@ -24,6 +24,7 @@ targets:
     platform: iOS
     sources:
       - path: Matinee
+      - path: PipProbe/PipProbe.swift
     dependencies:
       - package: MPVKit
         product: MPVKit
@@ -119,7 +120,17 @@ targets:
         LSApplicationQueriesSchemes: [infuse]
         ITSAppUsesNonExemptEncryption: false
 
+  PipProbeTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [PipProbe/UITests]
+    dependencies: [{target: Matinee}]
+    settings: {base: {GENERATE_INFOPLIST_FILE: YES, TARGETED_DEVICE_FAMILY: "1,2", PRODUCT_BUNDLE_IDENTIFIER: com.daniel.matinee.probe}}
+
 schemes:
+  PipProbeTests:
+    build: {targets: {Matinee: all, PipProbeTests: [test]}}
+    test: {targets: [PipProbeTests]}
   Matinee:
     build:
       targets:

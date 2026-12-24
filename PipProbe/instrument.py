@@ -1,0 +1,15 @@
+# Test branch only: adds logging to the players and a way to open a test video. Never merged.
+import re,sys
+def sub(p,f):
+    s=open(p).read(); t=f(s); assert s!=t,p; open(p,'w').write(t)
+names=r'(?:pictureInPicture\w+|didEnterBackground|willEnterForeground|didBecomeActive|willResignActive|finish|close|cleanup|playNext|openMoreLikeThis|end|startPictureInPictureRendering|stopPictureInPictureRendering|setVideoEnabled|play|pause)'
+def logs(s):
+    s=re.sub(r'(\n[^\n]*\bfunc '+names+r'\([^{]*\{)\n(?!\s*player\?\.paused)', r'\1\n        PipProbe.log(#function)\n', s)
+    return s.replace('private lazy var pip','lazy var pip').replace('private var pip:','var pip:')
+sub('Matinee/Player/MPVPlayerViewController.swift', lambda s: logs(s)
+    .replace('private func enqueue(_ buffer: CVPixelBuffer) {','private func enqueue(_ buffer: CVPixelBuffer) {\n        PipProbe.frames += 1')
+    .replace('failedToStartPictureInPictureWithError error: Error) {','failedToStartPictureInPictureWithError error: Error) {\n        PipProbe.log("ERROR \\(error)")')
+    .replace('private var controller: AVPictureInPictureController?','var controller: AVPictureInPictureController?'))
+sub('Matinee/Player/PlayerPresenter.swift', logs)
+sub('Matinee/Player/MPVPlayer.swift', logs)
+sub('Matinee/App/MatineeApp.swift', lambda s: s.replace('.onAppear { PlayerPresenter.shared.model = model }','.onAppear { PlayerPresenter.shared.model = model; PipProbe.start() }'))
