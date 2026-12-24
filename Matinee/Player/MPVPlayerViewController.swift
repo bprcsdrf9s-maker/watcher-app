@@ -980,6 +980,7 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
 
     func stop() {
         waitingToStart = false
+        controller?.canStartPictureInPictureAutomaticallyFromInline = false   // the next player's turn
         if controller?.isPictureInPictureActive == true { controller?.stopPictureInPicture() } else { finish(restored: true) }
     }
 
@@ -1007,7 +1008,7 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
 
     private func tryStart(attempt: Int) {
         guard waitingToStart, let controller else { return }
-        if controller.isPictureInPicturePossible, displayLayer.sampleBufferRenderer.status != .failed, format != nil {
+        if controller.isPictureInPicturePossible, displayLayer.status != .failed, format != nil {
             waitingToStart = false
             controller.startPictureInPicture()
         } else if attempt < 30 {
@@ -1039,15 +1040,16 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
             CFDictionarySetValue(dict, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
                                  Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
         }
-        let renderer = displayLayer.sampleBufferRenderer
-        if renderer.requiresFlushToResumeDecoding { renderer.flush() }
-        renderer.enqueue(sample)
+        // Straight to the layer: what its newer sampleBufferRenderer is given shows in the app, but iOS leaves the
+        // Picture in Picture window black.
+        if displayLayer.requiresFlushToResumeDecoding || displayLayer.status == .failed { displayLayer.flush() }
+        displayLayer.enqueue(sample)
     }
 
     private func finish(restored: Bool) {
         let showing = UIApplication.shared.applicationState != .background
         player?.stopPictureInPictureRendering(showing: showing)
-        displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        displayLayer.flushAndRemoveImage()
         format = nil
         nextPreview = .distantPast   // refill the layer so the next swipe home works too
         // Closing the PiP window with its X stops the video, like Apple's player.

@@ -556,9 +556,23 @@ final class MPVPlayer: ObservableObject {
     /// With a frame already in place, iOS can start PiP by itself when the app is swiped away.
     func capturePipPreview() {
         pipQueue.async {
-            guard self.pipRender == nil, let h = self.mpv, let buffer = self.snapshot(h) else { return }
+            guard self.pipRender == nil, let h = self.mpv, let buffer = self.snapshot(h) ?? self.blackFrame(h) else { return }
             self.onPipFrame?(buffer)
         }
+    }
+
+    /// For a picture mpv can't copy: the window opens on black, and the video follows at once.
+    private func blackFrame(_ h: OpaquePointer) -> CVPixelBuffer? {
+        let dw = getInt(h, "dwidth"), dh = getInt(h, "dheight")
+        guard dw > 16, dh > 16 else { return nil }
+        let width = min(dw, 1280) & ~1
+        guard let buffer = pipBuffer(width: width, height: max(2, (width * dh / dw) & ~1)) else { return nil }
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        var dst = vImage_Buffer(data: CVPixelBufferGetBaseAddress(buffer), height: vImagePixelCount(CVPixelBufferGetHeight(buffer)),
+                                width: vImagePixelCount(CVPixelBufferGetWidth(buffer)), rowBytes: CVPixelBufferGetBytesPerRow(buffer))
+        var black: [UInt8] = [0, 0, 0, 255]
+        return vImageBufferFill_ARGB8888(&dst, &black, vImage_Flags(kvImageNoFlags)) == kvImageNoError ? buffer : nil
     }
 
     private func snapshot(_ h: OpaquePointer) -> CVPixelBuffer? {
