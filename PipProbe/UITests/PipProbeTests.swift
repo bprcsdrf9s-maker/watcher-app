@@ -16,7 +16,7 @@ final class PipProbeTests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment = ["PROBE_DIR": dir, "PROBE_VIDEO": out + "/" + video, "PROBE_ENGINE": engine]
         app.launch()
-        wait(16); shot("1-playing", dir)
+        wait(20); shot("1-playing", dir)
         note("home", dir); XCUIDevice.shared.press(.home)
         wait(4); shot("2-home", dir); wait(5); shot("3-home-later", dir)
         note("reopen", dir); app.activate()
@@ -25,6 +25,16 @@ final class PipProbeTests: XCTestCase {
         wait(5); shot("6-home-again", dir)
         let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         try? board.debugDescription.write(toFile: dir + "/springboard.txt", atomically: true, encoding: .utf8)
+        for id in ["com.apple.springboard", "com.apple.pegasus", "com.apple.PIPUIService"] {
+            let a = XCUIApplication(bundleIdentifier: id)
+            if a.state != .notRunning { try? a.debugDescription.write(toFile: dir + "/" + id + ".txt", atomically: true, encoding: .utf8) }
+        }
+        // The window's own buttons show when it is tapped.
+        let screen = XCUIApplication(bundleIdentifier: "com.apple.springboard").coordinate(withNormalizedOffset: .init(dx: 0, dy: 0))
+        let size = XCUIScreen.main.screenshot().image.size
+        func tap(_ x: Double, _ y: Double) { screen.withOffset(.init(dx: size.width * x, dy: size.height * y)).tap() }
+        tap(0.74, 0.11); wait(0.7); shot("7-buttons", dir)
+        try? board.debugDescription.write(toFile: dir + "/springboard-buttons.txt", atomically: true, encoding: .utf8)
         app.activate(); wait(2); app.terminate()
     }
     func testMPV() { run("mpv", "probe.mkv") }
