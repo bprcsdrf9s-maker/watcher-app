@@ -41,7 +41,7 @@ jobs:
           GO
       - name: The new code
         run: |
-          bash /tmp/go.sh new
+          bash /tmp/go.sh new -only-testing:PipProbeTests/PipProbeTests/testVariantTimed -only-testing:PipProbeTests/PipProbeTests/testVariantSteady -only-testing:PipProbeTests/PipProbeTests/testVariantLayer -only-testing:PipProbeTests/PipProbeTests/testVariantFit -only-testing:PipProbeTests/PipProbeTests/testVariantMini -only-testing:PipProbeTests/PipProbeTests/testVariantMininow
       - name: Logs
         if: always()
         run: |

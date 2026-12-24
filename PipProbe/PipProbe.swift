@@ -43,9 +43,10 @@ enum PipProbe {
                      UIApplication.willEnterForegroundNotification, UIApplication.didBecomeActiveNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in log("** " + name.rawValue) }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+        if !variant.hasPrefix("mini") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
             PlayerPresenter.shared.play(PlaybackRequest(url: URL(fileURLWithPath: video), title: "Probe"), engine: engine)
-        }
+        } }
+        if variant.hasPrefix("mini") { DispatchQueue.main.asyncAfter(deadline: .now() + 5) { MiniPip.shared.show(immediately: variant == "mininow") }; return }
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in MainActor.assumeIsolated { state() } }
     }
     @MainActor static func state() {
@@ -65,5 +66,56 @@ enum PipProbe {
             log("\(app) apple \(vc.session.request.title) pos \(String(format: "%.1f", vc.player?.currentTime().seconds ?? -1)) rate \(vc.player?.rate ?? -1) pipActive \(vc.pip?.isPictureInPictureActive ?? false) possible \(vc.pip?.isPictureInPicturePossible ?? false)")
         } else { log("\(app) top \(top.map { "\(type(of: $0))" } ?? "none")") }
     }
+}
+
+/// The smallest thing that can work: green frames in a layer, and a window for it.
+@MainActor final class MiniPip: NSObject, @preconcurrency AVPictureInPictureSampleBufferPlaybackDelegate, @preconcurrency AVPictureInPictureControllerDelegate {
+    static let shared = MiniPip()
+    let layer = AVSampleBufferDisplayLayer()
+    var pip: AVPictureInPictureController?
+    var clock: CMTimebase!
+    var n = 0
+    func show(immediately: Bool) {
+        let view = UIView(frame: CGRect(x: 40, y: 300, width: 640, height: 360))
+        PlayerPresenter.topViewController()?.view.addSubview(view)
+        layer.frame = view.bounds; view.layer.addSublayer(layer)
+        CMTimebaseCreateWithSourceClock(allocator: nil, sourceClock: CMClockGetHostTimeClock(), timebaseOut: &clock)
+        CMTimebaseSetRate(clock, rate: 1); layer.controlTimebase = clock
+        try? AVAudioSession.sharedInstance().setActive(true)
+        pip = AVPictureInPictureController(contentSource: .init(sampleBufferDisplayLayer: layer, playbackDelegate: self))
+        pip?.delegate = self
+        Timer.scheduledTimer(withTimeInterval: 1.0 / 24, repeats: true) { _ in MainActor.assumeIsolated { self.frame(immediately) } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            PipProbe.log("mini possible \(self.pip?.isPictureInPicturePossible ?? false) status \(self.layer.status.rawValue)")
+            self.pip?.startPictureInPicture()
+        }
+    }
+    func frame(_ immediately: Bool) {
+        n += 1
+        var b: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 640, 360, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary, &b)
+        guard let b else { return }
+        CVPixelBufferLockBaseAddress(b, [])
+        let p = CVPixelBufferGetBaseAddress(b)!.assumingMemoryBound(to: UInt8.self)
+        for i in stride(from: 0, to: CVPixelBufferGetDataSize(b) - 3, by: 4) { p[i] = 0; p[i+1] = 200; p[i+2] = 0; p[i+3] = 255 }
+        CVPixelBufferUnlockBaseAddress(b, [])
+        var fd: CMVideoFormatDescription?
+        CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: b, formatDescriptionOut: &fd)
+        var t = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMTimeAdd(CMTimebaseGetTime(clock), CMTime(value: 1, timescale: 24)), decodeTimeStamp: .invalid)
+        var s: CMSampleBuffer?
+        CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: b, formatDescription: fd!, sampleTiming: &t, sampleBufferOut: &s)
+        if immediately, let a = CMSampleBufferGetSampleAttachmentsArray(s!, createIfNecessary: true) {
+            CFDictionarySetValue(unsafeBitCast(CFArrayGetValueAtIndex(a, 0), to: CFMutableDictionary.self),
+                                 Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(), Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+        }
+        layer.sampleBufferRenderer.enqueue(s!)
+    }
+    func pictureInPictureControllerDidStartPictureInPicture(_ c: AVPictureInPictureController) { PipProbe.log("mini started") }
+    func pictureInPictureController(_ c: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) { PipProbe.log("mini failed \(error)") }
+    func pictureInPictureController(_ c: AVPictureInPictureController, setPlaying playing: Bool) {}
+    func pictureInPictureControllerTimeRangeForPlayback(_ c: AVPictureInPictureController) -> CMTimeRange { CMTimeRange(start: .negativeInfinity, duration: .positiveInfinity) }
+    func pictureInPictureControllerIsPlaybackPaused(_ c: AVPictureInPictureController) -> Bool { false }
+    func pictureInPictureController(_ c: AVPictureInPictureController, didTransitionToRenderSize s: CMVideoDimensions) {}
+    func pictureInPictureController(_ c: AVPictureInPictureController, skipByInterval i: CMTime, completion: @escaping () -> Void) { completion() }
 }
 #endif

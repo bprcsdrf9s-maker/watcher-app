@@ -67,9 +67,12 @@ final class PipProbeTests: XCTestCase {
         let app = open("mpv", "variant-" + v, variant: v)
         home(); wait(6); shot("2-home"); app.terminate()
     }
-    func testVariantPaint() { variant("paint") }
-    func testVariantHide() { variant("hide") }
-    func testVariantTop() { variant("top") }
+    func testVariantTimed() { variant("timed") }
+    func testVariantSteady() { variant("steady") }
+    func testVariantLayer() { variant("layer") }
+    func testVariantFit() { variant("fit") }
+    func testVariantMini() { variant("mini") }
+    func testVariantMininow() { variant("mininow") }
     func testSwipeMPV() { swipe("mpv") }
     func testSwipeApple() { swipe("apple") }
     func testCloseMPV() { close("mpv") }
