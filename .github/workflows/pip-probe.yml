@@ -11,7 +11,7 @@ jobs:
   probe:
     strategy:
       fail-fast: false
-      matrix: {os: [macos-26, macos-15]}
+      matrix: {os: [macos-15-intel, macos-26, macos-15]}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -34,7 +34,7 @@ jobs:
           cat > /tmp/go.sh <<'GO'
           echo "$1" > /tmp/probe/set; shift
           python3 PipProbe/instrument.py && xcodegen generate
-          A="-project Matinee.xcodeproj -scheme PipProbeTests -destination id=$UDID -derivedDataPath build ARCHS=arm64 ONLY_ACTIVE_ARCH=YES"
+          A="-project Matinee.xcodeproj -scheme PipProbeTests -destination id=$UDID -derivedDataPath build ARCHS=$(uname -m) ONLY_ACTIVE_ARCH=YES"
           xcodebuild $A build-for-testing > build.log 2>&1 || { grep -E "error:" build.log | sort -u | head -30 | sed 's/^/::error::/'; tail -5 build.log; exit 1; }
           xcodebuild $A test-without-building "$@" > test.log 2>&1 || true
           grep -E "Test Case|error" test.log | head -60
