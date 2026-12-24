@@ -147,6 +147,9 @@ final class MPVPlayer: ObservableObject {
         var autoSubtitles = false
         /// A live channel or game: reopened at the live edge, never at an old time.
         var isLive = false
+        /// Opened behind a Picture in Picture window that's already up (the next episode): frames go there from
+        /// the start.
+        var pictureInPicture = false
     }
 
     deinit {
@@ -169,11 +172,12 @@ final class MPVPlayer: ObservableObject {
     /// queue that reads its events), so nothing can touch the handle after it's gone. Freeing it while a
     /// queued command was still using it crashed the app when a player closed in its first seconds.
     private static func destroyLater(_ h: OpaquePointer, after commands: DispatchQueue, on events: DispatchQueue,
-                             keeping layer: MPVMetalLayer) {
+                             keeping layer: MPVMetalLayer, then done: (() -> Void)? = nil) {
         commands.async {
             events.async {
                 mpv_terminate_destroy(h)
                 _ = layer   // mpv draws into it until it's destroyed
+                if let done { DispatchQueue.main.async(execute: done) }
             }
         }
     }
@@ -267,6 +271,12 @@ final class MPVPlayer: ObservableObject {
 
         source = Source(target: url.isFileURL ? url.path : url.absoluteString, isFile: url.isFileURL, isLive: options.isLive)
         withDrop { drop = DropWatch(startAt: startAt) }
+        #if os(iOS)
+        if options.pictureInPicture {
+            startPictureInPictureRendering()
+            commandQueue.sync {}   // before the file opens: Metal can't draw outside the app
+        }
+        #endif
         command(["loadfile", source.target, "replace"])
     }
 
@@ -280,9 +290,10 @@ final class MPVPlayer: ObservableObject {
     }
 
     /// Stops playback and frees mpv off the main thread. Holds on to self until mpv is gone,
-    /// so the wakeup callback never sees a freed object.
-    func shutdown() {
-        guard let h = mpv else { return }
+    /// so the wakeup callback never sees a freed object. `done` runs on the main thread once mpv is gone (and
+    /// has let go of the audio).
+    func shutdown(then done: (() -> Void)? = nil) {
+        guard let h = mpv else { done?(); return }
         #if os(iOS)
         freePipRender()   // the renderer has to go before mpv itself
         #endif
@@ -294,7 +305,7 @@ final class MPVPlayer: ObservableObject {
         var paused: Int32 = 1
         mpv_set_property_async(h, 0, "pause", MPV_FORMAT_FLAG, &paused)
         Self.asyncCommand(h, ["stop"])
-        Self.destroyLater(h, after: commandQueue, on: eventQueue, keeping: layer)
+        Self.destroyLater(h, after: commandQueue, on: eventQueue, keeping: layer, then: done)
     }
 
     // MARK: Controls
@@ -464,9 +475,15 @@ final class MPVPlayer: ObservableObject {
         apply("video-margin-ratio-bottom", y)
     }
 
-    /// MoltenVK can't draw while the app is in the background; turn video off and back on.
+    /// MoltenVK can't draw while the app is in the background; turn video off and back on. In line with the
+    /// switches to and from Picture in Picture; off has happened when this returns.
     func setVideoEnabled(_ enabled: Bool) {
-        setString("vid", enabled ? "auto" : "no")
+        guard let h = mpv else { return }
+        let change = {
+            guard self.mpv == h else { return }
+            _ = mpv_set_property_string(h, "vid", enabled ? "auto" : "no")
+        }
+        if enabled { commandQueue.async(execute: change) } else { commandQueue.sync(execute: change) }
     }
 
     /// The file's chapter markers: (title, start time in seconds).
@@ -629,11 +646,14 @@ final class MPVPlayer: ObservableObject {
         }
     }
 
-    func stopPictureInPictureRendering() {
+    /// `showing` is false when the window was closed outside the app: the picture stays off until
+    /// `setVideoEnabled(true)`, since Metal can't draw there.
+    func stopPictureInPictureRendering(showing: Bool) {
         guard let h = mpv, pipRender != nil else { return }
         let hwdec = hardwareDecoding
         commandQueue.async {
             guard self.mpv == h else { return }
+            if !showing { mpv_set_property_string(h, "vid", "no") }
             self.applyMargins { name, value in mpv_set_property_string(h, name, value) }
             mpv_set_property_string(h, "vo", "gpu-next")
             mpv_set_property_string(h, "hwdec", hwdec ? "videotoolbox" : "no")
@@ -1085,6 +1105,14 @@ final class MPVPlayer: ObservableObject {
             pictureWatch.stallReported = false
         }
         guard !pictureWatch.done else { return }
+        #if os(iOS)
+        // The Picture in Picture window has its own way of drawing: this check goes on when that's over.
+        if isRenderingForPip {
+            pictureWatch.lastPosition = nil
+            pictureWatch.strikes = 0
+            return
+        }
+        #endif
         let drops = getInt(h, "frame-drop-count") + getInt(h, "decoder-frame-drop-count")
         let waiting = userPaused || getFlag(h, "paused-for-cache") || seeking
         guard let position = getDouble(h, "time-pos"), !waiting else {
