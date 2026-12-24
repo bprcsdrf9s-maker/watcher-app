@@ -85,4 +85,20 @@ final class PipProbeTests: XCTestCase {
     func testExpandApple() { expand("apple") }
     func testNextMPV() { next("mpv") }
     func testNextApple() { next("apple") }
+    func mini(_ v: String) {
+        let app = open("mpv", v, variant: v)
+        home(); wait(4); shot("2-home"); wait(4); shot("3-home-later"); app.terminate()
+    }
+    func testMiniRenderer() { mini("mini") }
+    func testMiniLayer() { mini("minilayer") }
+    func testMiniFile() { mini("minifile") }
+    func testMiniDecoded() { mini("minidecoded") }
+    /// Does the window start every time?
+    func again(_ engine: String) {
+        let app = open(engine, "again")
+        for _ in 1...6 { home(); wait(5); note("reopen"); app.activate(); wait(6) }
+        app.terminate()
+    }
+    func testAgainMPV() { again("mpv") }
+    func testAgainApple() { again("apple") }
 }

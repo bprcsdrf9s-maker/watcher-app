@@ -41,7 +41,7 @@ jobs:
           GO
       - name: The new code
         run: |
-          if [ ${{ matrix.part }} = mpv ]; then T="-only-testing:PipProbeTests/PipProbeTests/testSwipeMPV -only-testing:PipProbeTests/PipProbeTests/testCloseMPV -only-testing:PipProbeTests/PipProbeTests/testExpandMPV -only-testing:PipProbeTests/PipProbeTests/testNextMPV -only-testing:PipProbeTests/PipProbeTests/testButtonsMPV -only-testing:PipProbeTests/PipProbeTests/testNoStillMPV"; else T="-only-testing:PipProbeTests/PipProbeTests/testSwipeApple -only-testing:PipProbeTests/PipProbeTests/testCloseApple -only-testing:PipProbeTests/PipProbeTests/testExpandApple -only-testing:PipProbeTests/PipProbeTests/testNextApple -only-testing:PipProbeTests/PipProbeTests/testButtonsApple"; fi
+          if [ ${{ matrix.part }} = mpv ]; then T="-only-testing:PipProbeTests/PipProbeTests/testAgainMPV -only-testing:PipProbeTests/PipProbeTests/testNextMPV"; else T="-only-testing:PipProbeTests/PipProbeTests/testMiniRenderer -only-testing:PipProbeTests/PipProbeTests/testMiniLayer -only-testing:PipProbeTests/PipProbeTests/testMiniFile -only-testing:PipProbeTests/PipProbeTests/testMiniDecoded -only-testing:PipProbeTests/PipProbeTests/testAgainApple"; fi
           bash /tmp/go.sh new $T
       - name: Logs
         if: always()

@@ -90,8 +90,23 @@ enum PipProbe {
             self.pip?.startPictureInPicture()
         }
     }
+    var reader: AVAssetReader?
+    var output: AVAssetReaderTrackOutput?
+    /// The test video as Apple's own reader gives it: compressed, or decoded to 420v.
+    func feedFile(decoded: Bool) {
+        let asset = AVURLAsset(url: URL(fileURLWithPath: ProcessInfo.processInfo.environment["PROBE_VIDEO"]!.replacingOccurrences(of: ".mkv", with: ".mp4")))
+        guard let track = asset.tracks(withMediaType: .video).first, let r = try? AVAssetReader(asset: asset) else { PipProbe.log("mini no track"); return }
+        let o = AVAssetReaderTrackOutput(track: track, outputSettings: decoded ? [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()] : nil)
+        r.add(o); r.startReading(); reader = r; output = o
+        CMTimebaseSetTime(clock, time: .zero)
+        layer.requestMediaDataWhenReady(on: .main) { MainActor.assumeIsolated {
+            while self.layer.isReadyForMoreMediaData, let b = o.copyNextSampleBuffer() { self.layer.enqueue(b) }
+        } }
+    }
     func frame(_ immediately: Bool) {
         n += 1
+        if n % 48 == 0 { PipProbe.log("mini active \(pip?.isPictureInPictureActive ?? false) status \(layer.status.rawValue) error \(String(describing: layer.error)) clock \(CMTimebaseGetTime(clock).seconds)") }
+        if ["minifile", "minidecoded"].contains(PipProbe.variant) { if n == 1 { feedFile(decoded: PipProbe.variant == "minidecoded") }; return }
         var b: CVPixelBuffer?
         CVPixelBufferCreate(nil, 640, 360, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary, &b)
         guard let b else { return }
@@ -108,7 +123,7 @@ enum PipProbe {
             CFDictionarySetValue(unsafeBitCast(CFArrayGetValueAtIndex(a, 0), to: CFMutableDictionary.self),
                                  Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(), Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
         }
-        layer.sampleBufferRenderer.enqueue(s!)
+        if PipProbe.variant == "minilayer" { layer.enqueue(s!) } else { layer.sampleBufferRenderer.enqueue(s!) }
     }
     func pictureInPictureControllerDidStartPictureInPicture(_ c: AVPictureInPictureController) { PipProbe.log("mini started") }
     func pictureInPictureController(_ c: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) { PipProbe.log("mini failed \(error)") }
