@@ -10,7 +10,11 @@ sub('Matinee/Player/MPVPlayerViewController.swift', lambda s: logs(s)
     .replace('private func enqueue(_ buffer: CVPixelBuffer) {','private func enqueue(_ buffer: CVPixelBuffer) {\n        PipProbe.frames += 1')
     .replace('failedToStartPictureInPictureWithError error: Error) {','failedToStartPictureInPictureWithError error: Error) {\n        PipProbe.log("ERROR \\(error)")')
     .replace('private var controller: AVPictureInPictureController?','var controller: AVPictureInPictureController?'))
-sub('Matinee/Player/PlayerPresenter.swift', logs)
+# No account in the test: let the next episode through.
+sub('Matinee/Player/PlayerPresenter.swift', lambda s: logs(s).replace('''private func belongsHere(_ request: PlaybackRequest) -> Bool {
+''','''private func belongsHere(_ request: PlaybackRequest) -> Bool {
+        if PipProbe.on { return true }
+'''))
 # The simulator's graphics driver crashes when mpv reads a frame back: a gray one instead, there only.
 def gray(s):
     a='    private func snapshot(_ h: OpaquePointer) -> CVPixelBuffer? {\n'; assert s.count(a)==1

@@ -1,42 +1,74 @@
 import XCTest
 
 final class PipProbeTests: XCTestCase {
-    let out = ProcessInfo.processInfo.environment["PROBE_OUT"] ?? "/tmp/probe"
-    func shot(_ name: String, _ dir: String) { try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir + "/" + name + ".png")) }
-    func note(_ text: String, _ dir: String) {
-        let path = dir + "/log.txt"
-        guard let h = FileHandle(forWritingAtPath: path) else { return }
+    let out = "/tmp/probe"
+    var dir = ""
+    let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+    func shot(_ name: String) { try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir + "/" + name + ".png")) }
+    func note(_ text: String) {
+        guard let h = FileHandle(forWritingAtPath: dir + "/log.txt") else { return }
         h.seekToEndOfFile(); h.write(Data(("----- TEST: " + text + "\n").utf8)); try? h.close()
     }
     func wait(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
+    func home() { note("home"); XCUIDevice.shared.press(.home) }
 
-    func run(_ engine: String, _ video: String) {
-        let dir = out + "/" + engine
+    func open(_ engine: String, _ test: String, next: Bool = false) -> XCUIApplication {
+        let set = (try? String(contentsOfFile: out + "/set", encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "x"
+        dir = "\(out)/\(set)-\(engine)-\(test)"
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        let app = XCUIApplication()
-        app.launchEnvironment = ["PROBE_DIR": dir, "PROBE_VIDEO": out + "/" + video, "PROBE_ENGINE": engine]
+        let app = XCUIApplication(), ext = engine == "mpv" ? "mkv" : "mp4"
+        app.launchEnvironment = ["PROBE_DIR": dir, "PROBE_VIDEO": "\(out)/probe.\(ext)", "PROBE_ENGINE": engine]
+        if next { app.launchEnvironment["PROBE_NEXT"] = "\(out)/second.\(ext)" }
         app.launch()
-        wait(20); shot("1-playing", dir)
-        note("home", dir); XCUIDevice.shared.press(.home)
-        wait(4); shot("2-home", dir); wait(5); shot("3-home-later", dir)
-        note("reopen", dir); app.activate()
-        wait(3); shot("4-reopened", dir); wait(3); shot("5-reopened-later", dir)
-        note("home again", dir); XCUIDevice.shared.press(.home)
-        wait(5); shot("6-home-again", dir)
-        let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        try? board.debugDescription.write(toFile: dir + "/springboard.txt", atomically: true, encoding: .utf8)
+        wait(20); shot("1-playing")
+        return app
+    }
+    /// Shows the small window's buttons, then taps in it: dx from the left (or, below zero, the right) edge, dy from the top.
+    func tapWindow(_ dx: Double, _ dy: Double, _ name: String) {
+        let w = board.windows["PIP-SBInteractionPassThroughView"].frame
+        note("window \(w), \(name)")
+        let zero = board.coordinate(withNormalizedOffset: .init(dx: 0, dy: 0))
+        zero.withOffset(.init(dx: w.midX, dy: w.midY)).tap()
+        wait(0.8); shot("buttons")
         for id in ["com.apple.springboard", "com.apple.pegasus", "com.apple.PIPUIService"] {
             let a = XCUIApplication(bundleIdentifier: id)
-            if a.state != .notRunning { try? a.debugDescription.write(toFile: dir + "/" + id + ".txt", atomically: true, encoding: .utf8) }
+            if a.state == .runningForeground { try? a.debugDescription.write(toFile: dir + "/" + id + ".txt", atomically: true, encoding: .utf8) }
         }
-        // The window's own buttons show when it is tapped.
-        let screen = XCUIApplication(bundleIdentifier: "com.apple.springboard").coordinate(withNormalizedOffset: .init(dx: 0, dy: 0))
-        let size = XCUIScreen.main.screenshot().image.size
-        func tap(_ x: Double, _ y: Double) { screen.withOffset(.init(dx: size.width * x, dy: size.height * y)).tap() }
-        tap(0.74, 0.11); wait(0.7); shot("7-buttons", dir)
-        try? board.debugDescription.write(toFile: dir + "/springboard-buttons.txt", atomically: true, encoding: .utf8)
-        app.activate(); wait(2); app.terminate()
+        zero.withOffset(.init(dx: w.midX, dy: w.midY)).tap(); wait(0.6)   // hidden by now, or hides them
+        zero.withOffset(.init(dx: w.midX, dy: w.midY)).tap(); wait(0.5)
+        zero.withOffset(.init(dx: dx < 0 ? w.maxX + dx : w.minX + dx, dy: w.minY + dy)).tap()
     }
-    func testMPV() { run("mpv", "probe.mkv") }
-    func testApple() { run("apple", "probe.mp4") }
+
+    func swipe(_ engine: String) {
+        let app = open(engine, "swipe")
+        home(); wait(4); shot("2-home"); wait(5); shot("3-home-later")
+        note("reopen"); app.activate(); wait(3); shot("4-reopened"); wait(3); shot("5-reopened-later")
+        home(); wait(5); shot("6-home-again")
+        app.terminate()
+    }
+    func close(_ engine: String) {
+        let app = open(engine, "close")
+        home(); wait(5); tapWindow(24, 24, "tap X"); wait(3); shot("2-closed"); wait(3)
+        note("reopen"); app.activate(); wait(4); shot("3-reopened")
+        app.terminate()
+    }
+    func expand(_ engine: String) {
+        let app = open(engine, "expand")
+        home(); wait(5); tapWindow(-24, 24, "tap back to app"); wait(5); shot("2-back")
+        app.terminate()
+    }
+    func next(_ engine: String) {
+        let app = open(engine, "next", next: true)
+        home(); wait(4); shot("2-home"); wait(12); shot("3-next"); wait(4); shot("4-next-later")
+        note("reopen"); app.activate(); wait(4); shot("5-reopened"); wait(2); shot("6-reopened-later")
+        app.terminate()
+    }
+    func testSwipeMPV() { swipe("mpv") }
+    func testSwipeApple() { swipe("apple") }
+    func testCloseMPV() { close("mpv") }
+    func testCloseApple() { close("apple") }
+    func testExpandMPV() { expand("mpv") }
+    func testExpandApple() { expand("apple") }
+    func testNextMPV() { next("mpv") }
+    func testNextApple() { next("apple") }
 }
