@@ -1141,8 +1141,8 @@ final class ApplePlayerViewController: ApplePlayerBase {
             MainActor.assumeIsolated { self?.session.reachedEnd() }
         }
         #if os(iOS)
-        NotificationCenter.default.addObserver(self, selector: #selector(willEnterForeground),
-                                               name: UIApplication.willEnterForegroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(didBecomeActive),
+                                               name: UIApplication.didBecomeActiveNotification, object: nil)
         moreButton.pin(in: view)
         idleCursor.attach(to: view)
         moreButton.onTap = { [weak self] in self?.session.openMoreLikeThis() }
@@ -1212,10 +1212,10 @@ final class ApplePlayerViewController: ApplePlayerBase {
     }
 
     /// Back in the app: the video goes from the small window to full screen by itself.
-    @objc private func willEnterForeground() {
-        guard let pip, pip.isPictureInPictureActive else { return }
+    @objc private func didBecomeActive() {
+        guard let pip, pip.isPictureInPictureActive, !restoring else { return }
         restoring = true
-        pip.stopPictureInPicture()
+        pip.closeIntoApp { [weak self] in self?.restoring = false }
     }
 
     /// Closes this player but leaves its Picture in Picture window up, for the next episode to go on in.
@@ -1481,7 +1481,7 @@ final class ApplePlayerViewController: ApplePlayerBase {
         playback.detach()
         previews.close()
         idleCursor.detach()
-        NotificationCenter.default.removeObserver(self, name: UIApplication.willEnterForegroundNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: UIApplication.didBecomeActiveNotification, object: nil)
         if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() }
         #endif
         if let timeObserver { player?.removeTimeObserver(timeObserver) }

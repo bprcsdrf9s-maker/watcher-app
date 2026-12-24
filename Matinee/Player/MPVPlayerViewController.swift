@@ -330,12 +330,13 @@ final class MPVPlayerViewController: UIViewController {
     }
 
     @objc private func willEnterForeground() {
-        // Back in the app: the video goes from the small window to full screen by itself.
-        if pip?.isActive == true { pip?.comeBack() } else { showVideoAgain() }
+        if pip?.isActive != true { showVideoAgain() }
     }
 
     @objc private func didBecomeActive() {
-        if pip?.isActive != true { showVideoAgain() }
+        // Back in the app: the video goes from the small window to full screen by itself. (Asked any sooner, iOS
+        // ignores it.)
+        if pip?.isActive == true { pip?.comeBack() } else { showVideoAgain() }
     }
 
     private func showVideoAgain() {
@@ -896,6 +897,19 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
 
 // MARK: - Picture in Picture for mpv
 
+extension AVPictureInPictureController {
+    /// Closes the window because the app is open again. iOS can ignore that while the app is still coming up, so
+    /// it's asked again until it's done; `gaveUp` when the app was left again first.
+    func closeIntoApp(tries: Int = 8, gaveUp: @escaping () -> Void) {
+        guard isPictureInPictureActive else { return }
+        guard tries > 0, UIApplication.shared.applicationState == .active else { gaveUp(); return }
+        stopPictureInPicture()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            self?.closeIntoApp(tries: tries - 1, gaveUp: gaveUp)
+        }
+    }
+}
+
 /// Floats mpv's video in an iOS Picture in Picture window, with play/pause and skip buttons.
 /// mpv's frames go into an AVSampleBufferDisplayLayer, which iOS can move into the PiP window.
 final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
@@ -952,7 +966,7 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
     func comeBack() {
         guard isActive, !restoring else { return }
         restoring = true
-        controller?.stopPictureInPicture()
+        controller?.closeIntoApp { [weak self] in self?.restoring = false }
     }
 
     /// PiP button: switch mpv to frames for the PiP layer, then open the window once the first frame is up.
