@@ -11,7 +11,7 @@ jobs:
   probe:
     strategy:
       fail-fast: false
-      matrix: {os: [macos-26, macos-15]}
+      matrix: {os: [macos-26, macos-15], part: [mpv, apple]}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -41,7 +41,8 @@ jobs:
           GO
       - name: The new code
         run: |
-          bash /tmp/go.sh new -only-testing:PipProbeTests/PipProbeTests/testVariantTimed -only-testing:PipProbeTests/PipProbeTests/testVariantSteady -only-testing:PipProbeTests/PipProbeTests/testVariantLayer -only-testing:PipProbeTests/PipProbeTests/testVariantFit -only-testing:PipProbeTests/PipProbeTests/testVariantMini -only-testing:PipProbeTests/PipProbeTests/testVariantMininow
+          if [ ${{ matrix.part }} = mpv ]; then T="-only-testing:PipProbeTests/PipProbeTests/testSwipeMPV -only-testing:PipProbeTests/PipProbeTests/testCloseMPV -only-testing:PipProbeTests/PipProbeTests/testExpandMPV -only-testing:PipProbeTests/PipProbeTests/testNextMPV -only-testing:PipProbeTests/PipProbeTests/testButtonsMPV -only-testing:PipProbeTests/PipProbeTests/testNoStillMPV"; else T="-only-testing:PipProbeTests/PipProbeTests/testSwipeApple -only-testing:PipProbeTests/PipProbeTests/testCloseApple -only-testing:PipProbeTests/PipProbeTests/testExpandApple -only-testing:PipProbeTests/PipProbeTests/testNextApple -only-testing:PipProbeTests/PipProbeTests/testButtonsApple"; fi
+          bash /tmp/go.sh new $T
       - name: Logs
         if: always()
         run: |
@@ -50,4 +51,4 @@ jobs:
           rm -f /tmp/probe/*.m*
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: "probe-${{ matrix.os }}", path: /tmp/probe}
+        with: {name: "probe-${{ matrix.os }}-${{ matrix.part }}", path: /tmp/probe}

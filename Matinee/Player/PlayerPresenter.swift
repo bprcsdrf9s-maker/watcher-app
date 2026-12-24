@@ -1370,6 +1370,14 @@ final class ApplePlayerViewController: ApplePlayerBase {
         onFailure?(position.isFinite ? position : 0)
     }
 
+    private var inSmallWindow: Bool {
+        #if os(iOS)
+        return pip?.isPictureInPictureActive == true
+        #else
+        return false
+        #endif
+    }
+
     private func reportTime() {
         guard let player, let item = player.currentItem, didStart else { return }
         let pos = player.currentTime().seconds
@@ -1380,6 +1388,9 @@ final class ApplePlayerViewController: ApplePlayerBase {
         if player.isExternalPlaybackActive {
             // AirPlay: the picture is on the other screen, so this device decodes no frames of its own.
             // The check starts over if playback comes back here.
+            pictureFrom = nil
+        } else if UIApplication.shared.applicationState == .background, !inSmallWindow {
+            // Only the sound goes on while nothing shows the picture: that says nothing about the file.
             pictureFrom = nil
         } else if !pictureChecked, player.rate > 0, pos.isFinite {
             // Two seconds of sound with no picture size at all is already the audio-only screen.
@@ -1482,6 +1493,7 @@ final class ApplePlayerViewController: ApplePlayerBase {
         previews.close()
         idleCursor.detach()
         NotificationCenter.default.removeObserver(self, name: UIApplication.didBecomeActiveNotification, object: nil)
+        pip?.canStartPictureInPictureAutomaticallyFromInline = false   // the next player's turn
         if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() }
         #endif
         if let timeObserver { player?.removeTimeObserver(timeObserver) }

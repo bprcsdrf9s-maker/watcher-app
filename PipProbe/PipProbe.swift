@@ -61,7 +61,7 @@ enum PipProbe {
         }
         if let vc = top as? MPVPlayerViewController {
             if variant == "hide", vc.player.position > 6 { vc.player.layer.isHidden = true }
-            log("\(app) mpv \(vc.session.request.title) pos \(String(format: "%.1f", vc.player.position)) paused \(vc.player.paused) pipActive \(vc.pip?.isActive ?? false) possible \(vc.pip?.controller?.isPictureInPicturePossible ?? false) rendering \(vc.player.isRenderingForPip) frames \(frames) layer \(vc.pip?.displayLayer.frame ?? .zero) status \(vc.pip?.displayLayer.sampleBufferRenderer.status.rawValue ?? -1) window \(vc.view.window != nil)")
+            log("\(app) mpv \(vc.session.request.title) pos \(String(format: "%.1f", vc.player.position)) paused \(vc.player.paused) pipActive \(vc.pip?.isActive ?? false) possible \(vc.pip?.controller?.isPictureInPicturePossible ?? false) rendering \(vc.player.isRenderingForPip) frames \(frames) layer \(vc.pip?.displayLayer.frame ?? .zero) status \(vc.pip?.displayLayer.status.rawValue ?? -1) window \(vc.view.window != nil)")
         } else if let vc = top as? ApplePlayerViewController {
             log("\(app) apple \(vc.session.request.title) pos \(String(format: "%.1f", vc.player?.currentTime().seconds ?? -1)) rate \(vc.player?.rate ?? -1) pipActive \(vc.pip?.isPictureInPictureActive ?? false) possible \(vc.pip?.isPictureInPicturePossible ?? false)")
         } else { log("\(app) top \(top.map { "\(type(of: $0))" } ?? "none")") }

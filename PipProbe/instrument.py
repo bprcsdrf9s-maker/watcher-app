@@ -8,11 +8,6 @@ def logs(s):
     return s.replace('private lazy var pip','lazy var pip').replace('private var pip:','var pip:')
 sub('Matinee/Player/MPVPlayerViewController.swift', lambda s: logs(s)
     .replace('private func enqueue(_ buffer: CVPixelBuffer) {','private func enqueue(_ buffer: CVPixelBuffer) {\n        PipProbe.frame(buffer)')
-    .replace('if let attachments = CMSampleBufferGetSampleAttachmentsArray','if PipProbe.variant != "timed", let attachments = CMSampleBufferGetSampleAttachmentsArray')
-    .replace('        renderer.enqueue(sample)','        if PipProbe.variant == "layer" { displayLayer.enqueue(sample) } else { renderer.enqueue(sample) }')
-    .replace('        CMTimebaseSetTime(timebase, time','        if !["timed", "steady"].contains(PipProbe.variant) { CMTimebaseSetTime(timebase, time').replace('player.position), preferredTimescale: 600))','player.position), preferredTimescale: 600)) }')
-    .replace('        pip?.displayLayer.frame = bounds','        pip?.displayLayer.frame = PipProbe.variant == "fit" ? AVMakeRect(aspectRatio: CGSize(width: 16, height: 9), insideRect: bounds) : bounds')
-    .replace('videoView.layer.insertSublayer(pip.displayLayer, below: player.layer)','if PipProbe.variant == "top" { videoView.layer.addSublayer(pip.displayLayer) } else { videoView.layer.insertSublayer(pip.displayLayer, below: player.layer) }')
     .replace('failedToStartPictureInPictureWithError error: Error) {','failedToStartPictureInPictureWithError error: Error) {\n        PipProbe.log("ERROR \\(error)")')
     .replace('private var controller: AVPictureInPictureController?','var controller: AVPictureInPictureController?'))
 # No account in the test: let the next episode through.
@@ -25,7 +20,8 @@ def gray(s):
     a='    private func snapshot(_ h: OpaquePointer) -> CVPixelBuffer? {\n'; assert s.count(a)==1
     r='                _ = mpv_render_context_render(ctx, &params)'; assert s.count(r)==1
     s=s.replace(r,'                let rc = mpv_render_context_render(ctx, &params)\n                if PipProbe.frames % 60 == 19 { PipProbe.log("RENDER \\(rc)") }')
-    return logs(s).replace(a, a+'''        do {
+    return logs(s).replace(a, a+'''        if PipProbe.variant == "nostill" { return nil }
+        do {
             guard let b = pipBuffer(width: 1280, height: 720) else { return nil }
             CVPixelBufferLockBaseAddress(b, []); memset(CVPixelBufferGetBaseAddress(b), 0x80, CVPixelBufferGetDataSize(b)); CVPixelBufferUnlockBaseAddress(b, [])
             return b

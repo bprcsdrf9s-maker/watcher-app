@@ -63,16 +63,20 @@ final class PipProbeTests: XCTestCase {
         note("reopen"); app.activate(); wait(4); shot("5-reopened"); wait(2); shot("6-reopened-later")
         app.terminate()
     }
-    func variant(_ v: String) {
-        let app = open("mpv", "variant-" + v, variant: v)
-        home(); wait(6); shot("2-home"); app.terminate()
+    /// The window's own pause and skip buttons, then back into the app.
+    func buttons(_ engine: String) {
+        let app = open(engine, "pause")
+        home(); wait(5); tapWindow(167, 94, "tap pause"); wait(4); shot("2-paused")
+        tapWindow(258, 94, "tap skip forward"); wait(4); shot("3-skipped")
+        note("reopen"); app.activate(); wait(4); shot("4-reopened"); app.terminate()
     }
-    func testVariantTimed() { variant("timed") }
-    func testVariantSteady() { variant("steady") }
-    func testVariantLayer() { variant("layer") }
-    func testVariantFit() { variant("fit") }
-    func testVariantMini() { variant("mini") }
-    func testVariantMininow() { variant("mininow") }
+    func testButtonsMPV() { buttons("mpv") }
+    func testButtonsApple() { buttons("apple") }
+    /// mpv can't hand over a still: does the window start all the same?
+    func testNoStillMPV() {
+        let app = open("mpv", "nostill", variant: "nostill")
+        home(); wait(1); shot("2-home-soon"); wait(5); shot("3-home-later"); app.terminate()
+    }
     func testSwipeMPV() { swipe("mpv") }
     func testSwipeApple() { swipe("apple") }
     func testCloseMPV() { close("mpv") }
