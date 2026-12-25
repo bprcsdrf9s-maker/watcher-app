@@ -66,6 +66,8 @@ final class StreamSwitch {
         self.model = model
     }
 
+    func stop() { stopped = true }
+
     private var canGoOn: Bool {
         !stopped && !Task.isCancelled && !old.session.finished && !old.session.recovering && old.viewIfLoaded?.window != nil
     }

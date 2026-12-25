@@ -882,21 +882,27 @@ final class PlayerPresenter {
     // MARK: A better stream
 
     private var betterWatch: Task<Void, Never>?
-    private var changing = false
+    private var changing: StreamSwitch?
 
     /// Goes on with another stream of the same video. Without a stop when both can play in the Universal Engine
     /// (or it takes over from Apple's on iPhone and iPad); asked for by hand it otherwise closes and opens again.
     func change(_ session: PlaybackSession, to request: PlaybackRequest, byHand: Bool) async -> Bool {
-        guard self.session === session, !session.finished, !session.recovering, !changing else { return false }
+        if byHand {
+            // The viewer's choice comes before one that's being got ready by itself.
+            changing?.stop()
+            while changing != nil { try? await Task.sleep(for: .milliseconds(50)) }
+        }
+        guard self.session === session, !session.finished, !session.recovering, changing == nil else { return false }
         guard Self.usesMPV(request), let old = screen as? any HandsOver, old.session === session, !old.isElsewhere else {
             return byHand && session.reopen(with: request)
         }
-        changing = true
-        defer { changing = false }
+        let change = StreamSwitch(from: old, to: request, byHand: byHand, model: model)
+        changing = change
+        defer { changing = nil }
         // What's playing goes on while the other one loads, also when it was paused to look.
         if byHand, !old.isSteady, !old.isStarved { old.carryOn() }
         let label = request.stream.map { BetterStream.label($0, file: request.probe) } ?? ""
-        return await StreamSwitch(from: old, to: request, byHand: byHand, model: model).run { [weak self] next, screen in
+        return await change.run { [weak self] next, screen in
             guard let self else { return }
             if let intro = session.detectedIntro { next.setDetectedIntro(intro) }
             old.retire(for: screen)
@@ -977,7 +983,7 @@ final class PlayerPresenter {
                 guard !Task.isCancelled, self.session === session, !session.finished, !session.recovering,
                       let old = screen as? any HandsOver else { return false }
                 guard BetterStream.isWorthIt(position: session.position, duration: session.duration) else { return false }
-                if Self.mayChange, !changing, old.isSteady, !old.isInUse, await old.hasPlenty() {
+                if Self.mayChange, changing == nil, old.isSteady, !old.isInUse, await old.hasPlenty() {
                     let tracks = await old.tracksOn()
                     ready = !tracks.isAside && BetterStream.keepsTracks(file, audio: tracks.audio,
                                                                         subtitles: tracks.subtitles ? tracks.subtitleLanguage : nil,
