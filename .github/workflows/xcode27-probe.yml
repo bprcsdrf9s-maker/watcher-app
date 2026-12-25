@@ -1,0 +1,32 @@
+name: Xcode 27 probe
+
+# Test branch only: compiles with Xcode 27, like the Mac at home. Publishes nothing.
+on:
+  push:
+    branches: ['probe/xcode27-quality']
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [main, review/stream-quality]
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ matrix.ref }}' }
+      - run: xcodebuild -version && git log -1 --oneline
+      - if: matrix.ref != 'main'
+        run: bash Checks/run.sh | grep -E 'FAIL|passed'
+      - run: command -v xcodegen >/dev/null || brew install xcodegen
+      - run: xcodegen generate
+      - run: |
+          build() {
+            xcodebuild -project Matinee.xcodeproj -scheme "$2" -configuration Release -destination "$3" -derivedDataPath build \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > "$1.log" 2>&1 && r=ok || r=failed
+            echo "RESULT $1 $r swift-errors=$(grep -cE '\.swift:[0-9]+.*error:' "$1.log") framework-errors=$(grep -c 'error: Framework' "$1.log") all-errors=$(grep -c 'error:' "$1.log") linked=$(grep -cE '^Ld .*/Matinee' "$1.log")"
+          }
+          if [ "${{ matrix.ref }}" != main ]; then build iPhone Matinee 'generic/platform=iOS'; build AppleTV MatineeTV 'generic/platform=tvOS'; fi
+          build Mac Matinee 'generic/platform=macOS,variant=Mac Catalyst'
