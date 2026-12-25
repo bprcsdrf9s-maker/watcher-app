@@ -1,0 +1,36 @@
+name: Small window color probe
+
+# Test branch only: does iOS use the HDR label on the small window's frames? Publishes nothing.
+on:
+  push:
+    branches: ['probe/pip-colors']
+
+permissions:
+  contents: read
+
+jobs:
+  color:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show and photograph the colors
+        working-directory: ColorProbe
+        run: |
+          set +e
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -1)"
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+          mkdir -p shots
+          id=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for r in sorted(d) if 'iOS' in r for x in d[r] if x['name'].startswith('iPhone') and 'Pro Max' not in x['name']][-1])")
+          xcrun simctl boot "$id"; xcrun simctl bootstatus "$id" -b > /dev/null
+          xcodebuild build -project ColorProbe.xcodeproj -scheme ColorProbe -destination "id=$id" -derivedDataPath build CODE_SIGN_IDENTITY=- > shots/build.log 2>&1 || { grep error: shots/build.log | sort -u | head -10 | sed 's/^/::error::/'; exit 1; }
+          xcrun simctl install "$id" build/Build/Products/Debug-iphonesimulator/ColorProbe.app
+          xcrun simctl launch "$id" com.daniel.colorprobe
+          sleep 8
+          xcrun simctl io "$id" screenshot shots/colors.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: ColorProbe/shots

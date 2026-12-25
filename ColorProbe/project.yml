@@ -1,0 +1,12 @@
+name: ColorProbe
+targets:
+  ColorProbe:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources: [ColorHost.swift]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.daniel.colorprobe
