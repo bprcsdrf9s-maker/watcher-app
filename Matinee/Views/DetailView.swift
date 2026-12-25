@@ -347,22 +347,22 @@ struct DetailView: View {
         guard loaded, !current.isLive, !current.isSportsEvent, kickoff == nil,
               !current.hasEpisodes || resumeVideo != nil else { return nil }
         if let file = Downloads.shared.matching(primaryTarget, profile: model.activeProfileId) {
-            return "local:" + file.id
+            return "local:" + file.id + "|" + BestStream.audioLanguages
         }
         guard !current.missingEpisodes, !model.addons.isEmpty else { return nil }
         return TitleQuality.shared.key(primaryTarget, addons: model.addons)
     }
 
     private func loadBadges() async {
-        guard badgeKey != nil else { badges = []; return }
+        guard let requestedKey = badgeKey else { badges = []; return }
         badges = []
         if let local = Downloads.shared.matching(primaryTarget, profile: model.activeProfileId) {
             let url = DownloadFiles.url(local.fileName)
             let result = await Task.detached(priority: .utility) {
                 StreamProber.probe(url: url, headers: [:], timeout: 3)
             }.value
-            guard !Task.isCancelled, badgeKey == "local:" + local.id, let file = result.file, file.video != nil else { return }
-            badges = file.badges(description: "", hardwareAV1: BestStream.hardwareAV1)
+            guard !Task.isCancelled, badgeKey == requestedKey, let file = result.file, file.video != nil else { return }
+            badges = file.badges(description: "", hardwareAV1: BestStream.hardwareAV1, languages: BestStream.audioLanguages)
             return
         }
         if let hit = TitleQuality.shared.remembered(for: primaryTarget, addons: model.addons) {

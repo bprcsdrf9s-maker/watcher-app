@@ -139,10 +139,12 @@ final class MPVPlayer: ObservableObject {
     private var subtitleWaits = 0
     private var subtitleLanguages = ""
     private var autoSubtitles = false
+    private var preferredAudio: ProbedFile.Audio?
 
     struct Options {
         var hardwareDecoding = true
         var audioLanguages = "en,eng"
+        var preferredAudio: ProbedFile.Audio? = nil
         var subtitleLanguages = "en,eng"
         var autoSubtitles = false
         /// A live channel or game: reopened at the live edge, never at an old time.
@@ -231,6 +233,7 @@ final class MPVPlayer: ObservableObject {
         #endif
         set("network-timeout", "30")
         set("alang", options.audioLanguages)
+        preferredAudio = options.isLive ? nil : options.preferredAudio
         set("audio-exclusive", "yes")
 
         set("subs-match-os-language", "no")
@@ -859,6 +862,7 @@ final class MPVPlayer: ObservableObject {
                 reopened = true
                 restoreTracks(h)
             } else {
+                selectProbedAudio(h)
                 showOwnSubtitle(h)
             }
             refreshTracks(h)
@@ -1039,6 +1043,27 @@ final class MPVPlayer: ObservableObject {
             guard self.errorMessage == nil else { return }
             self.failure = why
             self.errorMessage = message
+        }
+    }
+
+    /// Match actual track properties instead of assuming FFmpeg and mpv number
+    /// streams the same way. Leave ambiguous matches to mpv and never override
+    /// the viewer's manual choice on a reconnect.
+    private func selectProbedAudio(_ h: OpaquePointer) {
+        guard let track = preferredAudio, !track.isCommentary, track.channels > 0,
+              let language = LanguageCode.canonical(track.language) else { return }
+        var matches: [Int] = []
+        for i in 0..<max(0, getInt(h, "track-list/count")) {
+            let path = "track-list/\(i)"
+            guard getString(h, "\(path)/type") == "audio", !getFlag(h, "\(path)/external"),
+                  getString(h, "\(path)/codec") == track.codec,
+                  getInt(h, "\(path)/demux-channel-count") == track.channels,
+                  LanguageCode.canonical(getString(h, "\(path)/lang")) == language,
+                  getString(h, "\(path)/title")?.localizedCaseInsensitiveContains("commentary") != true else { continue }
+            matches.append(getInt(h, "\(path)/id"))
+        }
+        if matches.count == 1, let id = matches.first, id > 0 {
+            mpv_set_property_string(h, "aid", String(id))
         }
     }
 

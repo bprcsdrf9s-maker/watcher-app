@@ -105,6 +105,7 @@ final class MPVPlayerViewController: UIViewController {
         let options = MPVPlayer.Options(
             hardwareDecoding: defaults.bool(forKey: Pref.hardwareDecoding),
             audioLanguages: defaults.string(forKey: Pref.audioLanguages) ?? "en,eng",
+            preferredAudio: request.probe?.soundtrack(languages: BestStream.audioLanguages),
             subtitleLanguages: defaults.string(forKey: Pref.subtitleLanguages) ?? "en,eng",
             autoSubtitles: defaults.bool(forKey: Pref.autoSubtitles),
             isLive: request.isLive

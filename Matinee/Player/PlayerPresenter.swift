@@ -56,6 +56,10 @@ struct PlaybackRequest {
         if let probe {
             let av1 = BestStream.hardwareAV1
             guard probe.appleCanPlay(hardwareAV1: av1) else { return .mpv }
+            // A stereo AAC fallback in an MP4 does not make its main TrueHD/DTS track
+            // decodable by the Apple engine. Preserve the picture when only Apple can show it.
+            if let track = probe.soundtrack(languages: BestStream.audioLanguages),
+               !track.supportedByApple, probe.mpvShowsPicture(hardwareAV1: av1) { return .mpv }
             let languages = UserDefaults.standard.string(forKey: Pref.subtitleLanguages) ?? ""
             return !wantsSubtitles || probe.appleSuitsSubtitles(languages: languages, hardwareAV1: av1) ? .apple : .mpv
         }
@@ -1132,6 +1136,11 @@ final class ApplePlayerViewController: ApplePlayerBase {
         item.externalMetadata = Self.metadata(title: request.title, subtitle: request.subtitle)
 
         let player = AVPlayer(playerItem: item)
+        let audioLanguages = LanguageCode.list(BestStream.audioLanguages)
+        if !audioLanguages.isEmpty {
+            let criteria = AVPlayerMediaSelectionCriteria(preferredLanguages: audioLanguages, preferredMediaCharacteristics: nil)
+            player.setMediaSelectionCriteria(criteria, forMediaCharacteristic: .audible)
+        }
         #if os(iOS)
         player.allowsExternalPlayback = true
         #endif
@@ -1778,13 +1787,37 @@ enum UpNext {
         return build(target, streams: streams, model: model, includeLocal: false)
     }
 
+    /// Instant Play and the manual Best Match button wait on the same provider and
+    /// probe windows. A viewer selecting an individual source still plays it directly.
+    static func prepareBestMatch(_ target: StreamTarget, streams: StreamsModel) async {
+        let top = BestStream.targetHeight
+        let live = target.meta.isLive
+        for step in 0..<120 {
+            guard !Task.isCancelled else { return }
+            if streams.started && streams.allLoaded { break }
+            if step >= 5 && step % 5 == 0, !live {
+                ProbeCache.shared.start(contenders(target, streams: streams, count: 4))
+            }
+            if step >= 15 && step % 5 == 0, let best = streams.best {
+                if step >= 50 { break }
+                let file = ProbeCache.shared.file(for: best)
+                let ready = live ? BestStream.isStrong(best, target: top, probe: file)
+                                 : BestStream.canStartEarly(best, target: top, probe: file)
+                if ready { break }
+            }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+        }
+        guard !Task.isCancelled else { return }
+        await checkFiles(target, streams: streams, upTo: 4)
+    }
+
     /// The few streams in the running to play, best first: the ones worth opening to see what they really
     /// contain. Different files only (the same release from two addons is the same file).
-    static func contenders(_ target: StreamTarget, streams: StreamsModel, count: Int) -> [StreamItem] {
+    static func contenders(_ target: StreamTarget, streams: StreamsModel, count: Int, matching cut: Edition? = nil) -> [StreamItem] {
         let probes = ProbeCache.shared
-        var pool = streams.candidates()
+        var pool = streams.candidates(matching: cut)
         var out: [StreamItem] = []
-        while out.count < count, let stream = BestStream.pick(pool, probe: { probes.file(for: $0) }) {
+        while out.count < count, let stream = BestStream.pick(pool, forInspection: true, probe: { probes.file(for: $0) }) {
             let file = stream.filename?.lowercased()
             pool.removeAll { $0.playURL == stream.playURL || (file != nil && $0.filename?.lowercased() == file) }
             out.append(stream)
@@ -1796,11 +1829,11 @@ enum UpNext {
     /// If they all turn out dead or "not cached yet" clips, the next ones are opened too. Never for live
     /// games and channels: they start at once.
     static func checkFiles(_ target: StreamTarget, streams: StreamsModel, upTo seconds: TimeInterval,
-                           count: Int = 4) async {
+                           count: Int = 4, matching cut: Edition? = nil) async {
         guard !target.meta.isLive else { return }
         let deadline = Date().addingTimeInterval(seconds)
         for _ in 0..<3 {
-            let leaders = contenders(target, streams: streams, count: count)
+            let leaders = contenders(target, streams: streams, count: count, matching: cut)
             let unread = leaders.filter { !ProbeCache.shared.isChecked($0) }
             guard !unread.isEmpty, Date() < deadline, !Task.isCancelled else { return }
             await ProbeCache.shared.check(leaders, upTo: deadline.timeIntervalSinceNow)

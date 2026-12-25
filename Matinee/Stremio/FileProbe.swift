@@ -30,6 +30,33 @@ struct ProbedFile: Equatable, Sendable {
         var channels: Int
         /// FFmpeg's profile name when the header gives one ("DTS-HD MA", "Dolby Digital Plus + Dolby Atmos").
         var profile: String?
+        var language: String? = nil
+        var isCommentary = false
+        var isDefault = false
+
+        var channelRank: Int {
+            channels >= 8 ? 3 : channels >= 6 ? 2 : channels >= 2 ? 1 : 0
+        }
+
+        var supportedByApple: Bool {
+            ["aac", "ac3", "eac3", "alac", "mp3", "flac", "pcm_s16le", "pcm_s24le"].contains(codec)
+        }
+
+        func rank(label: Int) -> Int {
+            let description = (profile ?? "").lowercased()
+            switch codec {
+            case "truehd":
+                return description.contains("atmos") || label == 10 || label == 6 ? 10 : 8
+            case "dts":
+                let own = description.contains("dts:x") ? 9 : description.contains("ma") ? 7 : description.contains("hd") ? 5 : 3
+                return [3, 5, 7, 9].contains(label) ? max(own, label) : own
+            case "eac3": return description.contains("atmos") || label == 6 ? 6 : 4
+            case "ac3": return 2
+            case "flac", "alac", "pcm_s16le", "pcm_s24le": return 3
+            case "aac", "opus", "mp3", "vorbis": return 1
+            default: return 0
+            }
+        }
     }
 
     /// FFmpeg's demuxer name: "matroska,webm", "mov,mp4,m4a,3gp,3g2,mj2", "hls", ...
@@ -52,6 +79,12 @@ struct ProbedFile: Equatable, Sendable {
         guard video == nil, !audio.isEmpty else { return false }
         return isMP4 || container.contains("matroska") || container.contains("webm")
             || ["mp3", "flac", "wav", "aac"].contains(container)
+    }
+
+    /// A playlist can declare its separate audio renditions later. Only penalize
+    /// missing sound when the indexed movie itself has no audio track.
+    var videoOnlyFile: Bool {
+        video != nil && audio.isEmpty && (isMP4 || container.contains("matroska") || container.contains("webm"))
     }
 
     // MARK: Picture
@@ -88,8 +121,7 @@ struct ProbedFile: Equatable, Sendable {
             }
         }
         // The sound has to be something Apple decodes (no TrueHD, DTS or Opus).
-        let appleAudio: Set<String> = ["aac", "ac3", "eac3", "alac", "mp3", "flac", "pcm_s16le", "pcm_s24le"]
-        return audio.isEmpty || audio.contains { appleAudio.contains($0.codec) }
+        return audio.isEmpty || audio.contains(where: \.supportedByApple)
     }
 
     /// The picture reaches the screen with the player that will play it: Apple's player when it can,
@@ -121,6 +153,8 @@ struct ProbedFile: Equatable, Sendable {
         guard let v = video else { return nil }
         if let profile = v.dvProfile {
             let base = v.dvCompatibility ?? (profile == 5 ? 0 : 1)
+            // A PQ transfer alone does not give a DV-only file an HDR10 fallback.
+            if base == 0 || profile == 5 { return 2 }
             if [1, 6].contains(base) || v.transfer == .pq { return 5 }
             if base == 4 || v.transfer == .hlg { return 3 }
             return 2
@@ -135,45 +169,45 @@ struct ProbedFile: Equatable, Sendable {
 
     // MARK: Sound
 
-    /// The best sound in the file, on `BestStream.Score.audio`'s scale. The header gives the codec and
-    /// channel count; Atmos, DTS:X and DTS-HD MA ride inside the stream and the header often doesn't name
-    /// them, so `labelRank` (the description's rank) only lifts a track of the same codec family.
-    func audioRank(labelRank: Int) -> Int? {
-        guard !audio.isEmpty else { return nil }
-        return audio.map { a -> Int in
-            let profile = (a.profile ?? "").lowercased()
-            let own: Int
-            let family: Set<Int>
-            switch a.codec {
-            case "truehd":
-                // An "Atmos" in the description (rank 6 or 10) on a real TrueHD track is TrueHD Atmos.
-                own = (profile.contains("atmos") || [6, 10].contains(labelRank)) ? 10 : 8; family = [8, 10]
-            case "dts":
-                own = profile.contains("dts:x") ? 9 : profile.contains("ma") ? 7 : profile.contains("hd") ? 5 : 3
-                family = [3, 5, 7, 9]
-            case "eac3":
-                own = profile.contains("atmos") ? 6 : 4; family = [4, 6]
-            case "ac3": own = 2; family = [2]
-            case "flac", "alac", "pcm_s16le", "pcm_s24le": own = 3; family = []
-            case "aac", "opus", "mp3", "vorbis": own = 1; family = []
-            default: own = 0; family = []
-            }
-            return family.contains(labelRank) ? max(own, labelRank) : own
-        }.max()
+    /// Select a single soundtrack. Comparing the best codec from one track with
+    /// the widest channel count from a second one can invent a nonexistent mix.
+    func soundtrack(languages: String) -> Audio? {
+        if audio.count < 2 { return audio.first }
+        let main = audio.filter { !$0.isCommentary }
+        let candidates = main.isEmpty ? audio : main
+        let preferences = LanguageCode.list(languages)
+        let choice = preferences.first { wanted in
+            candidates.contains { LanguageCode.canonical($0.language) == wanted }
+        }
+        let eligible: [Audio]
+        if let choice {
+            eligible = candidates.filter { LanguageCode.canonical($0.language) == choice }
+        } else {
+            // Keep a known default dub when the requested language is missing.
+            let primary = candidates.filter(\.isDefault)
+            eligible = primary.isEmpty ? candidates : primary
+        }
+        return eligible.max { a, b in
+            let left = a.rank(label: 0), right = b.rank(label: 0)
+            if left != right { return left < right }
+            if a.channels != b.channels { return a.channels < b.channels }
+            return !a.isDefault && b.isDefault
+        }
     }
 
-    /// The widest sound track, on `BestStream.Score.channels`' scale (3 7.1, 2 5.1, 1 stereo).
-    var channelsRank: Int? {
-        guard let most = audio.map(\.channels).max(), most > 0 else { return nil }
-        return most >= 8 ? 3 : most >= 6 ? 2 : most >= 2 ? 1 : 0
+    /// An unqualified Atmos / DTS:X label cannot identify which of several tracks carries it.
+    func audioRank(labelRank: Int, languages: String = "") -> Int? {
+        soundtrack(languages: languages)?.rank(label: audio.count == 1 ? labelRank : 0)
     }
+
+    var channelsRank: Int? { soundtrack(languages: "")?.channelRank }
 
     // MARK: Badges
 
     /// What a title page shows next to Play, from the file itself: "4K", "Dolby Vision", "Dolby Atmos" and so on.
     /// `description` (the stream's name and details) only adds what a header can't say: HDR10+ on a real HDR10
     /// picture, Atmos or DTS:X on sound that can carry them.
-    func badges(description: String, hardwareAV1: Bool) -> [String] {
+    func badges(description: String, hardwareAV1: Bool, languages: String = "") -> [String] {
         let text = description.lowercased()
         var out: [String] = []
         switch heightClass {
@@ -195,14 +229,16 @@ struct ProbedFile: Equatable, Sendable {
                 out.append("HLG")
             }
         }
-        let codecs = Set(audio.map(\.codec))
-        let atmos = text.contains("atmos") || audio.contains { ($0.profile ?? "").lowercased().contains("atmos") }
-        if atmos && !codecs.isDisjoint(with: ["truehd", "eac3"]) {
-            out.append("Dolby Atmos")
-        } else if codecs.contains("dts") && (text.contains("dts:x") || text.contains("dts-x") || text.contains("dtsx")) {
-            out.append("DTS:X")
-        } else if let most = audio.map(\.channels).max(), most >= 6 {
-            out.append(most >= 8 ? "7.1" : "5.1")
+        if let track = soundtrack(languages: languages) {
+            let detail = (track.profile ?? "").lowercased()
+            let tagged = audio.count == 1 ? text : ""
+            if ["truehd", "eac3"].contains(track.codec) && (detail.contains("atmos") || tagged.contains("atmos")) {
+                out.append("Dolby Atmos")
+            } else if track.codec == "dts" && (detail.contains("dts:x") || tagged.contains("dts:x") || tagged.contains("dts-x") || tagged.contains("dtsx")) {
+                out.append("DTS:X")
+            } else if track.channels >= 6 {
+                out.append(track.channels >= 8 ? "7.1" : "5.1")
+            }
         }
         return out
     }

@@ -131,8 +131,13 @@ enum StreamProber {
                                          transfer: transfer, dvProfile: dvProfile, dvCompatibility: dvCompatibility)
             case AVMEDIA_TYPE_AUDIO:
                 let profile = avcodec_profile_name(par.pointee.codec_id, par.pointee.profile).map { String(cString: $0) }
+                let language = av_dict_get(stream.pointee.metadata, "language", nil, 0).map { String(cString: $0.pointee.value) }
+                let title = av_dict_get(stream.pointee.metadata, "title", nil, 0).map { String(cString: $0.pointee.value) }
+                let flags = stream.pointee.disposition
+                let commentary = flags & 0x0008 != 0 || title?.localizedCaseInsensitiveContains("commentary") == true
                 audio.append(ProbedFile.Audio(codec: codec, channels: Int(par.pointee.ch_layout.nb_channels),
-                                              profile: profile))
+                                              profile: profile, language: language, isCommentary: commentary,
+                                              isDefault: flags & 0x0001 != 0))
             case AVMEDIA_TYPE_SUBTITLE:
                 // Forced tracks (0x0040) only translate signs and foreign lines.
                 guard stream.pointee.disposition & 0x0040 == 0,
@@ -279,7 +284,8 @@ final class TitleQuality {
         MediaRules.badgeKey(type: target.meta.type, videoID: target.videoId,
                             height: BestStream.targetHeight,
                             providers: addons.map(\.transportUrl) + [target.meta.id] + target.streamVideoIds
-                                + ["edition:" + (EditionChoice.shared.picked(for: target.meta.id)?.rawValue ?? "")])
+                                + ["edition:" + (EditionChoice.shared.picked(for: target.meta.id)?.rawValue ?? ""),
+                                   "audio:" + BestStream.audioLanguages])
     }
 
     /// Badges already worked out for this video (this session or the last few days), without looking anything up.
@@ -325,7 +331,7 @@ final class TitleQuality {
                 guard let best = streams.best,
                       let file = probes.file(for: best) else { return nil }
                 let text = [best.name ?? "", best.details, best.filename ?? ""].joined(separator: " ")
-                return file.badges(description: text, hardwareAV1: BestStream.hardwareAV1)
+                return file.badges(description: text, hardwareAV1: BestStream.hardwareAV1, languages: BestStream.audioLanguages)
             }
             let began = Date()
             @MainActor func note(_ step: String, _ found: [String]?) {

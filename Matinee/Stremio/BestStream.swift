@@ -16,17 +16,27 @@ import UIKit
 /// Rank clean copies first, then decoder support and picture compatibility. Within a compatible
 /// group, prefer files that were checked. Next compare target resolution, then HDR or not, then the
 /// source (a disc remux carries several times a web release's bitrate), then the HDR format, then the
-/// file size within a 1.25x band (a bitrate stand-in), then sound and channels, then exact size.
+/// file size within a 1.25x band (a bitrate stand-in), then language, sound and channels, then exact size.
 /// Preserve provider order for ties.
 enum BestStream {
     /// A12-era Apple TVs and older iPhones/iPads decode AV1 in software, which stutters at 4K.
     static let hardwareAV1 = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
 
-    static func pick(_ streams: [StreamItem], probe: (StreamItem) -> ProbedFile? = { _ in nil }) -> StreamItem? {
+    static var audioLanguages: String {
+        UserDefaults.standard.string(forKey: Pref.audioLanguages) ?? "en,eng"
+    }
+
+    /// Inspect by potential, play by evidence. Previously verified lower quality files
+    /// must not crowd new 4K sources out of every probe slot.
+    static func pick(_ streams: [StreamItem], forInspection: Bool = false,
+                     probe: (StreamItem) -> ProbedFile? = { _ in nil }) -> StreamItem? {
         let target = targetHeight
+        let languages = audioLanguages
         // A pairwise "close enough" comparison isn't transitive. Anchor the band to the largest
         // file with the winning picture score, independent of provider order and of other resolutions.
-        let scored = streams.map { ($0, Score($0, target: target, probe: probe($0))) }
+        let scored = streams.map { stream in
+            (stream, Score(stream, target: target, probe: probe(stream), languages: languages, forInspection: forInspection))
+        }
         guard let picture = scored.map({ $0.1.picture }).max(by: { $0.lexicographicallyPrecedes($1) }) else {
             return nil
         }
@@ -43,15 +53,27 @@ enum BestStream {
         return best?.0
     }
 
-    /// Good enough to start without waiting for slower providers: target resolution, no camera copy
+    /// A promising match has the target resolution, no camera copy
     /// or upscale, a WEB-DL/Blu-ray/remux source, a labeled 5.1 or 7.1 layout, and a picture Apple
     /// devices show. At 4K it must also be HDR: a slower provider often has the HDR or Dolby Vision
-    /// version of a title whose first answer is SDR. Anything else waits for the 5-second window.
+    /// version of a title whose first answer is SDR.
     static func isStrong(_ stream: StreamItem, target: Int, probe: ProbedFile? = nil) -> Bool {
         let score = Score(stream, target: target, probe: probe)
-        return score.notJunk == 1 && score.decodable == 1 && score.showsPicture == 1
+        return score.notJunk == 1 && score.decodable == 1 && score.showsPicture == 1 && score.hasSound == 1
             && (probe?.heightClass ?? Labels.of(stream).height) == target && score.source >= 4 && score.channels >= 2
             && (target < 2160 || score.hdrClass == 1)
+    }
+
+    /// While providers are outstanding, an ordinary 4K WEB-DL can still lose to a
+    /// better file. Give them the existing five-second window unless a checked,
+    /// high quality file is ready. When everyone has answered there is no extra wait.
+    static func canStartEarly(_ stream: StreamItem, target: Int, probe: ProbedFile?) -> Bool {
+        guard let probe, probe.video != nil, !probe.audio.isEmpty,
+              isStrong(stream, target: target, probe: probe) else { return false }
+        let score = Score(stream, target: target, probe: probe)
+        guard score.languageFit >= 0 else { return false }
+        if target < 2160 { return true }
+        return score.source == 6 && score.audio >= 6 && (probe.hdrRank(saysHDR10Plus: false) ?? 0) >= 2
     }
 
     /// The picture height a stream's text names, for ranking, badges and when to start. Explicit
@@ -101,6 +123,8 @@ enum BestStream {
         let notJunk: Int
         /// 1 when the file itself was opened and read; used after picture and decoder compatibility.
         let verified: Int
+        let hasSound: Int
+        let languageFit: Int
         let decodable: Int
         let resolution: Int
         let showsPicture: Int
@@ -113,17 +137,19 @@ enum BestStream {
         let bytes: Int64
 
         var picture: [Int] {
-            [notJunk, decodable, showsPicture, verified, resolution, hdrClass, source, hdr]
+            [notJunk, decodable, showsPicture, hasSound, verified, resolution, hdrClass, source, hdr]
         }
 
-        var soundAndSize: [Int64] { [Int64(audio), Int64(channels), bytes] }
+        var soundAndSize: [Int64] { [Int64(languageFit), Int64(audio), Int64(channels), bytes] }
 
-        init(_ stream: StreamItem, target: Int, probe: ProbedFile? = nil) {
+        init(_ stream: StreamItem, target: Int, probe: ProbedFile? = nil,
+             languages: String = BestStream.audioLanguages, forInspection: Bool = false) {
             let labels = Labels.of(stream)
             notJunk = labels.notJunk
 
             // Streams this device can't hardware-decode lose to any that it can.
-            verified = probe?.video == nil ? 0 : 1
+            verified = forInspection || probe?.video == nil ? 0 : 1
+            hasSound = probe?.videoOnlyFile == true ? 0 : 1
             if let probe, probe.video != nil {
                 decodable = probe.decodable(hardwareAV1: BestStream.hardwareAV1) ? 1 : 0
             } else {
@@ -147,8 +173,20 @@ enum BestStream {
             }
 
             source = labels.source
-            audio = probe?.audioRank(labelRank: labels.audio) ?? labels.audio
-            channels = probe?.channelsRank ?? labels.channels
+            if let probe, let track = probe.soundtrack(languages: languages) {
+                let wanted = LanguageCode.list(languages)
+                if !forInspection, !wanted.isEmpty, let language = LanguageCode.canonical(track.language) {
+                    languageFit = wanted.firstIndex(of: language).map { wanted.count - $0 } ?? -1
+                } else {
+                    languageFit = 0
+                }
+                audio = track.rank(label: probe.audio.count == 1 ? labels.audio : 0)
+                channels = track.channelRank
+            } else {
+                languageFit = 0
+                audio = hasSound == 1 ? labels.audio : 0
+                channels = hasSound == 1 ? labels.channels : 0
+            }
 
             if let probe, probe.size > 0 {
                 bytes = probe.size

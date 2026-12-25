@@ -434,6 +434,67 @@ do {
     check(BestStream.pick([nearAtmos, exact, bigWeb]) == bigWeb && BestStream.pick([bigWeb, nearAtmos, exact]) == bigWeb,
           "a chain of near sizes cannot push a much smaller file into the final group")
     check(BestStream.pick([]) == nil, "no streams has no best match")
+    // Inspect promising late arrivals, but require real evidence before replacing a checked file.
+    check(BestStream.pick([modest, claims4K], forInspection: true, probe: onlyB) == claims4K,
+          "a checked 1080p file cannot keep a late 4K candidate out of the probe queue")
+    let four = (1...4).map { stream("1080p WEB-DL", "https://later.example/\($0)") }
+    let late = four + [remuxHDR10]
+    let initially: (StreamItem) -> ProbedFile? = { $0.id == remuxHDR10.id ? nil : really1080 }
+    check(BestStream.pick(late, probe: initially) == four.first &&
+          BestStream.pick(late, forInspection: true, probe: initially) == remuxHDR10,
+          "four early confirmations leave room to inspect a better picture")
+    var good = really4K
+    good.audio = [truehd]
+    check(BestStream.pick(late, probe: { $0.id == remuxHDR10.id ? good : really1080 }) == remuxHDR10,
+          "the later remux wins after verification")
+    check(!BestStream.canStartEarly(webDV, target: 2160, probe: really4K) &&
+          !BestStream.canStartEarly(remuxHDR10, target: 2160, probe: nil) &&
+          BestStream.canStartEarly(remuxHDR10, target: 2160, probe: good),
+          "a quick web response or unverified label waits for slower providers")
+    var silent = good
+    silent.audio = []
+    check(silent.videoOnlyFile && !BestStream.isStrong(remuxHDR10, target: 2160, probe: silent),
+          "a silent indexed file cannot advertise its way into a strong match")
+    check(BestStream.pick([remuxHDR10, modest], probe: { $0.id == remuxHDR10.id ? silent : really1080 }) == modest,
+          "real sound and picture beat a silent 4K file")
+    var hls = silent
+    hls.container = "hls"
+    check(!hls.videoOnlyFile, "an incomplete playlist may have separate audio")
+    var pqDV = p5mp4
+    pqDV.video?.transfer = .pq
+    check(pqDV.hdrRank(saysHDR10Plus: true) == 2, "DV-only PQ is not a DV plus HDR10 fallback")
+
+    let enAAC = ProbedFile.Audio(codec: "aac", channels: 2, profile: nil, language: "eng")
+    let enDDP = ProbedFile.Audio(codec: "eac3", channels: 6, profile: "Dolby Atmos", language: "en-US")
+    let esHD = ProbedFile.Audio(codec: "truehd", channels: 8, profile: "Atmos", language: "spa", isDefault: true)
+    let commentary = ProbedFile.Audio(codec: "truehd", channels: 8, profile: "Atmos", language: "en", isCommentary: true)
+    var mixed = really4K
+    mixed.audio = [esHD, enAAC, commentary]
+    let score = BestStream.Score(remuxHDR10, target: 2160, probe: mixed, languages: "en,eng")
+    check(score.audio == 1 && score.channels == 1, "do not combine another language's Atmos and English stereo")
+    check(!mixed.badges(description: "TrueHD Atmos", hardwareAV1: true, languages: "en").contains("Dolby Atmos"),
+          "badges describe the selected soundtrack")
+    check(mixed.soundtrack(languages: "es") == esHD && mixed.soundtrack(languages: "en") == enAAC,
+          "choose the requested language and skip commentary")
+    mixed.audio += [enDDP]
+    check(mixed.soundtrack(languages: "en,es") == enDDP && mixed.soundtrack(languages: "es,en") == esHD,
+          "the preferred language comes first, then the best real mix within it")
+    var cleanAudio = really4K
+    cleanAudio.audio = [enDDP]
+    var competing = really4K
+    competing.audio = [esHD, enAAC]
+    let probeAudio: (StreamItem) -> ProbedFile? = { $0.id == nearWeb.id ? competing : cleanAudio }
+    check(BestStream.pick([nearWeb, nearAtmos], probe: probeAudio) == nearAtmos &&
+          BestStream.pick([nearAtmos, nearWeb], probe: probeAudio) == nearAtmos,
+          "verified English Atmos beats a file with English stereo and foreign TrueHD")
+    mixed.audio = [ProbedFile.Audio(codec: "truehd", channels: 2, profile: nil),
+                   ProbedFile.Audio(codec: "aac", channels: 8, profile: nil)]
+    let paired = BestStream.Score(nearWeb, target: 2160, probe: mixed)
+    check(paired.audio == 8 && paired.channels == 1, "do not join a codec and layout from different tracks")
+    var otherLanguage = really4K
+    otherLanguage.audio = [esHD]
+    check(BestStream.pick([nearWeb, nearAtmos], probe: { $0.id == nearWeb.id ? otherLanguage : cleanAudio }) == nearAtmos,
+          "an available preferred language wins a picture tie")
     let sdr4K = stream("Torrentio\n4k", "https://k.example/11.mkv", file: "Movie.2160p.WEB-DL.DDP5.1.H.265.mkv")
     check(!BestStream.isStrong(sdr4K, target: 2160), "4K SDR waits for slower sources that may have HDR")
     check(BestStream.isStrong(webDV, target: 2160), "4K Dolby Vision starts right away")
