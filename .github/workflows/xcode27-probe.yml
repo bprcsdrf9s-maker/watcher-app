@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   compile:
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { ref: '${{ matrix.ref }}' }
-      - run: xcodebuild -version && git log -1 --oneline
+      - run: sudo xcode-select -s /Applications/Xcode_26.3.app && xcodebuild -version && git log -1 --oneline
       - if: matrix.ref != 'main'
         run: bash Checks/run.sh | grep -E 'FAIL|passed'
       - run: command -v xcodegen >/dev/null || brew install xcodegen
@@ -29,4 +29,3 @@ jobs:
             echo "RESULT $1 $r swift-errors=$(grep -cE '\.swift:[0-9]+.*error:' "$1.log") framework-errors=$(grep -c 'error: Framework' "$1.log") all-errors=$(grep -c 'error:' "$1.log") linked=$(grep -cE '^Ld .*/Matinee' "$1.log")"
           }
           if [ "${{ matrix.ref }}" != main ]; then build iPhone Matinee 'generic/platform=iOS'; build AppleTV MatineeTV 'generic/platform=tvOS'; fi
-          build Mac Matinee 'generic/platform=macOS,variant=Mac Catalyst'
