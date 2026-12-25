@@ -46,12 +46,12 @@ final class ApplePlayback: ObservableObject, PlayerControlling {
     }
 
     /// Once the file has opened: read its audio and subtitle choices.
-    func loadTracks() {
+    func loadTracks(chooseFileAudio: Bool) {
         guard let item = player?.currentItem else { return }
         Task { @MainActor [weak self] in
-            let audio = try? await item.asset.loadMediaSelectionGroup(for: .audible)
+            let audio = await AppleSound.turnOn(for: item, chooseFileAudio: chooseFileAudio)
             let legible = await AppleSubtitles.turnOn(for: item)
-            guard let self else { return }
+            guard let self, self.player?.currentItem === item else { return }
             self.audioGroup = audio
             self.legibleGroup = legible
             self.refreshTracks()

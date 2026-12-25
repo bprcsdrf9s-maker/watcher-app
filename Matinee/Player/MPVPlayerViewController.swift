@@ -140,11 +140,11 @@ final class MPVPlayerViewController: UIViewController {
         let defaults = UserDefaults.standard
         let options = MPVPlayer.Options(
             hardwareDecoding: defaults.bool(forKey: Pref.hardwareDecoding),
-            audioLanguages: defaults.string(forKey: Pref.audioLanguages) ?? "en,eng",
-            preferredAudio: request.probe?.soundtrack(languages: BestStream.audioLanguages),
+            audioLanguages: BestStream.audioLanguages,
             subtitleLanguages: defaults.string(forKey: Pref.subtitleLanguages) ?? "en,eng",
             autoSubtitles: defaults.bool(forKey: Pref.autoSubtitles),
             isLive: request.isLive,
+            hdrScreen: defaults.bool(forKey: Pref.hdrOutput) && (view.window?.screen ?? UIScreen.main).potentialEDRHeadroom > 1,
             pictureInPicture: inheritedPip?.isActive == true
         )
         inheritedPip?.show(player)

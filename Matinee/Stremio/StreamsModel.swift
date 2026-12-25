@@ -74,6 +74,7 @@ final class StreamsModel {
         // The version picked is kept under the movie's or show's own id.
         titleId = EditionChoice.titleId(target.meta.id)
         let type = target.meta.type
+        let original = SpokenLanguages.ofCountry(target.meta.country), minutes = target.meta.minutes
         let names = [target.meta.displayName, target.video?.title ?? ""].filter { !$0.isEmpty }
         let ids = target.streamVideoIds
         let plans = addons.compactMap { addon -> (addon: AddonDescriptor, ids: [String])? in
@@ -108,13 +109,15 @@ final class StreamsModel {
                     if var result {
                         for index in result.indices {
                             result[index].lookedUpFor = names
+                            result[index].originalLanguage = original
+                            result[index].minutes = minutes
                             result[index].sourceVideoId = plan.ids[j]
                         }
                         answers[i][j] = result
-                        var seen = Set<URL>()
+                        var seen = Set<StreamItem.RequestKey>()
                         self.groups[i].streams = answers[i].compactMap { $0 }.flatMap { $0 }.filter { stream in
-                            guard plan.ids.count > 1, let url = stream.playURL else { return true }
-                            return seen.insert(url).inserted
+                            guard plan.ids.count > 1, let key = StreamItem.RequestKey(stream) else { return true }
+                            return seen.insert(key).inserted
                         }
                     }
                     self.groups[i].loading = pending[i] > 0

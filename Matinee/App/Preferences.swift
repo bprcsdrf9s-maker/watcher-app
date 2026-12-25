@@ -41,6 +41,7 @@ enum Pref {
     }
     static let engine = "player.engine"
     static let hardwareDecoding = "player.hwdec"
+    static let hdrOutput = "player.hdr"
     static let autoSkipIntros = "player.autoskip"
     static let skipSeconds = "player.skip"
     static let audioLanguages = "player.alang"
@@ -55,6 +56,7 @@ enum Pref {
             playMode: "instant", posterPlays: false, homeAllRows: false, autoplayNext: true, recover: true, quality: 0,
             engine: PlayerEngine.automatic.rawValue,
             hardwareDecoding: true,
+            hdrOutput: true,
             autoSkipIntros: false,
             skipSeconds: 10,
             audioLanguages: "en,eng",

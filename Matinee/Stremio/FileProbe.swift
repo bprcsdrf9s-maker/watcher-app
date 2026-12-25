@@ -30,31 +30,30 @@ struct ProbedFile: Equatable, Sendable {
         var channels: Int
         /// FFmpeg's profile name when the header gives one ("DTS-HD MA", "Dolby Digital Plus + Dolby Atmos").
         var profile: String?
+        /// The track's language ("eng"); nil when the file doesn't say.
         var language: String? = nil
-        var isCommentary = false
+        /// The track's own name ("DTS-HD MA 7.1", "Director's Commentary").
+        var title: String? = nil
+        /// The file marks it as the track to play.
         var isDefault = false
-
-        var channelRank: Int {
-            channels >= 8 ? 3 : channels >= 6 ? 2 : channels >= 2 ? 1 : 0
-        }
+        /// The file marks it as commentary, audio description or the like.
+        var isExtra = false
 
         var supportedByApple: Bool {
             ["aac", "ac3", "eac3", "alac", "mp3", "flac", "pcm_s16le", "pcm_s24le"].contains(codec)
         }
 
+        var channelRank: Int {
+            channels >= 8 ? 3 : channels >= 6 ? 2 : channels >= 2 ? 1 : 0
+        }
+
+        /// A release-wide label can refine a single track, never a different language's mix.
         func rank(label: Int) -> Int {
-            let description = (profile ?? "").lowercased()
             switch codec {
-            case "truehd":
-                return description.contains("atmos") || label == 10 || label == 6 ? 10 : 8
-            case "dts":
-                let own = description.contains("dts:x") ? 9 : description.contains("ma") ? 7 : description.contains("hd") ? 5 : 3
-                return [3, 5, 7, 9].contains(label) ? max(own, label) : own
-            case "eac3": return description.contains("atmos") || label == 6 ? 6 : 4
-            case "ac3": return 2
-            case "flac", "alac", "pcm_s16le", "pcm_s24le": return 3
-            case "aac", "opus", "mp3", "vorbis": return 1
-            default: return 0
+            case "truehd" where label == 6 || label == 10: return 10
+            case "eac3" where label == 6: return 6
+            case "dts" where [3, 5, 7, 9].contains(label): return max(rank, label)
+            default: return rank
             }
         }
     }
@@ -106,7 +105,7 @@ struct ProbedFile: Equatable, Sendable {
     /// Apple's player opens this file and shows its picture and plays its sound: an MP4 or MOV (or HLS) with
     /// video stored the way Apple draws it and sound it decodes.
     func appleCanPlay(hardwareAV1: Bool) -> Bool {
-        guard isMP4 || isHLS else { return false }
+        guard isMP4 || isHLS, video?.dvProfile != 7 else { return false }
         if let v = video {
             switch v.codec {
             case "h264", "mpeg4":
@@ -124,10 +123,19 @@ struct ProbedFile: Equatable, Sendable {
         return audio.isEmpty || audio.contains(where: \.supportedByApple)
     }
 
+    /// Share the engine decision between ranking and playback. A compatible stereo
+    /// fallback alone should not hide a preferred surround track.
+    func prefersApple(hardwareAV1: Bool, track: Audio?, subtitles: String?) -> Bool {
+        guard appleCanPlay(hardwareAV1: hardwareAV1) else { return false }
+        if track?.supportedByApple == false && mpvShowsPicture(hardwareAV1: hardwareAV1) { return false }
+        guard let subtitles else { return true }
+        return appleSuitsSubtitles(languages: subtitles, hardwareAV1: hardwareAV1)
+    }
+
     /// The picture reaches the screen with the player that will play it: Apple's player when it can,
-    /// otherwise mpv. In mpv, Dolby Vision profile 7 (Blu-ray dual layer) can play as sound over a black
-    /// screen and profile 5 (Dolby Vision only, no HDR10 base) shows wrong colors; Apple's player shows
-    /// MP4 Dolby Vision properly.
+    /// otherwise mpv. Dolby Vision without an HDR10 picture under it (profile 5) can show wrong colors in mpv;
+    /// Apple's player shows MP4 Dolby Vision properly. Blu-ray Dolby Vision (profile 7) always has an HDR10
+    /// picture, and mpv plays that one (`MPVPlayer` leaves the Dolby Vision part out).
     func showsPicture(hardwareAV1: Bool) -> Bool {
         appleCanPlay(hardwareAV1: hardwareAV1) || mpvShowsPicture(hardwareAV1: hardwareAV1)
     }
@@ -136,7 +144,8 @@ struct ProbedFile: Equatable, Sendable {
     func mpvShowsPicture(hardwareAV1: Bool) -> Bool {
         guard let v = video else { return true }
         guard decodable(hardwareAV1: hardwareAV1) else { return false }
-        return !(v.dvProfile == 7 || v.dvProfile == 5 || (v.dvProfile != nil && v.dvCompatibility == 0))
+        if v.dvProfile == 7 { return v.dvCompatibility != 0 && v.transfer != .sdr }
+        return !(v.dvProfile == 5 || (v.dvProfile != nil && v.dvCompatibility == 0))
     }
 
     /// Whether Apple's player, which can't load addon subtitles, should play this file (one it can play) when
@@ -151,6 +160,11 @@ struct ProbedFile: Equatable, Sendable {
     /// the description (its metadata is inside the video), so `saysHDR10Plus` lifts a real HDR10 file to it.
     func hdrRank(saysHDR10Plus: Bool) -> Int? {
         guard let v = video else { return nil }
+        // Blu-ray Dolby Vision plays as its HDR10 picture.
+        if v.dvProfile == 7 {
+            guard v.dvCompatibility != 0, v.transfer != .sdr else { return 1 }
+            return saysHDR10Plus ? 4 : 3
+        }
         if let profile = v.dvProfile {
             let base = v.dvCompatibility ?? (profile == 5 ? 0 : 1)
             // A PQ transfer alone does not give a DV-only file an HDR10 fallback.
@@ -169,38 +183,21 @@ struct ProbedFile: Equatable, Sendable {
 
     // MARK: Sound
 
-    /// Select a single soundtrack. Comparing the best codec from one track with
-    /// the widest channel count from a second one can invent a nonexistent mix.
+    /// The track that plays for a viewer with this audio language setting ("en,eng"): see `SoundChoice`.
     func soundtrack(languages: String) -> Audio? {
-        if audio.count < 2 { return audio.first }
-        let main = audio.filter { !$0.isCommentary }
-        let candidates = main.isEmpty ? audio : main
-        let preferences = LanguageCode.list(languages)
-        let choice = preferences.first { wanted in
-            candidates.contains { LanguageCode.canonical($0.language) == wanted }
-        }
-        let eligible: [Audio]
-        if let choice {
-            eligible = candidates.filter { LanguageCode.canonical($0.language) == choice }
-        } else {
-            // Keep a known default dub when the requested language is missing.
-            let primary = candidates.filter(\.isDefault)
-            eligible = primary.isEmpty ? candidates : primary
-        }
-        return eligible.max { a, b in
-            let left = a.rank(label: 0), right = b.rank(label: 0)
-            if left != right { return left < right }
-            if a.channels != b.channels { return a.channels < b.channels }
-            return !a.isDefault && b.isDefault
-        }
+        // A DV-only MP4 needs Apple to show its picture. Count only the sound Apple can decode.
+        let needsApple = !mpvShowsPicture(hardwareAV1: true) && appleCanPlay(hardwareAV1: true)
+        let tracks = needsApple ? audio.filter(\.supportedByApple) : audio
+        return SoundChoice.best(tracks, languages: languages).map { tracks[$0] }
     }
 
-    /// An unqualified Atmos / DTS:X label cannot identify which of several tracks carries it.
-    func audioRank(labelRank: Int, languages: String = "") -> Int? {
+    func audioRank(labelRank: Int, languages: String = "en,eng") -> Int? {
         soundtrack(languages: languages)?.rank(label: audio.count == 1 ? labelRank : 0)
     }
 
-    var channelsRank: Int? { soundtrack(languages: "")?.channelRank }
+    func channelsRank(languages: String = "en,eng") -> Int? {
+        soundtrack(languages: languages)?.channelRank
+    }
 
     // MARK: Badges
 
@@ -220,9 +217,9 @@ struct ProbedFile: Equatable, Sendable {
         }
         if let v = video {
             let base = v.dvCompatibility ?? (v.dvProfile == 5 ? 0 : 1)
-            if v.dvProfile != nil && showsPicture(hardwareAV1: hardwareAV1) {
+            if v.dvProfile != nil && v.dvProfile != 7 && showsPicture(hardwareAV1: hardwareAV1) {
                 out.append("Dolby Vision")
-            } else if v.transfer == .pq || (v.dvProfile != nil && [1, 6].contains(base)) {
+            } else if (hdrRank(saysHDR10Plus: false) ?? 0) >= 3 && (v.transfer == .pq || (v.dvProfile != nil && [1, 6].contains(base))) {
                 // A Dolby Vision file whose Dolby Vision part won't be used here still has its HDR10 picture.
                 out.append(text.contains("hdr10+") || text.contains("hdr10plus") ? "HDR10+" : "HDR10")
             } else if v.transfer == .hlg || base == 4 {
@@ -230,11 +227,11 @@ struct ProbedFile: Equatable, Sendable {
             }
         }
         if let track = soundtrack(languages: languages) {
-            let detail = (track.profile ?? "").lowercased()
+            let detail = track.rank
             let tagged = audio.count == 1 ? text : ""
-            if ["truehd", "eac3"].contains(track.codec) && (detail.contains("atmos") || tagged.contains("atmos")) {
+            if ["truehd", "eac3"].contains(track.codec) && ([6, 10].contains(detail) || tagged.contains("atmos")) {
                 out.append("Dolby Atmos")
-            } else if track.codec == "dts" && (detail.contains("dts:x") || tagged.contains("dts:x") || tagged.contains("dts-x") || tagged.contains("dtsx")) {
+            } else if track.codec == "dts" && (detail == 9 || tagged.contains("dts:x") || tagged.contains("dts-x") || tagged.contains("dtsx")) {
                 out.append("DTS:X")
             } else if track.channels >= 6 {
                 out.append(track.channels >= 8 ? "7.1" : "5.1")
@@ -249,6 +246,79 @@ struct ProbedFile: Equatable, Sendable {
     /// movie or episode should be.
     func isPlaceholderClip(isTitle: Bool, isLive: Bool) -> Bool {
         ProgressRules.isPlaceholderClip(duration: duration, isLive: isLive, isTitle: isTitle)
+    }
+}
+
+extension ProbedFile.Audio {
+    /// Not the film's own sound: a commentary, a description for blind viewers, the music alone.
+    var isAside: Bool {
+        isExtra || (title ?? "").lowercased().range(
+            of: #"comment(ary|aries)|descri(ptive|ption|bed)|visually|for the blind|isolated|(music|score|effects) only|karaoke|(^|[^a-z])(ad|dvs)([^a-z]|$)"#,
+            options: .regularExpression) != nil
+    }
+
+    /// How good the track is, on `BestStream.Score.audio`'s scale, from its codec, profile and own name.
+    var rank: Int {
+        let says = ((profile ?? "") + " " + (title ?? "")).lowercased()
+        switch codec {
+        case "truehd": return says.contains("atmos") ? 10 : 8
+        case "dts":
+            if ["dts:x", "dts-x", "dtsx"].contains(where: says.contains) { return 9 }
+            let master = says.range(of: #"dts[-. ]?hd[-. ]?ma|master audio|(^|[^a-z])ma([^a-z]|$)"#, options: .regularExpression) != nil
+            if master { return 7 }
+            return says.contains("hd") ? 5 : 3
+        case "eac3": return says.contains("atmos") ? 6 : 4
+        case "ac3": return 2
+        // Lossless, like DTS-HD MA.
+        case "flac", "alac": return 7
+        case _ where codec.hasPrefix("pcm_"): return 7
+        case "aac", "opus", "mp3", "vorbis": return 1
+        default: return 0
+        }
+    }
+}
+
+/// Which of a file's sound tracks plays: the viewer's language first, never a commentary while the film's own
+/// sound is there, then the best one. Players go by the file's "default" mark alone, and many Blu-ray copies put
+/// that on a small Dolby Digital track kept for old receivers, or have a commentary first.
+enum SoundChoice {
+    static func best(_ tracks: [ProbedFile.Audio], languages setting: String) -> Int? {
+        if tracks.count < 2 { return tracks.indices.first }
+        let all = Array(tracks.indices)
+        let film = all.filter { !tracks[$0].isAside }
+        let pool = film.isEmpty ? all : film
+        guard let first = pool.first else { return nil }
+
+        let wanted = LanguageCode.list(setting)
+        func place(_ i: Int) -> Int? { LanguageCode.canonical(tracks[i].language).flatMap(wanted.firstIndex(of:)) }
+        var group: [Int]
+        if let top = pool.compactMap(place).min() {
+            group = pool.filter { place($0) == top }
+            // A setting that names one kind of a language ("pt-BR", "pob") gets that one when it's there.
+            for code in setting.lowercased().split(separator: ",").map({ $0.trimmingCharacters(in: .whitespaces) })
+            where (code.contains("-") || code == "pob") && LanguageCode.canonical(code) == wanted[top] {
+                let exact = group.filter { tracks[$0].language?.lowercased() == code }
+                if !exact.isEmpty { group = exact; break }
+            }
+        } else {
+            // None in the viewer's language: the one the file says to play, and others in that same language.
+            let marked = pool.filter { tracks[$0].isDefault }
+            let home = marked.first ?? first
+            let language = LanguageCode.canonical(tracks[home].language)
+            if language == nil && marked.count == 1 { return home }
+            group = pool.filter { LanguageCode.canonical(tracks[$0].language) == language }
+        }
+        return group.max { a, b in
+            let x = order(tracks[a]), y = order(tracks[b])
+            if x != y { return x.lexicographicallyPrecedes(y) }
+            return a > b   // the earlier track wins a tie
+        }
+    }
+
+    /// For tracks in the same known language, prefer surround. Untagged mixes can be unrelated dubs.
+    private static func order(_ track: ProbedFile.Audio) -> [Int] {
+        let surround = LanguageCode.canonical(track.language) != nil && track.channels >= 6
+        return [surround ? 1 : 0, track.rank, track.channels, track.isDefault ? 1 : 0]
     }
 }
 

@@ -348,8 +348,7 @@ do {
 
     // Dolby Vision, from the real profile.
     let p7 = ProbedFile(container: mkv, duration: 7200, size: 1, video: video("hevc", w: 3840, h: 2160, .pq, dv: 7, compat: 6), audio: [truehd])
-    check(!p7.showsPicture(hardwareAV1: true), "DV profile 7 in MKV loses (black screen risk)")
-    check(p7.hdrRank(saysHDR10Plus: false) == 5, "but it has an HDR10 base")
+    check(p7.showsPicture(hardwareAV1: true) && p7.hdrRank(saysHDR10Plus: false) == 3, "a Blu-ray's DV (profile 7) plays as its HDR10 picture")
     let p8 = ProbedFile(container: mkv, duration: 7200, size: 1, video: video("hevc", w: 3840, h: 2160, .pq, dv: 8, compat: 1), audio: [eac3])
     check(p8.showsPicture(hardwareAV1: true) && p8.hdrRank(saysHDR10Plus: false) == 5, "DV profile 8 with HDR10 base: shows, top HDR")
     let p5mkv = ProbedFile(container: mkv, duration: 7200, size: 1, video: video("hevc", w: 3840, h: 2160, .unknown, dv: 5, compat: 0), audio: [eac3])
@@ -366,7 +365,7 @@ do {
     let dts = ProbedFile.Audio(codec: "dts", channels: 6, profile: nil)
     check(ProbedFile(container: mkv, duration: 1, size: 1, video: nil, audio: [dts]).audioRank(labelRank: 7) == 7, "DTS + \"DTS-HD MA\" = DTS-HD MA")
     check(ProbedFile(container: mkv, duration: 1, size: 1, video: nil, audio: [eac3]).audioRank(labelRank: 10) == 4, "a TrueHD claim on a DD+ file is ignored")
-    check(ProbedFile(container: mkv, duration: 1, size: 1, video: nil, audio: [aac, truehd]).channelsRank == 3, "the widest track counts")
+    check(ProbedFile(container: mkv, duration: 1, size: 1, video: nil, audio: [aac, truehd]).channelsRank() == 3, "tracks that name no language: the best one plays")
 
     // Size, frame and placeholder.
     let cropped = ProbedFile(container: mkv, duration: 7200, size: 1, video: video("hevc", w: 3840, h: 1600), audio: [])
@@ -405,11 +404,13 @@ do {
     check(BestStream.pick([claims4K, modest], probe: swapped) == modest, "when the files say otherwise, the real 4K file wins")
     let onlyB: (StreamItem) -> ProbedFile? = { $0.url == modest.url ? really1080 : nil }
     check(BestStream.pick([claims4K, modest], probe: onlyB) == modest, "a file that was opened and checked beats one that wasn't")
-    let onlyP7: (StreamItem) -> ProbedFile? = { $0.url == claims4K.url ? p7 : nil }
-    check(BestStream.pick([claims4K, modest], probe: onlyP7) == modest, "a known picture risk loses to a compatible label")
-    check(BestStream.pick([claims4K], probe: onlyP7) == claims4K, "last remaining choice survives")
+    let onlyP5: (StreamItem) -> ProbedFile? = { $0.url == claims4K.url ? p5mkv : nil }
+    check(BestStream.pick([claims4K, modest], probe: onlyP5) == modest, "a known picture risk loses to a compatible label")
+    check(BestStream.pick([claims4K], probe: onlyP5) == claims4K, "last remaining choice survives")
+    let p5Claim: (StreamItem) -> ProbedFile? = { $0.url == claims4K.url ? p5mkv : really1080 }
+    check(BestStream.pick([claims4K, modest], probe: p5Claim) == modest, "a real DV profile 5 MKV loses to one that shows its picture")
     let p7Claim: (StreamItem) -> ProbedFile? = { $0.url == claims4K.url ? p7 : really1080 }
-    check(BestStream.pick([claims4K, modest], probe: p7Claim) == modest, "a real DV profile 7 file loses to one that shows its picture")
+    check(BestStream.pick([claims4K, modest], probe: p7Claim) == claims4K, "a 4K Blu-ray copy with DV profile 7 beats a 1080p file")
     check(BestStream.isStrong(modest, target: 2160, probe: really4K) == true, "strong by the real 4K frame")
 
     // Ranking for the best picture: HDR or not, then the source, then the HDR format, then size, then sound.
@@ -435,13 +436,13 @@ do {
           "a chain of near sizes cannot push a much smaller file into the final group")
     check(BestStream.pick([]) == nil, "no streams has no best match")
     // Inspect promising late arrivals, but require real evidence before replacing a checked file.
-    check(BestStream.pick([modest, claims4K], forInspection: true, probe: onlyB) == claims4K,
+    check(BestStream.ranked([modest, claims4K], probe: onlyB, unread: { onlyB($0) == nil }).first == claims4K,
           "a checked 1080p file cannot keep a late 4K candidate out of the probe queue")
     let four = (1...4).map { stream("1080p WEB-DL", "https://later.example/\($0)") }
     let late = four + [remuxHDR10]
     let initially: (StreamItem) -> ProbedFile? = { $0.id == remuxHDR10.id ? nil : really1080 }
     check(BestStream.pick(late, probe: initially) == four.first &&
-          BestStream.pick(late, forInspection: true, probe: initially) == remuxHDR10,
+          BestStream.ranked(late, probe: initially, unread: { initially($0) == nil }).first == remuxHDR10,
           "four early confirmations leave room to inspect a better picture")
     var good = really4K
     good.audio = [truehd]
@@ -467,7 +468,7 @@ do {
     let enAAC = ProbedFile.Audio(codec: "aac", channels: 2, profile: nil, language: "eng")
     let enDDP = ProbedFile.Audio(codec: "eac3", channels: 6, profile: "Dolby Atmos", language: "en-US")
     let esHD = ProbedFile.Audio(codec: "truehd", channels: 8, profile: "Atmos", language: "spa", isDefault: true)
-    let commentary = ProbedFile.Audio(codec: "truehd", channels: 8, profile: "Atmos", language: "en", isCommentary: true)
+    let commentary = ProbedFile.Audio(codec: "truehd", channels: 8, profile: "Atmos", language: "en", isExtra: true)
     var mixed = really4K
     mixed.audio = [esHD, enAAC, commentary]
     let score = BestStream.Score(remuxHDR10, target: 2160, probe: mixed, languages: "en,eng")
@@ -495,11 +496,197 @@ do {
     otherLanguage.audio = [esHD]
     check(BestStream.pick([nearWeb, nearAtmos], probe: { $0.id == nearWeb.id ? otherLanguage : cleanAudio }) == nearAtmos,
           "an available preferred language wins a picture tie")
+    // tvOS can use the Apple engine to preserve HDR. The Universal engine currently
+    // requests SDR on TV. Keep this preference scoped to actual, usable routes.
+    let native = stream("4K WEB-DL HDR10 DDP5.1", "https://media.example/native.mp4", file: "Native.mp4")
+    let tv = BestStream.Output(preferNativeHDR: true)
+    let tvProbe: (StreamItem) -> ProbedFile? = { $0 == native ? hvc1 : good }
+    let tvPair = [remuxHDR10, native]
+    check(BestStream.ranked(tvPair, probe: tvProbe, output: tv).first == native &&
+          BestStream.ranked([native, remuxHDR10], probe: tvProbe, output: tv).first == native,
+          "native HDR wins at the same resolution on an HDR TV regardless of provider order")
+    check(BestStream.ranked(tvPair, probe: tvProbe, output: .init()).first == remuxHDR10,
+          "without an HDR route advantage keep the remux")
+    var universal = tv
+    universal.universalOnly = true
+    check(BestStream.ranked(tvPair, probe: tvProbe, output: universal).first == remuxHDR10,
+          "respect the selected engine")
+    var failed = tv
+    failed.appleFailures.insert("native.mp4")
+    check(BestStream.ranked(tvPair, probe: tvProbe, output: failed).first == remuxHDR10,
+          "no native bonus for a file Apple already failed to show")
+    var subs = tv
+    subs.subtitleLanguages = "en"
+    check(BestStream.ranked(tvPair, probe: tvProbe, output: subs).first == remuxHDR10,
+          "no native bonus when addon subtitles require a different route")
+    var embedded = hvc1
+    embedded.subtitles = ["eng"]
+    check(BestStream.Score(native, target: 2160, probe: embedded, output: subs).nativeHDR == 1,
+          "embedded subtitles retain native HDR")
+    var mixedMP4 = hvc1
+    mixedMP4.audio = [enAAC, .init(codec: "truehd", channels: 8, profile: "Atmos", language: "eng")]
+    check(BestStream.Score(native, target: 2160, probe: mixedMP4, output: tv).nativeHDR == 0,
+          "a stereo fallback cannot promise native HDR with the main TrueHD track")
+    mixedMP4.video = p5mp4.video
+    check(mixedMP4.soundtrack(languages: "en") == enAAC &&
+          !mixedMP4.badges(description: "Atmos", hardwareAV1: true, languages: "en").contains("Dolby Atmos"),
+          "DV-only MP4 counts the track available on its only picture-compatible engine")
+    check(BestStream.Score(native, target: 2160, probe: mixedMP4, output: universal).showsPicture == 0,
+          "forced Universal cannot use the DV-only MP4 path")
+    check(BestStream.Score(native, target: 2160, probe: unknownHDR, output: tv).nativeHDR == 0,
+          "a name alone cannot prove HDR")
+    var commentaryOnly = good
+    commentaryOnly.audio = [commentary]
+    check(!BestStream.canStartEarly(remuxHDR10, target: 2160, probe: commentaryOnly) &&
+          BestStream.pick(tvPair, probe: { $0 == native ? really1080 : commentaryOnly }) == native,
+          "commentary on its own loses to a main soundtrack")
+    var titled = good
+    titled.audio = [esHD, .init(codec: "eac3", channels: 6, profile: nil, language: "en", title: "English Atmos")]
+    check(titled.audioRank(labelRank: 10, languages: "en") == 6 &&
+          titled.badges(description: "", hardwareAV1: true, languages: "en").contains("Dolby Atmos"),
+          "the selected track's title can identify Atmos even in a multilingual file")
+    titled.audio[1].title = nil
+    check(titled.audioRank(labelRank: 6, languages: "en") == 4 &&
+          !titled.badges(description: "Atmos", hardwareAV1: true, languages: "en").contains("Dolby Atmos"),
+          "a generic Atmos label cannot be attributed to one of several tracks")
+    var invalidBase = p7
+    invalidBase.video?.dvCompatibility = 0
+    check(!invalidBase.showsPicture(hardwareAV1: true) && invalidBase.hdrRank(saysHDR10Plus: true) == 1,
+          "do not promise an HDR10 fallback when the file explicitly rules it out")
+    let dupA = stream("4K", "https://files.example/one", file: "video.mkv")
+    let dupB = stream("1080p", "https://files.example/two", file: "video.mkv")
+    let mirror = stream("1080p", "https://files.example/three", file: "MOVIE.1080P.WEB-DL.MKV")
+    check(BestStream.distinct([dupA, dupB, dupA, modest, mirror, native], count: 4) == [dupA, dupB, modest, native],
+          "generic filenames do not merge different files, duplicate links and named mirrors do")
+    check(BestStream.distinct([dupA, dupB], count: 0).isEmpty, "zero inspection budget")
+    func routed(_ route: String) -> StreamItem {
+        let json: [String: Any] = [
+            "url": "https://routes.example/video.mkv",
+            "behaviorHints": ["proxyHeaders": ["request": ["X-Route": route]]]
+        ]
+        return try! JSONDecoder().decode(StreamItem.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+    let firstRoute = routed("first"), secondRoute = routed("second")
+    check(BestStream.distinct([firstRoute, routed("first"), secondRoute], count: 4) == [firstRoute, secondRoute],
+          "the same URL with different request headers can lead to different files")
+    let stillUnread = stream("1080p WEB-DL", "https://late.example/late.mp4")
+    let expired = (1...4).map { stream("4K HDR REMUX", "https://timedout.example/\($0)") }
+    check(BestStream.ranked(expired + [stillUnread], unread: { $0 == stillUnread }).first == stillUnread,
+          "timed-out links cannot occupy all four inspection slots")
     let sdr4K = stream("Torrentio\n4k", "https://k.example/11.mkv", file: "Movie.2160p.WEB-DL.DDP5.1.H.265.mkv")
     check(!BestStream.isStrong(sdr4K, target: 2160), "4K SDR waits for slower sources that may have HDR")
     check(BestStream.isStrong(webDV, target: 2160), "4K Dolby Vision starts right away")
     check(BestStream.isStrong(stream("Comet\n1080p WEB-DL DDP5.1", "https://l.example/12.mkv"), target: 1080),
           "at a 1080p target, SDR still starts right away")
+}
+
+// MARK: Picture, bitrate, language and track selection
+
+do {
+    func stream(_ file: String, _ gigabytes: Double? = nil, host: String = "a.example", text: String = "", minutes: Double? = nil,
+                original: String? = nil, for titles: String...) -> StreamItem {
+        var hints: [String: Any] = ["filename": file]
+        if let gigabytes { hints["videoSize"] = Int(gigabytes * 1_073_741_824) }
+        let json: [String: Any] = ["name": "Addon", "description": text, "url": "https://\(host)/\(file)", "behaviorHints": hints]
+        var item = try! JSONDecoder().decode(StreamItem.self, from: JSONSerialization.data(withJSONObject: json))
+        item.lookedUpFor = titles; item.minutes = minutes; item.originalLanguage = original
+        return item
+    }
+    func track(_ codec: String, _ channels: Int, _ language: String? = nil, _ title: String? = nil, on: Bool = false, extra: Bool = false) -> ProbedFile.Audio {
+        ProbedFile.Audio(codec: codec, channels: channels, profile: nil, language: language, title: title, isDefault: on, isExtra: extra)
+    }
+    func file(_ height: Int, _ gigabytes: Double, _ transfer: ProbedFile.Transfer = .sdr, _ audio: [ProbedFile.Audio], codec: String = "hevc") -> ProbedFile {
+        ProbedFile(container: "matroska,webm", duration: 7200, size: Int64(gigabytes * 1_073_741_824),
+                   video: .init(codec: codec, tag: "", width: height * 16 / 9, height: height, transfer: transfer, dvProfile: nil, dvCompatibility: nil), audio: audio)
+    }
+    func best(_ streams: StreamItem..., probe: (StreamItem) -> ProbedFile? = { _ in nil }) -> StreamItem? { BestStream.pick(streams, probe: probe) }
+
+    // Size and source.
+    let small = stream("Movie.2024.1080p.BluRay.x264.AAC5.1-YTS.mp4", 1.9), web = stream("Movie.2024.1080p.AMZN.WEB-DL.DDP5.1.H.264.mkv", 9.5)
+    check(best(small, web) == web, "a 1.9 GB Blu-ray re-encode loses to a 9.5 GB web copy")
+    let small4K = stream("Movie.2024.2160p.4K.BluRay.HDR.x265.AAC5.1-YTS.mkv", 6.5), web4K = stream("Movie.2024.2160p.WEB-DL.DV.HDR10.DDP5.1.H.265.mkv", 24)
+    check(best(small4K, web4K) == web4K, "and in 4K")
+    let disc = stream("Movie.2024.1080p.BluRay.x264.DTS.5.1.mkv", 14)
+    check(best(web, disc) == disc, "a full-size Blu-ray encode beats the web copy")
+    let hevc = stream("Movie.2024.1080p.BluRay.x265.DDP5.1.mkv", 8)
+    check(best(web, hevc) == hevc, "HEVC needs fewer bits: 8 GB of it beats 9.5 GB of H.264")
+    for (more, less) in [(24.0, 23.9), (20.1, 20.0), (18.7, 18.6), (15.0, 14.9), (12.1, 12.0), (10.0, 9.7)] {
+        let dd = stream("Movie.2024.2160p.WEB-DL.HDR10.H.265.DD5.1.mkv", more), atmos = stream("Movie.2024.2160p.WEB-DL.HDR10.H.265.TrueHD.7.1.Atmos.mkv", less)
+        check(best(dd, atmos) == atmos && best(atmos, dd) == atmos, "\(less) GB with better sound beats \(more) GB")
+    }
+    let remux = stream("Movie.2024.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1.mkv", 27), big = stream("Movie.2024.1080p.BluRay.x265.DDP5.1.mkv", 26)
+    check(best(big, remux) == remux, "a remux beats any encode of it")
+    check(best(stream("Movie.2024.1080p.REMUX.x264.mkv", 2), web) == web, "a 2 GB \"remux\" isn't one")
+    let tiny4K = stream("Movie.2024.2160p.WEBRip.x265.AAC-PSA.mkv", 2.4)
+    check(best(tiny4K, web) == web, "a 2.4 GB 4K file loses to a good 1080p one")
+    check(best(stream("Movie.2024.2160p.WEB-DL.x265.mkv", 12), web)?.filename?.contains("2160p") == true, "a real 4K file still wins")
+    check(!BestStream.isStrong(stream("Movie.2024.2160p.WEB-DL.HDR10.DDP5.1.mkv", 3), target: 2160), "too small for 4K: never started early")
+    let short = stream("Show.S01E02.2160p.WEB-DL.HDR10.DDP5.1.H.265.mkv", 3, minutes: 24)
+    check(BestStream.isStrong(short, target: 2160), "3 GB is plenty for a 24-minute episode")
+    check(best(stream("Movie.2024.1080p.WEB-DL.DDP5.1.mkv"), small)?.filename?.contains("WEB-DL") == true, "no size given: counts as a usual one")
+    check(BestStream.isTop(stream("Movie.2024.2160p.BluRay.REMUX.HDR10.TrueHD.7.1.mkv", 60), target: 2160)
+          && !BestStream.isTop(stream("Movie.2024.2160p.WEB-DL.HDR10.DDP5.1.mkv", 9), target: 2160)
+          && BestStream.isStrong(stream("Movie.2024.2160p.WEB-DL.HDR10.DDP5.1.mkv", 9), target: 2160),
+          "a remux starts at once; a 9 GB web copy gives slower addons a moment")
+    let dvRemux = stream("Movie.2024.2160p.UHD.BluRay.REMUX.DV.HDR10.TrueHD.7.1.Atmos.mkv", 70)
+    check(best(web4K, dvRemux, web) == dvRemux, "a 4K Blu-ray remux with Dolby Vision is the best there is")
+
+    // Files nobody has opened yet.
+    let quick = (1...4).map { stream("Movie.2024.1080p.WEB-DL.DDP5.1.x264-\($0).mkv", 6, host: "quick.example") }
+    let late = stream("Movie.2024.2160p.UHD.BluRay.REMUX.HDR10.TrueHD.7.1.mkv", 58, host: "slow.example")
+    let read: (StreamItem) -> ProbedFile? = { $0.url?.host == "quick.example" ? file(1080, 6, .sdr, [track("eac3", 6)], codec: "h264") : nil }
+    check(BestStream.ranked(quick + [late], probe: read, unread: { read($0) == nil }).first == late, "a better file from a slow addon is opened next")
+    check(BestStream.ranked(quick + [late], probe: read, unread: { _ in false }).last == late, "one that didn't answer goes behind those that did")
+    check(BestStream.pick(quick + [late], probe: { $0 == late ? file(2160, 58, .pq, [track("truehd", 8)]) : read($0) }) == late, "and then it wins")
+
+    // The language.
+    let italian = stream("Movie.2024.2160p.UHD.BluRay.REMUX.HDR10.iTA.DTS-HD.MA.5.1.mkv", 60), english = stream("Movie.2024.2160p.WEB-DL.HDR10.DDP5.1.mkv", 24)
+    check(best(italian, english) == english, "an Italian dub loses to the film's own sound")
+    check(best(stream("Movie.2024.2160p.BluRay.REMUX.HDR10.iTA.ENG.DTS-HD.MA.5.1.mkv", 60), english)?.filename?.contains("REMUX") == true, "Italian and English: fine")
+    for (name, own) in [("Movie.2024.1080p.WEB-DL.MULTi.TRUEFRENCH.mkv", true), ("Movie.2024.TRUEFRENCH.1080p.WEB-DL.mkv", false), ("Movie.2024.German.DL.1080p.BluRay.mkv", true),
+                        ("Movie.2024.German.1080p.WEB-DL.mkv", false), ("Movie.2024.1080p.WEB-DL.Hindi.DD5.1.mkv", false), ("Movie.2024.1080p.WEB-DL.ITA.SUB.mkv", true),
+                        ("Movie.2024.1080p.WEB-DL.Sub.ITA.mkv", true), ("Movie.2024.1080p.WEB-DL.mkv", true), ("Movie.2024.1080p.Dual.Audio.Hindi.mkv", true)] {
+        check((BestStream.Score(stream(name), target: 1080).speaks == 1) == own, "\(name): \(own ? "has" : "hasn't") the film's own sound")
+    }
+    check(BestStream.Score(stream("Movie.mkv", text: "👤 12 💾 4 GB\n🇮🇹"), target: 1080).speaks == 0
+          && BestStream.Score(stream("Movie.mkv", text: "👤 12 💾 4 GB\n🇬🇧 / 🇮🇹"), target: 1080).speaks == 1, "addons that show flags")
+    check(BestStream.Score(stream("The.Italian.Job.2003.1080p.mkv", for: "The Italian Job"), target: 1080).speaks == 1, "a title isn't a language")
+    let korean = file(1080, 20, .sdr, [track("dts", 6, "kor")])
+    check(BestStream.Score(stream("Parasite.2019.1080p.KOREAN.mkv", original: "ko"), target: 1080, probe: korean).speaks == 1
+          && BestStream.Score(stream("Movie.mkv"), target: 1080, probe: korean).speaks == 0, "a Korean film's own Korean sound")
+    check(SpokenLanguages.ofCountry("South Korea") == "ko" && SpokenLanguages.ofCountry("United States, Italy") == nil && SpokenLanguages.ofCountry(nil) == nil, "a country's language")
+
+    // Things that aren't the film as it should look.
+    let clean = stream("Movie.2024.720p.WEB-DL.x264.mkv", 2)
+    for name in ["HDTC", "HQCAM", "PreDVDRip", "HDCAMRip", "TSRip", "HDTSRip", "V2.HDTS", "NEW.TS", "HDCAM", "TELESYNC", "3D.HSBS.BluRay", "3D.Half-OU.BluRay"] {
+        check(best(stream("Movie.2024.1080p.\(name).x264.mkv", 5), clean) == clean, "\(name) loses to a clean 720p copy")
+    }
+    check(BestStream.Labels.of(stream("Step.Up.3D.2010.1080p.BluRay.mkv", for: "Step Up 3D")).notJunk == 1
+          && BestStream.Labels.of(stream("Movie.1080p.BluRay.Auro-3D.DTS-HD.MA.mkv")).notJunk == 1, "a title or a sound format with \"3D\" in it")
+
+    // Which sound track plays.
+    func plays(_ tracks: [ProbedFile.Audio], _ languages: String = "en,eng") -> Int? { SoundChoice.best(tracks, languages: languages) }
+    check(plays([track("ac3", 2, "eng", "Compatibility", on: true), track("truehd", 8, "eng"), track("eac3", 6, "rus")]) == 1, "the TrueHD track, not the small one marked default")
+    check(plays([track("aac", 2, "eng", "Commentary by the director", on: true), track("eac3", 6, "eng", on: true)]) == 1, "never the commentary")
+    check(plays([track("dts", 8, "ita", on: true), track("ac3", 6, "eng")]) == 1, "English before a better Italian one")
+    check(plays([track("dts", 8, "ita", on: true), track("ac3", 6, "eng")], "it,ita") == 0, "Italian for an Italian viewer")
+    check(plays([track("dts", 6, "kor", on: true), track("ac3", 6, "kor"), track("dts", 8, "fre")]) == 0, "a Korean film: its own sound, not the French one")
+    check(plays([track("ac3", 6, "kor", on: true), track("dts", 6, "kor", "DTS-HD MA 5.1")]) == 1, "the better one in the film's own language")
+    check(plays([track("eac3", 6, "eng"), track("dts", 6, "eng", "DTS-HD MA 5.1")]) == 1, "DTS-HD MA before Dolby Digital Plus")
+    check(plays([track("flac", 2, "eng", on: true), track("ac3", 2, "eng")]) == 0 && plays([track("flac", 1, "eng", on: true), track("ac3", 2, "eng", "Commentary")]) == 0, "an old film's lossless mono")
+    check(plays([track("ac3", 6, nil, on: true), track("truehd", 8, nil)]) == 0, "no languages named: the one track the file marks")
+    check(plays([track("eac3", 6, "eng", extra: true), track("aac", 2, "eng")]) == 1 && plays([track("eac3", 6, "eng", extra: true)]) == 0, "a track for blind viewers only when it's the only one")
+    check(plays([track("ac3", 6, "por", on: true), track("ac3", 6, "pob")], "pob,por") == 1, "Brazilian Portuguese when the setting names it")
+    check(plays([]) == nil, "no sound at all")
+    let dubbed = file(2160, 24, .pq, [track("ac3", 2, "eng"), track("truehd", 8, "rus")]), own = file(2160, 24, .pq, [track("eac3", 6, "eng")])
+    check(dubbed.audioRank(labelRank: 0) == 2 && dubbed.channelsRank() == 1, "a file counts by the track that will play")
+    let a = stream("A.2160p.mkv", 24), b = stream("B.2160p.mkv", 24)
+    check(best(a, b, probe: { $0 == a ? dubbed : own }) == b, "a great Russian track doesn't make a file the best")
+
+    // How long it runs.
+    func runtime(_ text: String) -> Double? { meta(["id": "tt1", "type": "movie", "name": "M", "runtime": text]).minutes }
+    check(runtime("132 min") == 132 && runtime("2h 12min") == 132 && runtime("2h") == 120 && runtime("45") == 45 && runtime("") == nil && runtime("N/A") == nil, "running times")
+    check(meta(["id": "tt1", "type": "movie", "name": "M", "country": "South Korea"]).country == "South Korea", "where it was made")
 }
 
 // MARK: Editions (Theatrical, Unrated, Extended…)

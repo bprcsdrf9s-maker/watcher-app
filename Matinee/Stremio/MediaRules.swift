@@ -44,6 +44,7 @@ extension MetaItem {
         if m.popularity == nil { m.popularity = other.popularity }
         if m.defaultVideoId == nil { m.defaultVideoId = other.defaultVideoId }
         if m.trailerIds.isEmpty { m.trailerIds = other.trailerIds }
+        if m.country.isMissingText { m.country = other.country }
         m.event = WatcherEvent.merged(m.event, other.event)
 
         if m.videos.isEmpty {

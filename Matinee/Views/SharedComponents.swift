@@ -505,7 +505,7 @@ struct BasicWatchOptions: View {
         } header: {
             Text("Playback")
         } footer: {
-            Text("Auto picks 4K on Wi-Fi and 1080p on cellular data.")
+            Text("Auto aims for 4K on Wi-Fi and 1080p on cellular data or a hotspot. Choose 4K to prefer it on any connection.")
         }
     }
 }
