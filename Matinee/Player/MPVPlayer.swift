@@ -776,23 +776,31 @@ final class MPVPlayer: ObservableObject {
         live.rest(false)
     }
 
-    /// `done` runs on the main thread once the Metal layer shows the video of right now.
-    private func leaveLive(_ done: @escaping () -> Void) {
-        wakeMetal()
-        leaving += 1
-        let request = leaving, started = Date()
+    /// `done` runs on the main thread once the Metal layer, just woken, shows the video of right now.
+    func whenMetalShows(_ done: @escaping () -> Void) {
+        let started = Date()
         func look() {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
-                guard let self, self.isLive, self.leaving == request, let live = self.live else { return }
+                guard let self, self.isLive, !self.isResting, let live = self.live else { return }
                 let new = live.drawn - self.drawnBefore, waited = Date().timeIntervalSince(started)
                 // The next one starting means the one before is on screen. Paused, there's only one.
                 guard new >= 2 || (new == 1 && waited > 0.15) || waited > 1.5 else { look(); return }
-                self.isLive = false
-                live.feed(false)
                 done()
             }
         }
         look()
+    }
+
+    private func leaveLive(_ done: @escaping () -> Void) {
+        wakeMetal()
+        leaving += 1
+        let request = leaving
+        whenMetalShows { [weak self] in
+            guard let self, self.leaving == request else { return }
+            self.isLive = false
+            self.live?.feed(false)
+            done()
+        }
     }
 
     /// One still frame of the current video for the PiP layer, without leaving the Metal output.

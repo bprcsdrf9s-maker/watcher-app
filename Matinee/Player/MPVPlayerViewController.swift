@@ -1201,9 +1201,26 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
     func comeBack() {
         guard isActive, !restoring else { return }
         restoring = true
-        player?.wakeMetal()
+        wakeFullScreen()
         controller?.closeIntoApp(closing: { [weak self] in self?.closing ?? true },
-                                 gaveUp: { [weak self] in self?.restoring = false })
+                                 gaveUp: { [weak self] in
+                                     guard let self else { return }
+                                     self.restoring = false
+                                     guard self.isActive, !self.closing else { return }
+                                     self.setLayer(front: true)
+                                     self.player?.restMetal()
+                                 })
+    }
+
+    /// While the window flies back, mpv's own picture is already there behind it, instead of iOS's sign that the
+    /// video plays in Picture in Picture, which would still show for a moment after the window has landed.
+    private func wakeFullScreen() {
+        guard let player, player.isLive else { return }
+        player.wakeMetal()
+        player.whenMetalShows { [weak self] in
+            guard let self, self.closing || self.restoring || self.isSettling else { return }
+            self.setLayer(front: false)
+        }
     }
 
     /// PiP button: switch mpv to frames for the PiP layer, then open the window once the first frame is up.
@@ -1374,7 +1391,7 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
 
     func pictureInPictureControllerWillStopPictureInPicture(_ controller: AVPictureInPictureController) {
         closing = true
-        if UIApplication.shared.applicationState != .background { player?.wakeMetal() }
+        if UIApplication.shared.applicationState != .background { wakeFullScreen() }
     }
 
     func pictureInPictureController(_ controller: AVPictureInPictureController,
