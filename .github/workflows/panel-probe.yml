@@ -52,8 +52,6 @@ jobs:
         run: |
           set +e
           id=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for r in sorted(d) if 'iOS' in r for x in d[r] if x['name'].startswith('iPhone') and 'Pro Max' not in x['name']][-1])")
-          F=Matinee/Player/MPVPlayerViewController.swift
-          cp $F /tmp/new.swift
           mkdir -p shots
           run() {
             xcodebuild build-for-testing -project Matinee.xcodeproj -scheme Panel -destination "id=$id" -derivedDataPath build CODE_SIGN_IDENTITY=- > "$1-build.log" 2>&1
@@ -70,9 +68,8 @@ jobs:
             xcrun xcresulttool export attachments --path "$1.xcresult" --output-path "shots/$1"
           }
           run after
-          git show origin/main:$F > $F
+          git checkout -q origin/main -- Matinee/Player
           run before
-          cp /tmp/new.swift $F
       - uses: actions/upload-artifact@v4
         if: always()
         with:

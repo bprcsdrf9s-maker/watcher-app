@@ -2,13 +2,19 @@ import XCTest
 
 final class PanelTests: XCTestCase {
     private var app: XCUIApplication!
+    private var launched = Date()
+
+    /// Until the video has been playing for a second (see PanelTestHost).
+    private func waitForPlaying() { Thread.sleep(until: launched.addingTimeInterval(16)) }
 
     override func setUp() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .landscapeLeft
         app = XCUIApplication()
+        if name.contains("test1") { app.launchEnvironment["PLAY"] = "1" }
         app.launch()
-        sleep(2)
+        launched = Date()
+        sleep(1)
     }
 
     private func shot(_ name: String) {
@@ -56,6 +62,7 @@ final class PanelTests: XCTestCase {
 
     func test2LastLanguage() {
         openSubtitles()
+        waitForPlaying()
         let x = app.buttons["Off"].firstMatch.frame.midX
         let found = drag(at: x, until: "Zulu sub")
         shot("2 scrolled")
@@ -70,7 +77,7 @@ final class PanelTests: XCTestCase {
     func test3Off() {
         XCTAssertTrue(state.hasPrefix("sub=English sub"), state)
         openSubtitles()
-        sleep(6)
+        waitForPlaying()
         XCTAssertTrue(app.buttons["Off"].firstMatch.exists, "the list closed by itself")
         app.buttons["Off"].firstMatch.tap()
         sleep(1)
@@ -96,6 +103,7 @@ final class PanelTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         sleep(2)
         openSubtitles()
+        waitForPlaying()
         shot("5 portrait")
         let x = app.buttons["Off"].firstMatch.frame.midX
         XCTAssertTrue(drag(at: x, until: "Zulu sub"), "couldn't scroll to the last language")
