@@ -379,6 +379,7 @@ final class MPVPlayer: ObservableObject {
 
     /// Goes on from where it stood by, with sound.
     func takeOver(from place: Double, speed: Double) {
+        paused = false   // now, so the controls that come up with it never show it as paused
         inLine { h in
             mpv_set_property_string(h, "hr-seek", "default")
             mpv_set_property_string(h, "demuxer-max-bytes", "300MiB")
