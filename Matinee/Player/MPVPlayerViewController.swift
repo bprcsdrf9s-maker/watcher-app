@@ -296,10 +296,11 @@ final class MPVPlayerViewController: UIViewController {
                                  y: Double((side - bounds.height) / 2 / side))
 
         if outputPixels == .zero { outputPixels = pixels; return }
-        guard !rotating, pixels != outputPixels else { return }
+        // Resting for Picture in Picture, there's nothing to draw into; the layout when that ends comes back here.
+        guard !rotating, !player.isResting, pixels != outputPixels else { return }
         rebuildWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self, !self.rotating else { return }
+            guard let self, !self.rotating, !self.player.isResting else { return }
             let current = self.player.layer.drawableSize
             guard current != self.outputPixels else { return }
             self.outputPixels = current

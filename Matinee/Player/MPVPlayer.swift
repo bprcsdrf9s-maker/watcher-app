@@ -741,7 +741,7 @@ final class MPVPlayer: ObservableObject {
     private var live: LiveOutput?
     /// The window gets its pictures from the output that also draws the full screen. Main thread, like the two below.
     private(set) var isLive = false
-    private var isResting = false
+    private(set) var isResting = false
     /// How many pictures Metal had drawn when it last went on.
     private var drawnBefore: Int64 = 0
 
