@@ -33,25 +33,26 @@ jobs:
           mkdir -p shots
           id=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for r in sorted(d) if 'iOS' in r for x in d[r] if x['name'].startswith('iPhone') and 'Pro Max' not in x['name']][-1])")
           (xcrun simctl boot "$id"; xcrun simctl bootstatus "$id" -b) > /dev/null 2>&1 &
-          xcodebuild build -project Matinee.xcodeproj -scheme Matinee -destination "id=$id" -derivedDataPath build CODE_SIGN_IDENTITY=- > shots/build.log 2>&1 || { grep -E "error:|Undefined|duplicate|ld:" shots/build.log | sed "s|$PWD/||" | sort -u | head -15 | sed 's/^/::error::/'; exit 1; }
+          xcodebuild build -project Matinee.xcodeproj -scheme Matinee -configuration Release -destination "id=$id" -derivedDataPath build CODE_SIGN_IDENTITY=- > shots/build.log 2>&1 || { grep -E "error:|Undefined|duplicate|ld:" shots/build.log | sed "s|$PWD/||" | sort -u | head -15 | sed 's/^/::error::/'; exit 1; }
           grep -E "WatcherOutput.*warning:|LiveOutput.*warning:" shots/build.log | sort -u | head -5 | sed 's/^/::warning::/'
           wait
-          app=$(ls -d build/Build/Products/Debug-iphonesimulator/*.app | head -1)
+          app=$(ls -d build/Build/Products/Release-iphonesimulator/*.app | head -1)
           bin=$(ls "$app"/*.debug.dylib 2>/dev/null | head -1); [ -n "$bin" ] || bin="$app/Matinee"
           echo "::notice::our hook in the app: $(nm "$bin" | grep -c watcher_visible), the library's own: $(nm "$bin" | grep -c moltenvk_init)"
           xcrun simctl install "$id" "$app"
-          SIMCTL_CHILD_FILM="$PWD/LiveProbe/film.mkv" xcrun simctl launch --console-pty "$id" com.daniel.matinee > shots/console.txt 2>&1 &
-          docs=""
-          for i in $(seq 1 60); do
-            sleep 1
-            [ -n "$docs" ] || docs=$(xcrun simctl get_app_container "$id" com.daniel.matinee data)/Documents
-            [ $((i % 2)) = 0 ] && xcrun simctl io "$id" screenshot "shots/s$i.png" > /dev/null 2>&1
-            grep -q DONE "$docs/live.txt" 2>/dev/null && break
+          docs=$(xcrun simctl get_app_container "$id" com.daniel.matinee data)/Documents
+          for film in film film4k; do
+            mkdir -p "shots/$film"; rm -f "$docs"/live.txt "$docs"/*.png
+            SIMCTL_CHILD_FILM="$PWD/LiveProbe/$film.mkv" xcrun simctl launch --terminate-running-process --console-pty "$id" com.daniel.matinee > "shots/$film/console.txt" 2>&1 &
+            for i in $(seq 1 60); do
+              sleep 1
+              [ $((i % 5)) = 0 ] && [ $film = film ] && xcrun simctl io "$id" screenshot "shots/$film/s$i.png" > /dev/null 2>&1
+              grep -q DONE "$docs/live.txt" 2>/dev/null && break
+            done
+            cp "$docs"/live.txt "$docs"/*.png "shots/$film/"
+            sed "s/^/::notice::$film: /" "shots/$film/live.txt" | tr '\n' '~' | sed 's/~::notice::film[4k]*: / | /g' | tr '~' '\n'
           done
-          cp "$docs"/live.txt "$docs"/*.png shots/
-          sed 's/^/::notice::/' shots/live.txt
-          tail -5 shots/console.txt | cut -c1-300 | sed 's/^/::warning::/'
-          grep -q DONE shots/live.txt
+          grep -q DONE shots/film/live.txt && grep -q DONE shots/film4k/live.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
