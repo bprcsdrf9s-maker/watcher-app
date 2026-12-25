@@ -35,3 +35,6 @@ if os.environ.get('PROBE_GRAY') == '1':
             return b
         }
 """))
+
+sub('Matinee/Player/MPVPlayer.swift', ('opticalOutputScale: 10_000)', 'opticalOutputScale: Float(HdrProbe.env["PROBE_SCALE"] ?? "10000")!)'),
+    ('            layer.edrMetadata = on ? range : nil\n', '            layer.edrMetadata = on ? range : nil\n            HdrProbe.log("SHOWHDR \\(on) peaks \\(peaks)")\n'))

@@ -13,6 +13,8 @@ make() {  # name, frame size, seconds
 }
 make "" 1920:1080 24
 make k4- 3840:2160 3
+ffmpeg -v error -y -f lavfi -i "testsrc2=s=1280x720:r=24:d=24,scale=1920:1080,lutyuv=y=val*0.62+24:u=val:v=val,format=yuv420p10le" -c:v libx265 -preset ultrafast -crf 30 -x265-params "colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc:repeat-headers=1:log-level=error" -f hevc hlg.hevc
+mkvmerge -q -o ../hlg.mkv --default-duration 0:24fps hlg.hevc a.ac3
 V="-f lavfi -i testsrc2=s=1280x720:r=24:d=24"; S="-f lavfi -i sine=f=300:d=24"
 ffmpeg -v error -y $V $S -map 0 -map 1 -map 1 -map 1 -map 1 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a:0 ac3 -ac:a:0 2 -c:a:1 truehd -strict -2 -ac:a:1 6 -c:a:2 aac -ac:a:2 2 -c:a:3 eac3 -ac:a:3 6 \
  -metadata:s:a:0 language=eng -metadata:s:a:0 title=Compatibility -metadata:s:a:1 language=eng -metadata:s:a:2 language=eng -metadata:s:a:2 title="Director Commentary" -metadata:s:a:3 language=rus \

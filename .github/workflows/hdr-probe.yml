@@ -30,8 +30,10 @@ jobs:
           xcodebuild -project Matinee.xcodeproj -scheme Matinee -destination id=$UDID -derivedDataPath build ARCHS=$(uname -m) ONLY_ACTIVE_ARCH=YES build > build.log 2>&1 || { grep -E "error:" build.log | sort -u | head -30 | sed 's/^/::error::/'; exit 1; }
           APP=$(ls -d build/Build/Products/Debug-iphonesimulator/*.app | head -1); xcrun simctl install $UDID "$APP"
           ID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")
-          one() { L=/tmp/probe/$1-hdr$2; SIMCTL_CHILD_PROBE_VIDEO=/tmp/files/$1 SIMCTL_CHILD_PROBE_HDR=$2 SIMCTL_CHILD_PROBE_LOG=$L.txt xcrun simctl launch $UDID $ID; sleep 15; xcrun simctl io $UDID screenshot $L.png; sleep 2; xcrun simctl terminate $UDID $ID || echo "$1 $2 GONE" | tee -a /tmp/probe/gone.txt; sleep 1; }
-          one sound.mkv 0; one sound.mp4 0; one hdr10.mkv 0; for f in hdr10 p8 p7mel p7fel; do one $f.mkv 1; done; one sound.mkv 1
+          cat $(xcrun --sdk iphoneos --show-sdk-path)/System/Library/Frameworks/QuartzCore.framework/Headers/CAEDRMetadata.h > /tmp/probe/CAEDRMetadata.h.txt
+          grep -n -B12 -A3 "wantsExtendedDynamicRangeContent\|EDRMetadata\|toneMapMode" $(xcrun --sdk iphoneos --show-sdk-path)/System/Library/Frameworks/QuartzCore.framework/Headers/{CAMetalLayer,CALayer}.h > /tmp/probe/layers.h.txt || true
+          one() { L=/tmp/probe/$1-hdr$2-s$3; SIMCTL_CHILD_PROBE_SCALE=$3 SIMCTL_CHILD_PROBE_VIDEO=/tmp/files/$1 SIMCTL_CHILD_PROBE_HDR=$2 SIMCTL_CHILD_PROBE_LOG=$L.txt xcrun simctl launch $UDID $ID; sleep 15; xcrun simctl io $UDID screenshot $L.png; sleep 2; xcrun simctl terminate $UDID $ID || echo "$1 $2 GONE" | tee -a /tmp/probe/gone.txt; sleep 1; }
+          one hdr10.mkv 0 1; for s in 10000 100 1; do one hdr10.mkv 1 $s; done; for f in p7fel p8 hlg sound; do one $f.mkv 1 10000; done
           sleep 15; cp ~/Library/Logs/DiagnosticReports/*.ips /tmp/probe/ 2>/dev/null || true
       - uses: actions/upload-artifact@v4
         if: always()
