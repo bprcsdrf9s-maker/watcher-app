@@ -1303,6 +1303,8 @@ final class ApplePlayerViewController: ApplePlayerBase {
     private var pip: AVPictureInPictureController?
     /// The video goes on in the app when its window closes: the window's button, or the app was opened.
     private var restoring = false
+    /// The small window is on its way back into the app.
+    private var pipClosing = false
     private var headphones: HeadphoneControls?
     private let moreButton = PostPlayButton.make()
     /// Mac: the pointer goes away after 8 seconds still.
@@ -1501,7 +1503,7 @@ final class ApplePlayerViewController: ApplePlayerBase {
     @objc private func didBecomeActive() {
         guard let pip, pip.isPictureInPictureActive, !restoring else { return }
         restoring = true
-        pip.closeIntoApp { [weak self] in self?.restoring = false }
+        pip.closeIntoApp(closing: { [weak self] in self?.pipClosing ?? true }, gaveUp: { [weak self] in self?.restoring = false })
     }
 
     /// Closes this player but leaves its Picture in Picture window up, for the next episode to go on in.
@@ -1951,7 +1953,16 @@ extension ApplePlayerViewController: AVPictureInPictureControllerDelegate {
         completionHandler(true)
     }
 
+    func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        pipClosing = false
+    }
+
+    func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        pipClosing = true
+    }
+
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        pipClosing = false
         // Closed with its ✕: the video waits, paused, at this spot.
         if !restoring {
             player?.pause()

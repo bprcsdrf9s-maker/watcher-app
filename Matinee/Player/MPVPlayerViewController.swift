@@ -364,8 +364,9 @@ final class MPVPlayerViewController: UIViewController {
     }
 
     @objc private func didEnterBackground() {
+        pip?.abandonSettling()
         // Picture in Picture keeps playing outside the app.
-        if pip?.isActive == true || player.isRenderingForPip { return }
+        if pip?.isActive == true || player.isStayingInPip { return }
         player.pause()
         player.setVideoEnabled(false)
         videoOff = true
@@ -390,6 +391,8 @@ final class MPVPlayerViewController: UIViewController {
 
     private func pipEnded(restored: Bool, showing: Bool) {
         if !showing { videoOff = true }
+        // The output that's built next has the screen's size of that moment.
+        if restored, showing { outputPixels = .zero }
         // Closed with its ✕: the video waits, paused, at this spot.
         if !restored { session.saveNow() }
         view.setNeedsLayout()
@@ -1114,13 +1117,13 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
 
 extension AVPictureInPictureController {
     /// Closes the window because the app is open again. iOS can ignore that while the app is still coming up, so
-    /// it's asked again until it's done; `gaveUp` when the app was left again first.
-    func closeIntoApp(tries: Int = 8, gaveUp: @escaping () -> Void) {
-        guard isPictureInPictureActive else { return }
+    /// it's asked again until the window is on its way (`closing`); `gaveUp` when the app was left again first.
+    func closeIntoApp(tries: Int = 30, closing: @escaping () -> Bool, gaveUp: @escaping () -> Void) {
+        guard isPictureInPictureActive, !closing() else { return }
         guard tries > 0, UIApplication.shared.applicationState == .active else { gaveUp(); return }
         stopPictureInPicture()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-            self?.closeIntoApp(tries: tries - 1, gaveUp: gaveUp)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.closeIntoApp(tries: tries - 1, closing: closing, gaveUp: gaveUp)
         }
     }
 }
@@ -1147,6 +1150,12 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
     }
     private var waitingToStart = false
     private var restoring = false
+    /// The window is on its way back into the app.
+    private var closing = false
+    /// The player is closing, so nothing goes on in the app.
+    private var stopping = false
+    /// The window has closed and its frames fill the screen until mpv draws there itself.
+    private(set) var isSettling = false
     private var nextPreview = Date.distantPast
     private var lastPaused: Bool?
     private var lastDuration: Double = 0
@@ -1161,6 +1170,7 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
         super.init()
         displayLayer.videoGravity = .resizeAspect
         displayLayer.controlTimebase = timebase
+        displayLayer.backgroundColor = UIColor.black.cgColor
         let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: displayLayer, playbackDelegate: self)
         let pip = AVPictureInPictureController(contentSource: source)
         pip.delegate = self
@@ -1181,12 +1191,14 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
     func comeBack() {
         guard isActive, !restoring else { return }
         restoring = true
-        controller?.closeIntoApp { [weak self] in self?.restoring = false }
+        controller?.closeIntoApp(closing: { [weak self] in self?.closing ?? true },
+                                 gaveUp: { [weak self] in self?.restoring = false })
     }
 
     /// PiP button: switch mpv to frames for the PiP layer, then open the window once the first frame is up.
     func start() {
         guard let player, let controller, !controller.isPictureInPictureActive, !waitingToStart else { return }
+        keepFrames()
         syncTimebase()
         waitingToStart = true
         player.startPictureInPictureRendering()
@@ -1195,6 +1207,7 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
 
     func stop() {
         waitingToStart = false
+        stopping = true
         controller?.canStartPictureInPictureAutomaticallyFromInline = false   // the next player's turn
         if controller?.isPictureInPictureActive == true { controller?.stopPictureInPicture() } else { finish(restored: true) }
     }
@@ -1215,7 +1228,7 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
     /// Every few seconds of playback, puts a fresh still frame in the PiP layer, so a swipe home
     /// has something to start from. Cheap: one downscaled frame per 4 s, only while playing.
     func refreshPreview() {
-        guard let player, player.started, !player.paused, !isActive, !waitingToStart,
+        guard let player, player.started, !player.paused, !isActive, !waitingToStart, !isSettling,
               !player.isRenderingForPip, Date() >= nextPreview else { return }
         nextPreview = Date().addingTimeInterval(4)
         player.capturePipPreview()
@@ -1262,23 +1275,84 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
 
     private func finish(restored: Bool) {
         let showing = UIApplication.shared.applicationState != .background
+        isSettling = false
         player?.stopPictureInPictureRendering(showing: showing)
-        displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
-        format = nil
-        nextPreview = .distantPast   // refill the layer so the next swipe home works too
+        emptyLayer()
         // Closing the PiP window with its X stops the video, like Apple's player.
         if !restored { player?.pause() }
         onStop?(restored, showing)
     }
 
+    /// The window has closed into the app: the video simply goes on in its layer, now as big as the screen, and
+    /// fades into mpv's own picture when that's there.
+    private func settle(_ player: MPVPlayer) {
+        isSettling = true
+        onStop?(true, true)
+        player.leavePictureInPicture { [weak self] in
+            guard let self, self.isSettling else { return }
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.2)
+            CATransaction.setCompletionBlock { [weak self] in
+                guard let self, self.isSettling else { return }
+                self.isSettling = false
+                self.emptyLayer()
+            }
+            self.displayLayer.opacity = 0
+            CATransaction.commit()
+        }
+    }
+
+    /// A new window opens while the last one's frames still fill the screen: they're for it now.
+    private func keepFrames() {
+        guard isSettling else { return }
+        isSettling = false
+        setLayer(front: true)
+        player?.stayInPictureInPicture()
+    }
+
+    /// The app was left without a window: stop drawing.
+    func abandonSettling() {
+        guard isSettling else { return }
+        isSettling = false
+        player?.stopPictureInPictureRendering(showing: false)
+        emptyLayer()
+    }
+
+    private func emptyLayer() {
+        setLayer(front: false)
+        displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        format = nil
+        nextPreview = .distantPast   // refill the layer so the next swipe home works too
+    }
+
+    /// In front of mpv's layer, which still shows the picture from when the window opened, or back under it.
+    private func setLayer(front: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        displayLayer.removeAnimation(forKey: "opacity")
+        displayLayer.opacity = 1
+        displayLayer.zPosition = front ? 1 : 0
+        CATransaction.commit()
+    }
+
     // MARK: AVPictureInPictureControllerDelegate
 
     func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        closing = false
+        keepFrames()
         // Started by a swipe home (not the button): switch mpv to frames for the PiP window now.
-        guard let player, !player.isRenderingForPip else { return }
+        guard let player, !player.isRenderingForPip || player.isSwitchingBack else { return }
         waitingToStart = false
         syncTimebase()
         player.startPictureInPictureRendering()
+    }
+
+    func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        setLayer(front: true)
+    }
+
+    func pictureInPictureControllerWillStopPictureInPicture(_ controller: AVPictureInPictureController) {
+        closing = true
     }
 
     func pictureInPictureController(_ controller: AVPictureInPictureController,
@@ -1296,7 +1370,13 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
     func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
         let restored = restoring
         restoring = false
-        finish(restored: restored)
+        closing = false
+        if restored, !stopping, let player, player.isRenderingForPip, !player.isSwitchingBack,
+           UIApplication.shared.applicationState != .background {
+            settle(player)
+        } else {
+            finish(restored: restored)
+        }
     }
 
     // MARK: AVPictureInPictureSampleBufferPlaybackDelegate

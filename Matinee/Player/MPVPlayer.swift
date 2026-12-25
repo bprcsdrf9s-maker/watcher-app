@@ -711,8 +711,20 @@ final class MPVPlayer: ObservableObject {
     private var pipPoolSize = (0, 0)
     private let pipAPI = strdup("sw")
     private let pipFormat = strdup("bgra")
+    /// Frames for the small window are at most this wide, which keeps it sharp without much CPU; more once they
+    /// fill the screen. On pipQueue, like the two below.
+    private var pipWidth = 1280
+    private var lastFullFrame: Double?
+    private var whenToLeave: (() -> Void)?
+    /// Main thread. The latest wish to leave Picture in Picture counts.
+    private var leaving = 0
+    /// Main thread: going back to the Metal output, and a new window opened before that was done.
+    private(set) var isSwitchingBack = false
+    private var startsAgain = false
 
     var isRenderingForPip: Bool { pipRender != nil }
+    /// A small window is what the frames are for, and not just until the Metal output is back.
+    var isStayingInPip: Bool { startsAgain || (pipRender != nil && !isSwitchingBack) }
 
     /// One still frame of the current video for the PiP layer, without leaving the Metal output.
     /// With a frame already in place, iOS can start PiP by itself when the app is swiped away.
@@ -796,6 +808,7 @@ final class MPVPlayer: ObservableObject {
     }
 
     func startPictureInPictureRendering() {
+        if isSwitchingBack { startsAgain = true; return }
         guard let h = mpv, pipRender == nil else { return }
         var params = [
             mpv_render_param(type: MPV_RENDER_PARAM_API_TYPE, data: UnsafeMutableRawPointer(pipAPI)),
@@ -804,6 +817,10 @@ final class MPVPlayer: ObservableObject {
         var ctx: OpaquePointer?
         guard mpv_render_context_create(&ctx, h, &params) >= 0, let ctx else { return }
         pipRender = ctx
+        pipQueue.async {
+            self.pipWidth = 1280
+            self.lastFullFrame = nil
+        }
         mpv_render_context_set_update_callback(ctx, { raw in
             guard let raw else { return }
             Unmanaged<MPVPlayer>.fromOpaque(raw).takeUnretainedValue().pipFrameMayBeReady()
@@ -811,29 +828,109 @@ final class MPVPlayer: ObservableObject {
         let hwdec = hardwareDecoding
         commandQueue.async {
             guard self.mpv == h else { return }
-            // Software rendering needs decoded frames in memory.
-            mpv_set_property_string(h, "hwdec", hwdec ? "videotoolbox-copy" : "no")
-            // The margins only fit the picture into the square Metal layer; in PiP they would
-            // shrink it inside a black frame. The PiP frames are sized to the video itself.
-            for side in ["left", "right", "top", "bottom"] {
-                mpv_set_property_string(h, "video-margin-ratio-\(side)", "0")
+            self.changeOutput(h) {
+                // Software rendering needs decoded frames in memory.
+                mpv_set_property_string(h, "hwdec", hwdec ? "videotoolbox-copy" : "no")
+                // The margins only fit the picture into the square Metal layer; in PiP they would
+                // shrink it inside a black frame. The PiP frames are sized to the video itself.
+                for side in ["left", "right", "top", "bottom"] {
+                    mpv_set_property_string(h, "video-margin-ratio-\(side)", "0")
+                }
+                mpv_set_property_string(h, "vo", "libmpv")
             }
-            mpv_set_property_string(h, "vo", "libmpv")
         }
+    }
+
+    /// Changes how the picture gets out with the picture off, so the sound plays on and no time is lost. Changed
+    /// while it's on, mpv stops the sound too and starts both again from the last full frame, once per setting.
+    private func changeOutput(_ h: OpaquePointer, thenShow: Bool = true, _ change: () -> Void) {
+        let video = getString(h, "vid") ?? "auto"
+        mpv_set_property_string(h, "vid", "no")
+        change()
+        if thenShow { mpv_set_property_string(h, "vid", video) }
+    }
+
+    /// The small window has closed into the app. Its frames go on, filling the screen, until a good moment to
+    /// go back to the Metal output. The new output needs the film's last full frame and everything since, and mpv
+    /// goes back at least a second for it: just over a second after one is when the least has to be caught up.
+    /// `drawn` runs on the main thread once the Metal layer shows the video.
+    func leavePictureInPicture(drawn: @escaping () -> Void) {
+        leaving += 1
+        let request = leaving
+        let leave: () -> Void = { [weak self] in
+            guard let self, self.leaving == request else { return }
+            self.leaving += 1
+            self.stopPictureInPictureRendering(showing: true, drawn: drawn)
+        }
+        if paused { leave(); return }
+        pipQueue.async {
+            self.pipWidth = 1920
+            self.whenToLeave = { DispatchQueue.main.async(execute: leave) }
+        }
+        // Films have a full frame every 10 seconds or so at most.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: leave)
+    }
+
+    /// A new window opened before that: the frames are for it now.
+    func stayInPictureInPicture() {
+        leaving += 1
+        pipQueue.async {
+            self.whenToLeave = nil
+            self.pipWidth = 1280
+        }
+    }
+
+    /// On pipQueue, after each frame.
+    private func leaveIfDue(_ h: OpaquePointer) {
+        guard let now = getDouble(h, "time-pos") else { return }
+        let kind = getString(h, "video-frame-info/picture-type")
+        if kind == "I" { lastFullFrame = now }
+        if let last = lastFullFrame, last > now { lastFullFrame = nil }   // went back in the video
+        guard let leave = whenToLeave else { return }
+        let since = lastFullFrame.map { now - $0 }
+        // A file that doesn't say which frames are full ones has no better moment than now.
+        guard kind == nil || since.map({ $0 >= 1.15 && $0 < 2 }) == true else { return }
+        whenToLeave = nil
+        leave()
     }
 
     /// `showing` is false when the window was closed outside the app: the picture stays off until
     /// `setVideoEnabled(true)`, since Metal can't draw there.
-    func stopPictureInPictureRendering(showing: Bool) {
-        guard let h = mpv, pipRender != nil else { return }
+    func stopPictureInPictureRendering(showing: Bool, drawn: (() -> Void)? = nil) {
+        startsAgain = false
+        guard let h = mpv, pipRender != nil else { drawn?(); return }
         let hwdec = hardwareDecoding
+        leaving += 1
+        isSwitchingBack = true
+        pipQueue.async { self.whenToLeave = nil }
         commandQueue.async {
             guard self.mpv == h else { return }
-            if !showing { mpv_set_property_string(h, "vid", "no") }
-            self.applyMargins { name, value in mpv_set_property_string(h, name, value) }
-            mpv_set_property_string(h, "vo", "gpu-next")
-            mpv_set_property_string(h, "hwdec", hwdec ? "videotoolbox" : "no")
-            self.pipQueue.async { self.freePipRenderOnQueue() }
+            self.changeOutput(h, thenShow: showing) {
+                self.applyMargins { name, value in mpv_set_property_string(h, name, value) }
+                mpv_set_property_string(h, "vo", "gpu-next")
+                mpv_set_property_string(h, "hwdec", hwdec ? "videotoolbox" : "no")
+                self.pipQueue.sync { self.freePipRenderOnQueue() }
+            }
+            self.onMain {
+                self.isSwitchingBack = false
+                if self.startsAgain {
+                    self.startsAgain = false
+                    self.startPictureInPictureRendering()
+                }
+            }
+            if let drawn { self.whenDrawn(h, until: Date().addingTimeInterval(5), drawn) }
+        }
+    }
+
+    /// Waits for the new output's first picture, on the queue that frees mpv, so the handle is still valid.
+    private func whenDrawn(_ h: OpaquePointer, until: Date, _ done: @escaping () -> Void) {
+        eventQueue.asyncAfter(deadline: .now() + 0.02) {
+            guard self.mpv == h else { return }
+            if self.getString(h, "video-frame-info/interlaced") != nil || Date() > until {
+                self.onMain(done)
+            } else {
+                self.whenDrawn(h, until: until, done)
+            }
         }
     }
 
@@ -862,8 +959,7 @@ final class MPVPlayer: ObservableObject {
     private func renderPipFrame(_ ctx: OpaquePointer, _ h: OpaquePointer) {
         let dw = getInt(h, "dwidth"), dh = getInt(h, "dheight")
         guard dw > 16, dh > 16 else { return }
-        // PiP windows are small: up to 1280 px wide keeps it sharp without much CPU.
-        let width = min(dw, 1280) & ~1
+        let width = min(dw, pipWidth) & ~1
         let height = max(2, (width * dh / dw) & ~1)
         guard let buffer = pipBuffer(width: width, height: height) else { return }
         CVPixelBufferLockBaseAddress(buffer, [])
@@ -884,6 +980,7 @@ final class MPVPlayer: ObservableObject {
         }
         CVPixelBufferUnlockBaseAddress(buffer, [])
         onPipFrame?(buffer)
+        leaveIfDue(h)
     }
 
     private func pipBuffer(width: Int, height: Int) -> CVPixelBuffer? {
