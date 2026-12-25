@@ -3,6 +3,8 @@ import Network
 import VideoToolbox
 #if os(iOS)
 import UIKit
+#elseif os(tvOS)
+import AVFoundation
 #endif
 
 /// Picks the stream "Play Best Match" plays.
@@ -19,10 +21,44 @@ import UIKit
 /// release's bitrate), then the file size (a bitrate stand-in, counting that HEVC and AV1 need fewer bits). Files
 /// within a fifth of the largest count as the same size: the viewer's first language, the source, the HDR format,
 /// sound and channels decide between those, then exact size.
-/// Preserve provider order for ties.
+/// Preserve provider order for ties. On an HDR-capable Apple TV, a file Apple's player shows in HDR comes before one the
+/// Universal Engine would turn into SDR, at the same resolution.
 enum BestStream {
     /// A12-era Apple TVs and older iPhones/iPads decode AV1 in software, which stutters at 4K.
     static let hardwareAV1 = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
+
+    /// Snapshot once per comparison. The command-line checks inject a display policy directly.
+    struct Output {
+        var preferNativeHDR = false
+        var universalOnly = false
+        var appleFirst = false
+        var subtitleLanguages: String?
+        var appleFailures: Set<String> = []
+
+        static var current: Output {
+            #if os(iOS) || os(tvOS)
+            var result = Output()
+            result.universalOnly = Pref.currentEngine == .mpv
+            result.appleFirst = Pref.currentEngine == .apple
+            if !result.appleFirst { result.appleFailures = AppleCantShow.known }
+            if UserDefaults.standard.bool(forKey: Pref.autoSubtitles) {
+                result.subtitleLanguages = UserDefaults.standard.string(forKey: Pref.subtitleLanguages) ?? "en,eng"
+            }
+            #if os(tvOS)
+            // The tvOS Universal Engine requests an SDR display mode for frame matching.
+            result.preferNativeHDR = AVPlayer.eligibleForHDRPlayback && !result.universalOnly
+            #endif
+            return result
+            #else
+            return Output()
+            #endif
+        }
+
+        func requiresMPV(_ stream: StreamItem) -> Bool {
+            universalOnly || (!appleFailures.isEmpty &&
+                appleFailures.contains((stream.filename ?? stream.playURL?.absoluteString ?? "").lowercased()))
+        }
+    }
 
     static func pick(_ streams: [StreamItem], probe: (StreamItem) -> ProbedFile? = { _ in nil }) -> StreamItem? {
         ranked(streams, probe: probe).first
@@ -34,11 +70,11 @@ enum BestStream {
     /// next to the ones that were read. (To play, a file that was read goes first, so without this a better one
     /// that a slower addon found was never opened, and could never win.)
     static func ranked(_ streams: [StreamItem], probe: (StreamItem) -> ProbedFile? = { _ in nil },
-                       unread: ((StreamItem) -> Bool)? = nil) -> [StreamItem] {
+                       unread: ((StreamItem) -> Bool)? = nil, output: Output = .current) -> [StreamItem] {
         let target = targetHeight, languages = audioLanguages
         let scored = streams.enumerated().map { index, stream in
             (index: index, stream: stream, score: Score(stream, target: target, probe: probe(stream), languages: languages,
-                                                        hopeful: unread?(stream) ?? false))
+                                                        hopeful: unread?(stream) ?? false, output: output))
         }
         var out: [StreamItem] = []
         let kinds = Dictionary(grouping: scored, by: \.score.picture)
@@ -56,13 +92,38 @@ enum BestStream {
         return out
     }
 
+    /// Empty and generic names ("video.mkv") are not release IDs.
+    static func releaseName(_ filename: String?) -> String? {
+        guard let name = filename?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !name.isEmpty else { return nil }
+        let stem = ((name as NSString).lastPathComponent as NSString).deletingPathExtension
+        return ["video", "movie", "stream", "file", "index", "master"].contains(stem) ? nil : name
+    }
+
+    /// Use the same distinct files for inspection and backup selection.
+    static func distinct(_ ranked: [StreamItem], count: Int) -> [StreamItem] {
+        var out: [StreamItem] = []
+        var seen = Set<StreamItem.RequestKey>()
+        for stream in ranked {
+            guard out.count < count else { break }
+            guard let key = StreamItem.RequestKey(stream), seen.insert(key).inserted else { continue }
+            if let file = releaseName(stream.filename), out.contains(where: {
+                $0.playURL != key.url && releaseName($0.filename) == file
+                    && ($0.videoSize == nil || stream.videoSize == nil || $0.videoSize == stream.videoSize)
+            }) { continue }
+            out.append(stream)
+        }
+        return out
+    }
+
     /// Whether `a` shows a clearly better picture than `b` by what's known of each: a higher resolution, HDR against
-    /// none, or a disc remux against a smaller copy.
+    /// none, HDR that reaches the TV, or a disc remux against a smaller copy.
     static func clearlyBetter(_ a: StreamItem, than b: StreamItem, probe: (StreamItem) -> ProbedFile?) -> Bool {
         let target = targetHeight, languages = audioLanguages
         func picture(_ stream: StreamItem) -> [Int] {
-            let score = Score(stream, target: target, probe: probe(stream), languages: languages)
-            return [score.resolution, score.hdrClass, score.remux]
+            let file = probe(stream)
+            let score = Score(stream, target: target, probe: file, languages: languages, hopeful: file == nil)
+            return [score.resolution, score.hdrClass, score.nativeHDR, score.remux]
         }
         return picture(b).lexicographicallyPrecedes(picture(a))
     }
@@ -95,7 +156,10 @@ enum BestStream {
     /// Whether to play this one while some providers still haven't answered. Only a file that was opened, so it's
     /// what it says it is: at once when it's about as good as it gets, after 3 seconds when it's strong.
     static func canStartEarly(_ stream: StreamItem, target: Int, probe: ProbedFile?, after seconds: Double) -> Bool {
-        guard let probe, probe.video != nil else { return false }
+        guard let probe, probe.heightClass != nil else { return false }
+        // On an HDR TV, a slower provider may still have one that plays in HDR.
+        if target >= 2160, Output.current.preferNativeHDR,
+           Score(stream, target: target, probe: probe, languages: audioLanguages).nativeHDR == 0 { return false }
         return isTop(stream, target: target, probe: probe)
             || (seconds >= 3 && isStrong(stream, target: target, probe: probe))
     }
@@ -149,7 +213,7 @@ enum BestStream {
         let showsPicture: Int
         /// 0 when its sound is only in languages neither the viewer nor the film speaks (a dub).
         let speaks: Int
-        /// 0 for a movie file without any sound track.
+        /// 0 for a movie file without any sound track, or with only a commentary.
         let hasSound: Int
         /// How high the sound's language is in the viewer's list; the top when that isn't known.
         let languageFit: Int
@@ -160,6 +224,8 @@ enum BestStream {
         let resolution: Int
         /// 1 for any HDR picture (HDR10, HDR10+, HLG, Dolby Vision), 0 for SDR.
         let hdrClass: Int
+        /// 1 for HDR that Apple's player sends to an HDR TV (the Universal Engine shows SDR there).
+        let nativeHDR: Int
         /// 1 for an untouched copy of the disc.
         let remux: Int
         /// The size in bytes, as H.264 (HEVC counts for more); a usual one when the size isn't known.
@@ -179,13 +245,14 @@ enum BestStream {
         /// What decides between files of about the same size.
         let details: [Int]
 
-        init(_ stream: StreamItem, target: Int, probe: ProbedFile? = nil, languages: String = "en,eng", hopeful: Bool = false) {
+        init(_ stream: StreamItem, target: Int, probe: ProbedFile? = nil, languages: String = "en,eng", hopeful: Bool = false,
+             output: Output = .current) {
             let labels = Labels.of(stream)
             notJunk = labels.notJunk
 
             // Streams this device can't hardware-decode lose to any that it can.
             let read = probe?.video != nil
-            verified = read || hopeful ? 1 : 0
+            verified = probe?.heightClass != nil || hopeful ? 1 : 0
             if let probe, read {
                 decodable = probe.decodable(hardwareAV1: BestStream.hardwareAV1) ? 1 : 0
             } else {
@@ -195,10 +262,13 @@ enum BestStream {
             // The viewer's languages, and the film's own (English unless its title page says otherwise): a Korean
             // film's Korean sound is never "the wrong one".
             let spoken = Set(LanguageCode.list(languages) + [stream.originalLanguage ?? "en"])
-            speaks = (probe?.speaks(spoken) ?? labels.speaks(spoken)) ? 1 : 0
-            hasSound = probe?.videoOnlyFile == true ? 0 : 1
+            // When the film's own language isn't known, its sound may well be the original: nothing is held against it.
+            let unclear = stream.originalLanguage == SpokenLanguages.unclear
+            speaks = unclear || (probe?.speaks(spoken) ?? labels.speaks(spoken)) ? 1 : 0
+            let track = probe?.playedAudio(languages: languages)
+            hasSound = probe?.videoOnlyFile == true || track?.isAside == true ? 0 : 1
             let wanted = LanguageCode.list(languages)
-            let place = LanguageCode.canonical(probe?.playedAudio(languages: languages)?.language).flatMap(wanted.firstIndex(of:))
+            let place = LanguageCode.canonical(track?.language).flatMap(wanted.firstIndex(of:))
             languageFit = -(place ?? 0)
 
             if let probe, probe.size > 0 {
@@ -217,26 +287,45 @@ enum BestStream {
             default: worth = 1
             }
             var minutes: Double = stream.minutes ?? (labels.isEpisode ? 45 : 110)
-            if let probe, probe.duration > 60 { minutes = probe.duration / 60 }
+            if let probe, probe.duration.isFinite, probe.duration > 60 { minutes = probe.duration / 60 }
             let megabytes = Double(bytes) / 1_000_000
             megabits = megabytes > 1 ? megabytes * 8 / (minutes * 60) * worth : 0
 
             // Too few bits for its frame size: a 2 GB "4K" film shows less than a good 1080p one, whatever it says.
             let starved = megabits > 0 && ((frame == 2160 && megabits < 8) || (frame == 1080 && megabits < 1.8))
-            height = starved ? (frame == 2160 ? 1080 : 720) : frame
+            height = starved && (frame ?? 0) <= target ? (frame == 2160 ? 1080 : 720) : frame
             let order: [Int] = target >= 2160 ? [2160, 1440, 1080, 720, 480] : (target == 720 ? [720, 480, 1080, 1440, 2160] : [1080, 720, 1440, 480, 2160])
             if let height, let i = order.firstIndex(of: height) { resolution = order.count - i } else { resolution = 0 }
 
             hdr = probe?.hdrRank(saysHDR10Plus: labels.saysHDR10Plus) ?? labels.hdr
             hdrClass = hdr >= 2 && !starved ? 1 : 0
 
+            let requiresMPV = output.requiresMPV(stream)
             if probe?.audioOnlyFile == true {
                 showsPicture = 0
             } else if let probe, read {
                 // The real Dolby Vision profile and storage, and the player that will open it.
-                showsPicture = probe.showsPicture(hardwareAV1: BestStream.hardwareAV1) ? 1 : 0
+                let av1 = BestStream.hardwareAV1
+                let shows = requiresMPV ? probe.mpvShowsPicture(hardwareAV1: av1) : probe.showsPicture(hardwareAV1: av1)
+                showsPicture = shows ? 1 : 0
             } else {
                 showsPicture = labels.showsPicture
+            }
+
+            // Prefer a confirmed HDR path. During inspection reserve a chance for a
+            // slower MP4/HLS result even when several remuxes have already arrived.
+            if output.preferNativeHDR, !requiresMPV, hdrClass == 1 {
+                if let probe, read {
+                    let av1 = BestStream.hardwareAV1
+                    let apple = output.appleFirst ? probe.appleCanPlay(hardwareAV1: av1)
+                        : probe.prefersApple(hardwareAV1: av1, languages: languages, subtitles: output.subtitleLanguages)
+                    nativeHDR = apple && (probe.hdrRank(saysHDR10Plus: false) ?? 0) >= 2 ? 1 : 0
+                } else {
+                    let ext = ((stream.filename ?? stream.playURL?.lastPathComponent ?? "") as NSString).pathExtension.lowercased()
+                    nativeHDR = hopeful && ["mp4", "mov", "m4v", "m3u8"].contains(ext) ? 1 : 0
+                }
+            } else {
+                nativeHDR = 0
             }
 
             // A "remux" with a web copy's bitrate isn't one.
@@ -251,7 +340,7 @@ enum BestStream {
             // A file that doesn't say its size counts as a usual one of its kind.
             weight = worth * (bytes > 0 ? Double(bytes) : Self.usualBytes(height: frame, source: source, episode: labels.isEpisode))
 
-            picture = [notJunk, decodable, showsPicture, hasSound, speaks, verified, resolution, hdrClass, remux]
+            picture = [notJunk, decodable, showsPicture, hasSound, speaks, verified, resolution, hdrClass, nativeHDR, remux]
             details = [languageFit, source, hdr, surround, audio, channels, Int(bytes)]
         }
 
@@ -321,9 +410,10 @@ enum BestStream {
                            options: .regularExpression) != nil
             }
             // Made for 3D glasses: on a normal screen it's two squeezed pictures side by side (or one above the other).
+            // ("SBS" alone is a TV network in South Korea and Australia.)
             func says3D(_ text: String) -> Bool {
                 text.replacingOccurrences(of: "auro[-. ]?3d", with: "", options: .regularExpression)
-                    .range(of: "(^|[^a-z0-9])(3d|(half|full|h|f)?[-. ]?sbs|(half|full)[-. ]?ou|h-?ou|h-?tab)([^a-z0-9]|$)",
+                    .range(of: "(^|[^a-z0-9])(3d|(half|full|h|f)[-. ]?sbs|(half|full)[-. ]?ou|h-?ou|h-?tab)([^a-z0-9]|$)",
                            options: .regularExpression) != nil
             }
             let junk = saysTheater(stream.text(lookingFor: saysTheater)) || says3D(stream.text(lookingFor: says3D))
@@ -424,16 +514,25 @@ enum SpokenLanguages {
         return out.isEmpty || more.firstMatch(in: text, range: whole) != nil ? [] : out
     }
 
-    /// The language of a film or show from this country ("South Korea"). Nil when it's English or not known.
+    /// Made somewhere that isn't mainly English-speaking, in a language the country alone doesn't tell (India has many).
+    static let unclear = "unclear"
+    private static let english: Set<String> = [
+        "united states", "united states of america", "usa", "us", "united kingdom", "uk", "england", "scotland", "wales",
+        "canada", "australia", "new zealand", "ireland",
+    ]
+
+    /// The language of a film or show from this country ("South Korea"). Nil when it's English or no country is given.
     static func ofCountry(_ country: String?) -> String? {
         // The first one listed is where it was made; the others often only paid for it.
-        guard let first = country?.split(separator: ",").first?.trimmingCharacters(in: .whitespaces).lowercased() else { return nil }
-        return ["south korea": "ko", "japan": "ja", "china": "zh", "hong kong": "zh", "taiwan": "zh", "thailand": "th",
+        guard let first = country?.split(separator: ",").first?.trimmingCharacters(in: .whitespaces).lowercased(),
+              !first.isEmpty, first != "n/a", !english.contains(first) else { return nil }
+        let known: [String: String] = ["south korea": "ko", "japan": "ja", "china": "zh", "hong kong": "zh", "taiwan": "zh", "thailand": "th",
                 "vietnam": "vi", "france": "fr", "germany": "de", "west germany": "de", "austria": "de", "italy": "it",
                 "spain": "es", "mexico": "es", "argentina": "es", "colombia": "es", "chile": "es", "brazil": "pt",
                 "portugal": "pt", "russia": "ru", "soviet union": "ru", "ukraine": "uk", "poland": "pl", "turkey": "tr",
                 "sweden": "sv", "denmark": "da", "norway": "no", "finland": "fi", "netherlands": "nl", "greece": "el",
-                "hungary": "hu", "czech republic": "cs", "romania": "ro", "iran": "fa", "egypt": "ar"][first]
+                "hungary": "hu", "czech republic": "cs", "romania": "ro", "iran": "fa", "egypt": "ar"]
+        return known[first] ?? unclear
     }
 }
 

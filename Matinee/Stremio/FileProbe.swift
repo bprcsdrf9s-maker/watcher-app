@@ -91,7 +91,7 @@ struct ProbedFile: Equatable, Sendable {
     /// Apple's player opens this file and shows its picture and plays its sound: an MP4 or MOV (or HLS) with
     /// video stored the way Apple draws it and sound it decodes.
     func appleCanPlay(hardwareAV1: Bool) -> Bool {
-        guard isMP4 || isHLS else { return false }
+        guard isMP4 || isHLS, video?.dvProfile != 7 else { return false }
         if let v = video {
             switch v.codec {
             case "h264", "mpeg4":
@@ -109,6 +109,15 @@ struct ProbedFile: Equatable, Sendable {
         return audio.isEmpty || audio.contains(where: \.supportedByApple)
     }
 
+    /// Whether Apple's player opens this file when the engine is chosen automatically. Ranking and playback share it.
+    /// `subtitles` are the languages to turn on, nil when they stay off.
+    func prefersApple(hardwareAV1: Bool, languages: String, subtitles: String?) -> Bool {
+        guard appleCanPlay(hardwareAV1: hardwareAV1) else { return false }
+        if appleLosesSound(languages: languages) && mpvShowsPicture(hardwareAV1: hardwareAV1) { return false }
+        guard let subtitles else { return true }
+        return appleSuitsSubtitles(languages: subtitles, hardwareAV1: hardwareAV1)
+    }
+
     /// The picture reaches the screen with the player that will play it: Apple's player when it can,
     /// otherwise mpv. Dolby Vision without an HDR10 picture under it (profile 5) can show wrong colors in mpv;
     /// Apple's player shows MP4 Dolby Vision properly. Blu-ray Dolby Vision (profile 7) always has an HDR10
@@ -121,7 +130,7 @@ struct ProbedFile: Equatable, Sendable {
     func mpvShowsPicture(hardwareAV1: Bool) -> Bool {
         guard let v = video else { return true }
         guard decodable(hardwareAV1: hardwareAV1) else { return false }
-        if v.dvProfile == 7 { return true }
+        if v.dvProfile == 7 { return v.dvCompatibility != 0 && v.transfer != .sdr }
         return !(v.dvProfile == 5 || (v.dvProfile != nil && v.dvCompatibility == 0))
     }
 
@@ -138,7 +147,10 @@ struct ProbedFile: Equatable, Sendable {
     func hdrRank(saysHDR10Plus: Bool) -> Int? {
         guard let v = video else { return nil }
         // Blu-ray Dolby Vision plays as its HDR10 picture.
-        if v.dvProfile == 7 { return saysHDR10Plus ? 4 : 3 }
+        if v.dvProfile == 7 {
+            guard v.dvCompatibility != 0, v.transfer != .sdr else { return 1 }
+            return saysHDR10Plus ? 4 : 3
+        }
         if let profile = v.dvProfile {
             let base = v.dvCompatibility ?? (profile == 5 ? 0 : 1)
             // A PQ transfer alone does not give a DV-only file an HDR10 fallback.
@@ -159,7 +171,10 @@ struct ProbedFile: Equatable, Sendable {
 
     /// The track that plays for a viewer with this audio language setting ("en,eng"): see `SoundChoice`.
     func playedAudio(languages: String) -> Audio? {
-        SoundChoice.best(audio, languages: languages).map { audio[$0] }
+        // A Dolby Vision-only MP4 needs Apple's player to show its picture: only the sound that one decodes counts.
+        let needsApple = !mpvShowsPicture(hardwareAV1: true) && appleCanPlay(hardwareAV1: true)
+        let tracks = needsApple ? audio.filter(\.supportedByApple) : audio
+        return SoundChoice.best(tracks, languages: languages).map { tracks[$0] }
     }
 
     /// The sound that will play, on `BestStream.Score.audio`'s scale. The header gives the codec and
@@ -204,7 +219,9 @@ struct ProbedFile: Equatable, Sendable {
     /// Apple's player would leave out the track that should play (TrueHD, DTS) and has only a lesser one: stereo
     /// where that one is surround, another language, or a commentary.
     func appleLosesSound(languages: String) -> Bool {
-        guard let track = playedAudio(languages: languages), !track.supportedByApple else { return false }
+        guard let wanted = SoundChoice.best(audio, languages: languages) else { return false }
+        let track = audio[wanted]
+        guard !track.supportedByApple else { return false }
         let others = audio.filter(\.supportedByApple)
         guard let best = SoundChoice.best(others, languages: languages) else { return true }
         let other = others[best]
@@ -232,7 +249,7 @@ struct ProbedFile: Equatable, Sendable {
             let base = v.dvCompatibility ?? (v.dvProfile == 5 ? 0 : 1)
             if v.dvProfile != nil && v.dvProfile != 7 && showsPicture(hardwareAV1: hardwareAV1) {
                 out.append("Dolby Vision")
-            } else if v.transfer == .pq || (v.dvProfile != nil && [1, 6].contains(base)) {
+            } else if (hdrRank(saysHDR10Plus: false) ?? 0) >= 3 && (v.transfer == .pq || (v.dvProfile != nil && [1, 6].contains(base))) {
                 // A Dolby Vision file whose Dolby Vision part won't be used here still has its HDR10 picture.
                 out.append(text.contains("hdr10+") || text.contains("hdr10plus") ? "HDR10+" : "HDR10")
             } else if v.transfer == .hlg || base == 4 {

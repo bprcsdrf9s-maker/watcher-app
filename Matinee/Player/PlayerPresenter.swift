@@ -42,6 +42,11 @@ struct PlaybackRequest {
     /// What the file really contains, when it was opened before playing (see `StreamProber`).
     var probe: ProbedFile? = nil
 
+    /// Let live and adaptive players keep the audio aligned with their rendition.
+    var chooseFileAudio: Bool {
+        !isLive && probe?.isHLS != true && !["m3u8", "mpd"].contains(url.pathExtension.lowercased())
+    }
+
     /// Key for the on-device resume point.
     var resumeKey: String { videoId ?? localKey ?? "file:" + url.lastPathComponent }
 
@@ -54,14 +59,9 @@ struct PlaybackRequest {
         let wantsSubtitles = subtitleLoader != nil && !isLive && UserDefaults.standard.bool(forKey: Pref.autoSubtitles)
         // The file was opened: its real container, video storage and sound decide, not its name.
         if let probe {
-            let av1 = BestStream.hardwareAV1
-            guard probe.appleCanPlay(hardwareAV1: av1) else { return .mpv }
-            // A stereo AAC fallback in an MP4 does not make its main TrueHD/DTS track
-            // decodable by the Apple engine. Preserve the picture when only Apple can show it.
-            if probe.appleLosesSound(languages: BestStream.audioLanguages),
-               probe.mpvShowsPicture(hardwareAV1: av1) { return .mpv }
-            let languages = UserDefaults.standard.string(forKey: Pref.subtitleLanguages) ?? ""
-            return !wantsSubtitles || probe.appleSuitsSubtitles(languages: languages, hardwareAV1: av1) ? .apple : .mpv
+            let languages = UserDefaults.standard.string(forKey: Pref.subtitleLanguages) ?? "en,eng"
+            return probe.prefersApple(hardwareAV1: BestStream.hardwareAV1, languages: BestStream.audioLanguages,
+                                      subtitles: wantsSubtitles ? languages : nil) ? .apple : .mpv
         }
         let name = (filenameHint ?? url.lastPathComponent).lowercased()
         let ext = (name as NSString).pathExtension
@@ -88,8 +88,10 @@ enum AppleCantShow {
         (request.filenameHint ?? request.url.absoluteString).lowercased()
     }
 
+    static var known: Set<String> { Set(UserDefaults.standard.stringArray(forKey: key) ?? []) }
+
     static func contains(_ request: PlaybackRequest) -> Bool {
-        (UserDefaults.standard.stringArray(forKey: key) ?? []).contains(name(request))
+        known.contains(name(request))
     }
 
     static func remember(_ request: PlaybackRequest) {
@@ -122,11 +124,15 @@ enum AppleSubtitles {
 
 /// The sound Apple's player starts with: by the audio language setting and `SoundChoice`, like the Universal
 /// Engine. (By itself it goes by the device's language and the file's "default" mark.)
+@MainActor
 enum AppleSound {
     @discardableResult
-    static func turnOn(for item: AVPlayerItem) async -> AVMediaSelectionGroup? {
+    static func turnOn(for item: AVPlayerItem, chooseFileAudio: Bool) async -> AVMediaSelectionGroup? {
         guard let group = try? await item.asset.loadMediaSelectionGroup(for: .audible) else { return nil }
-        guard group.options.count > 1 else { return group }
+        let options = group.options.filter { $0.isPlayable }
+        let initial = item.currentMediaSelection.selectedMediaOption(in: group)
+        guard chooseFileAudio, options.count > 1,
+              initial?.hasMediaCharacteristic(.describesVideoForAccessibility) != true else { return group }
         // Each track's codec, language and channel count (none for a playlist).
         var tracks: [(codec: FourCharCode, language: String?, channels: Int)] = []
         for track in (try? await item.asset.loadTracks(withMediaType: .audio)) ?? [] {
@@ -136,19 +142,26 @@ enum AppleSound {
                 tracks.append((format.mediaSubType.rawValue, LanguageCode.canonical(language), channels))
             }
         }
-        let sounds = group.options.map { option -> ProbedFile.Audio in
-            let codec = option.mediaSubTypes.first?.uint32Value ?? 0
+        let sounds = options.map { option -> ProbedFile.Audio in
+            // Several subtypes can be adaptive renditions of one option.
+            guard option.mediaSubTypes.count == 1, let codec = option.mediaSubTypes.first?.uint32Value else {
+                return ProbedFile.Audio(codec: "", channels: 0, profile: nil)
+            }
             let language = option.extendedLanguageTag ?? option.locale?.identifier
             let same = tracks.filter { $0.codec == codec && $0.language == LanguageCode.canonical(language) }
-            return ProbedFile.Audio(codec: name(codec), channels: same.map(\.channels).max() ?? 0, profile: nil, language: language,
-                                    title: option.displayName, isDefault: option == group.defaultOption,
+            // Two tracks may have the same language and codec. Their order is not an identifier.
+            let counts = Set(same.map(\.channels))
+            let channels = counts.count == 1 ? counts.first ?? 0 : 0
+            return ProbedFile.Audio(codec: name(codec), channels: channels, profile: nil, language: language,
+                                    title: option.displayName, isDefault: option == (initial ?? group.defaultOption),
                                     isExtra: option.hasMediaCharacteristic(.describesVideoForAccessibility)
                                         || option.hasMediaCharacteristic(.isAuxiliaryContent))
         }
-        let setting = UserDefaults.standard.string(forKey: Pref.audioLanguages) ?? ""
-        if let best = SoundChoice.best(sounds, languages: setting),
-           item.currentMediaSelection.selectedMediaOption(in: group) != group.options[best] {
-            item.select(group.options[best], in: group)
+        // Leave adaptive choices and late track changes to the player or the viewer.
+        if !Task.isCancelled, sounds.allSatisfy({ !$0.codec.isEmpty }),
+           let best = SoundChoice.best(sounds, languages: BestStream.audioLanguages),
+           item.currentMediaSelection.selectedMediaOption(in: group) == initial, initial != options[best] {
+            item.select(options[best], in: group)
         }
         return group
     }
@@ -160,7 +173,9 @@ enum AppleSound {
         case kAudioFormatAppleLossless: return "alac"
         case kAudioFormatFLAC: return "flac"
         case kAudioFormatLinearPCM: return "pcm_s16le"
-        default: return "aac"
+        case kAudioFormatMPEG4AAC, kAudioFormatMPEG4AAC_HE, kAudioFormatMPEG4AAC_HE_V2: return "aac"
+        case kAudioFormatMPEGLayer3: return "mp3"
+        default: return ""
         }
     }
 }
@@ -330,10 +345,11 @@ final class PlaybackSession {
     func addLateBackups(_ ranked: [PlaybackRequest]) {
         guard !finished, !recovering else { return }
         var seenURLs: Set<URL> = [request.url]
-        var seenFiles = Set([request.filenameHint?.lowercased()].compactMap { $0 })
+        var seenFiles = Set([BestStream.releaseName(request.filenameHint)].compactMap { $0 })
         var merged: [PlaybackRequest] = []
         for item in ranked + backups where item.edition == request.edition {
-            let file = item.filenameHint?.lowercased()
+            if merged.count >= 3 { break }
+            let file = BestStream.releaseName(item.filenameHint)
             guard !seenURLs.contains(item.url), !(file.map { seenFiles.contains($0) } ?? false),
                   !BadStreams.isBad(item.url) else { continue }
             seenURLs.insert(item.url)
@@ -1347,10 +1363,11 @@ final class ApplePlayerViewController: ApplePlayerBase {
             didStart = true
             checkPictureSupport(item)
             #if os(iOS)
-            playback.loadTracks()
+            playback.loadTracks(chooseFileAudio: session.request.chooseFileAudio)
             #else
+            let chooseFileAudio = session.request.chooseFileAudio
             Task {
-                await AppleSound.turnOn(for: item)
+                await AppleSound.turnOn(for: item, chooseFileAudio: chooseFileAudio)
                 await AppleSubtitles.turnOn(for: item)
             }
             #endif
@@ -1844,7 +1861,7 @@ enum UpNext {
             guard !Task.isCancelled else { return }
             if streams.started && streams.allLoaded { break }
             if step >= 5 && step % 5 == 0, !live {
-                ProbeCache.shared.start(contenders(target, streams: streams, count: 4))
+                ProbeCache.shared.start(contenders(target, streams: streams, count: 3), reserve: 1)
             }
             // The leading files are being opened meanwhile. One that is still opening holds an early start back.
             if step >= 15 && step % 5 == 0,
@@ -1867,17 +1884,9 @@ enum UpNext {
     /// contain. Different files only (the same release from two addons is the same file).
     static func contenders(_ target: StreamTarget, streams: StreamsModel, count: Int, matching cut: Edition? = nil) -> [StreamItem] {
         let probes = ProbeCache.shared
-        // A file not opened yet counts as what it says it is, so a better one from a slower addon is opened too.
-        // One that didn't answer goes behind the ones that did.
-        var out: [StreamItem] = []
-        for stream in BestStream.ranked(streams.candidates(matching: cut), probe: { probes.file(for: $0) },
-                                        unread: { !probes.isChecked($0) }) {
-            guard out.count < count else { break }
-            let file = stream.filename?.lowercased()
-            if out.contains(where: { $0.playURL == stream.playURL || (file != nil && $0.filename?.lowercased() == file) }) { continue }
-            out.append(stream)
-        }
-        return out
+        let ranked = BestStream.ranked(streams.candidates(matching: cut),
+                                       probe: { probes.file(for: $0) }, unread: { !probes.isChecked($0) })
+        return BestStream.distinct(ranked, count: count)
     }
 
     /// Opens the leading files and waits (up to `seconds`) so the pick goes by what they really contain.
@@ -1887,19 +1896,33 @@ enum UpNext {
     /// `patience` is extra time for the leading file alone, when it's still being opened and would look clearly
     /// better than the best one read so far (4K against 1080p).
     static func checkFiles(_ target: StreamTarget, streams: StreamsModel, upTo seconds: TimeInterval,
-                           count: Int = 4, patience: TimeInterval = 0, matching cut: Edition? = nil) async {
+                           count: Int = 4, matching cut: Edition? = nil, patience: TimeInterval = 0) async {
         guard !target.meta.isLive else { return }
         let probes = ProbeCache.shared
         let deadline = Date().addingTimeInterval(seconds)
-        for _ in 0..<3 {
+        var requested = Set<UUID>()
+        // Re-rank when a header or a provider returns. Waiting for the entire first
+        // batch can consume the deadline before a later 4K match even starts.
+        while Date() < deadline, !Task.isCancelled {
             let leaders = contenders(target, streams: streams, count: count, matching: cut)
-            guard leaders.contains(where: { !probes.isChecked($0) }), !Task.isCancelled else { return }
-            guard Date() < deadline else { break }
-            await probes.check(leaders, upTo: deadline.timeIntervalSinceNow)
+            let unread = leaders.filter { !probes.isChecked($0) }
+            guard !unread.isEmpty else { return }
+            let budget = max(0, 3 * count - requested.count)
+            let fresh = unread.filter { !requested.contains($0.id) }.prefix(budget)
+            requested.formUnion(fresh.map(\.id))
+            guard unread.contains(where: { requested.contains($0.id) }) else { break }
+            let revision = probes.revision, replies = streams.responseCount
+            probes.start(Array(fresh))
+            while Date() < deadline, probes.revision == revision, streams.responseCount == replies {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            }
         }
+        guard patience > 0, !Task.isCancelled else { return }
         let leaders = contenders(target, streams: streams, count: count, matching: cut)
-        guard patience > 0, !Task.isCancelled, let first = leaders.first, !probes.isChecked(first) else { return }
-        if let known = leaders.first(where: { probes.file(for: $0) != nil }),
+        guard let first = leaders.first, !probes.isChecked(first) else { return }
+        // Compare with the actual verified fallback, even if it fell out of the shortlist.
+        let checked = streams.candidates(matching: cut).filter { probes.file(for: $0)?.heightClass != nil }
+        if let known = BestStream.pick(checked, probe: { probes.file(for: $0) }),
            !BestStream.clearlyBetter(first, than: known, probe: { probes.file(for: $0) }) { return }
         await probes.check([first], upTo: patience)
     }
@@ -1916,13 +1939,10 @@ enum UpNext {
         let probes = ProbeCache.shared
         // A file that was opened and found dead, or a debrid "not cached yet" clip, is never chosen.
         // Only the version picked for this title (Theatrical, Unrated…) when it comes in more than one.
-        var candidates = streams.candidates(matching: cut)
+        let ranked = BestStream.ranked(streams.candidates(matching: cut), probe: { probes.file(for: $0) })
         var choices: [PlaybackRequest] = []
-        while choices.count < 4, let stream = BestStream.pick(candidates, probe: { probes.file(for: $0) }),
-              let url = stream.playURL {
-            // Backups are different files: the same release from another addon fails the same way.
-            let file = stream.filename?.lowercased()
-            candidates.removeAll { $0.playURL == url || (file != nil && $0.filename?.lowercased() == file) }
+        for stream in BestStream.distinct(ranked, count: 4) {
+            guard let url = stream.playURL else { continue }
             choices.append(PlaybackRequest(url: url, headers: stream.requestHeaders,
                 title: target.meta.name, subtitle: target.subtitle, filenameHint: stream.filename,
                 startAt: position, seed: live ? nil : LibrarySeed(target.meta), videoId: videoId,

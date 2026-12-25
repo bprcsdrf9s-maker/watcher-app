@@ -581,11 +581,11 @@ struct StreamItem: Decodable, Identifiable, Hashable {
     let requestHeaders: [String: String]
     /// The name of the movie it was looked up for, or of the show and its episode.
     var lookedUpFor: [String] = []
-    /// The film's or show's own language, when it isn't English ("ko" for Parasite).
+    var sourceVideoId: String? = nil
+    /// A possible original language inferred from the title's country, when known.
     var originalLanguage: String? = nil
     /// How long the movie or episode runs, when its title page says.
     var minutes: Double? = nil
-    var sourceVideoId: String? = nil
 
     struct Hints: Decodable {
         let filename: String?
@@ -631,6 +631,18 @@ struct StreamItem: Decodable, Identifiable, Hashable {
                 with: " ", options: .regularExpression)
         }
         return text
+    }
+
+    /// A link with different request headers may resolve to a different response.
+    struct RequestKey: Hashable {
+        let url: URL
+        let headers: [String: String]
+
+        init?(_ stream: StreamItem) {
+            guard let url = stream.playURL else { return nil }
+            self.url = url
+            headers = stream.requestHeaders
+        }
     }
 
     var isPlayableInApp: Bool { url != nil }

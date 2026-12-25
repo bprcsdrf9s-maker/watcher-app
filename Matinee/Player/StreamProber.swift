@@ -170,19 +170,12 @@ enum StreamProber {
 final class ProbeCache {
     static let shared = ProbeCache()
 
-    /// A single URL may require different headers for different providers.
-    private struct RequestKey: Hashable {
-        let url: URL
-        let headers: [String: String]
-        init?(_ stream: StreamItem) {
-            guard let url = stream.playURL else { return nil }
-            self.url = url
-            headers = stream.requestHeaders
-        }
-    }
+    private typealias RequestKey = StreamItem.RequestKey
     private var outcomes: [RequestKey: (result: ProbeOutcome, at: Date)] = [:]
     private var running: [RequestKey: Task<ProbeOutcome, Never>] = [:]
-    private let gate = DispatchSemaphore(value: 4)
+    private static let capacity = 4
+    private let gate = DispatchSemaphore(value: ProbeCache.capacity)
+    private(set) var revision = 0
     private let queue = DispatchQueue(label: "watcher.probe", qos: .userInitiated, attributes: .concurrent)
 
     private func outcome(_ key: RequestKey) -> ProbeOutcome? {
@@ -233,9 +226,12 @@ final class ProbeCache {
     }
 
     /// Starts reading the files not read yet (no waiting).
-    func start(_ streams: [StreamItem], timeout: TimeInterval = 6) {
+    func start(_ streams: [StreamItem], timeout: TimeInterval = 6, reserve: Int = 0) {
         for stream in streams {
             guard let key = RequestKey(stream), outcome(key) == nil, running[key] == nil else { continue }
+            // Keep a slot free while providers are still arriving. Never queue a
+            // speculative read ahead of a better file from a different provider.
+            if reserve > 0 && running.count >= Self.capacity - reserve { return }
             let url = key.url, headers = key.headers
             let gate = gate, queue = queue
             running[key] = Task { [weak self] in
@@ -249,6 +245,7 @@ final class ProbeCache {
                 }
                 self?.outcomes[key] = (outcome, Date())
                 self?.running[key] = nil
+                self?.revision &+= 1
                 return outcome
             }
         }
@@ -282,11 +279,15 @@ final class TitleQuality {
     /// The same video can pick a 4K file on Wi-Fi and a 1080p one on cellular data.
     func key(_ target: StreamTarget, addons: [AddonDescriptor]) -> String {
         // The version picked for the title is part of the key: Unrated and Theatrical can be different files.
-        MediaRules.badgeKey(type: target.meta.type, videoID: target.videoId,
-                            height: BestStream.targetHeight,
-                            providers: addons.map(\.transportUrl) + [target.meta.id] + target.streamVideoIds
-                                + ["edition:" + (EditionChoice.shared.picked(for: target.meta.id)?.rawValue ?? ""),
-                                   "audio:" + BestStream.audioLanguages])
+        var parts = addons.map(\.transportUrl) + [target.meta.id] + target.streamVideoIds
+        let output = BestStream.Output.current
+        parts.append("edition:" + (EditionChoice.shared.picked(for: target.meta.id)?.rawValue ?? ""))
+        parts.append("audio:" + BestStream.audioLanguages)
+        parts.append("engine:" + Pref.currentEngine.rawValue)
+        parts.append("subs:" + (output.subtitleLanguages ?? "off"))
+        parts.append("nativeHDR:" + String(output.preferNativeHDR))
+        return MediaRules.badgeKey(type: target.meta.type, videoID: target.videoId,
+                                   height: BestStream.targetHeight, providers: parts)
     }
 
     /// Badges already worked out for this video (this session or the last few days), without looking anything up.
@@ -342,8 +343,10 @@ final class TitleQuality {
                     + "leaders=\(states.joined(separator: ",")) \(String(format: "%.1f", Date().timeIntervalSince(began)))s "
                     + "-> \(found?.joined(separator: ",") ?? "none")")
             }
-            // The two leading files (a dead or not-yet-ready first one falls to the next), as Play would.
-            await UpNext.checkFiles(target, streams: streams, upTo: 12, count: 2)
+            // On unrestricted connections use the same shortlist as Play.
+            let network = NetworkStatus.shared
+            let count = network.isCellular || network.isConstrained ? 2 : 4
+            await UpNext.checkFiles(target, streams: streams, upTo: 12, count: count)
             if let found = readBest() { note("first", found); return found }
             note("first", nil)
             // Debrid services can take a while to hand over a file the first time: one longer try.
