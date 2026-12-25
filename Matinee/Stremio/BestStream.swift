@@ -16,8 +16,9 @@ import UIKit
 /// Rank clean copies first, then decoder support and picture compatibility, then sound in a language the
 /// viewer (or the film itself) speaks. Within that group, prefer files that were checked. Next compare target
 /// resolution, then HDR or not, then a disc remux before anything else (it carries several times a web
-/// release's bitrate), then the file size in 25% steps (a bitrate stand-in, counting that HEVC and AV1 need
-/// fewer bits), then the source, the HDR format, sound and channels, then exact size.
+/// release's bitrate), then the file size (a bitrate stand-in, counting that HEVC and AV1 need fewer bits). Files
+/// within a fifth of the largest count as the same size: the source, the HDR format, sound and channels decide
+/// between those, then exact size.
 /// Preserve provider order for ties.
 enum BestStream {
     /// A12-era Apple TVs and older iPhones/iPads decode AV1 in software, which stutters at 4K.
@@ -36,13 +37,23 @@ enum BestStream {
                        unread: ((StreamItem) -> Bool)? = nil) -> [StreamItem] {
         let target = targetHeight, languages = audioLanguages
         let scored = streams.enumerated().map { index, stream in
-            (index, stream, Score(stream, target: target, probe: probe(stream), languages: languages,
-                                  hopeful: unread?(stream) ?? false))
+            (index: index, stream: stream, score: Score(stream, target: target, probe: probe(stream), languages: languages,
+                                                        hopeful: unread?(stream) ?? false))
         }
-        return scored.sorted { a, b in
-            if a.2 != b.2 { return b.2 < a.2 }
-            return a.0 < b.0 // earlier in the addon's list wins a full tie
-        }.map(\.1)
+        var out: [StreamItem] = []
+        let kinds = Dictionary(grouping: scored, by: \.score.picture)
+        for kind in kinds.keys.sorted(by: { $1.lexicographicallyPrecedes($0) }) {
+            var rest = kinds[kind, default: []].sorted { ($0.score.weight, $1.index) > ($1.score.weight, $0.index) }[...]
+            while let largest = rest.first?.score.weight {
+                let alike = rest.prefix { $0.score.weight >= largest * 0.8 }
+                out += alike.sorted { a, b in
+                    // Earlier in the addon's list wins a full tie.
+                    a.score.details == b.score.details ? a.index < b.index : b.score.details.lexicographicallyPrecedes(a.score.details)
+                }.map(\.stream)
+                rest = rest.dropFirst(alike.count)
+            }
+        }
+        return out
     }
 
     /// Whether `a` shows a clearly better picture than `b` by what's known of each: a higher resolution, HDR against
@@ -124,7 +135,7 @@ enum BestStream {
         #endif
     }
 
-    struct Score: Comparable {
+    struct Score {
         let notJunk: Int
         let decodable: Int
         let showsPicture: Int
@@ -139,8 +150,8 @@ enum BestStream {
         let hdrClass: Int
         /// 1 for an untouched copy of the disc.
         let remux: Int
-        /// The size in 25% steps: files this close count as the same bitrate, so the source and the sound decide.
-        let sizeStep: Int
+        /// The size in bytes, as H.264 (HEVC counts for more); a usual one when the size isn't known.
+        let weight: Double
         let source: Int
         let hdr: Int
         /// 1 for 5.1 and up.
@@ -151,17 +162,10 @@ enum BestStream {
         /// The bitrate, as H.264 megabits a second (HEVC counts for more); 0 when no size is known.
         let megabits: Double
 
-        private var tuple: [Int] {
-            let playable: [Int] = [notJunk, decodable, showsPicture, speaks, verified]
-            let picture: [Int] = [resolution, hdrClass, remux, sizeStep, source, hdr]
-            let sound: [Int] = [surround, audio, channels]
-            return playable + picture + sound + [Int(bytes)]
-        }
-
-        static func < (a: Score, b: Score) -> Bool {
-            for (x, y) in zip(a.tuple, b.tuple) where x != y { return x < y }
-            return false
-        }
+        /// What comes before the size.
+        let picture: [Int]
+        /// What decides between files of about the same size.
+        let details: [Int]
 
         init(_ stream: StreamItem, target: Int, probe: ProbedFile? = nil, languages: String = "en,eng", hopeful: Bool = false) {
             let labels = Labels.of(stream)
@@ -229,8 +233,10 @@ enum BestStream {
             surround = channels >= 2 || (channels == 0 && [5, 6, 8, 9, 10].contains(audio)) ? 1 : 0
 
             // A file that doesn't say its size counts as a usual one of its kind.
-            let weight = bytes > 0 ? Double(bytes) : Self.usualBytes(height: frame, source: source, episode: labels.isEpisode)
-            sizeStep = weight > 0 ? Int((log(weight * worth) / log(1.25)).rounded(.down)) : 0
+            weight = worth * (bytes > 0 ? Double(bytes) : Self.usualBytes(height: frame, source: source, episode: labels.isEpisode))
+
+            picture = [notJunk, decodable, showsPicture, speaks, verified, resolution, hdrClass, remux]
+            details = [source, hdr, surround, audio, channels, Int(bytes)]
         }
 
         private static func usualBytes(height: Int?, source: Int, episode: Bool) -> Double {
