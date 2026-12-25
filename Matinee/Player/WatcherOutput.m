@@ -165,7 +165,8 @@ static CVPixelBufferRef new_buffer(WatcherOutput *output, int width, int height,
 static CVPixelBufferRef copy_to_buffer(WatcherOutput *output, const struct AVFrame *frame, bool full_range) {
     const char *name = av_get_pix_fmt_name(frame->format);
     if (!name || frame->width < 16 || frame->height < 16) return NULL;
-    bool deep = strstr(name, "p01") || strstr(name, "10") || strstr(name, "12") || strstr(name, "16");
+    // "yuv420p10le", "p010le" and the like; "nv12" and "yuv420p" have 8 bits.
+    bool deep = strstr(name, "p10") || strstr(name, "p12") || strstr(name, "p16") || strstr(name, "p01");
     OSType format = deep
         ? (full_range ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
         : (full_range ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
