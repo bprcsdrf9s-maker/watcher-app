@@ -41,6 +41,16 @@ struct PlaybackRequest {
     var localKey: String? = nil
     /// What the file really contains, when it was opened before playing (see `StreamProber`).
     var probe: ProbedFile? = nil
+    /// The stream it is, what that was looked up for and all that was found, to compare it with others while it plays.
+    var stream: StreamItem? = nil
+    var target: StreamTarget? = nil
+    var streams: StreamsModel? = nil
+    /// Picked by Watcher, not by hand: a clearly better one may take over.
+    var isAutomatic = false
+    /// It took over from another stream of the same video. That happens by itself once.
+    var isUpgrade = false
+    /// Streams of this video that already failed: never the better one.
+    var failed: [StreamItem] = []
 
     /// Let live and adaptive players keep the audio aligned with their rendition.
     var chooseFileAudio: Bool {
@@ -234,6 +244,8 @@ final class PlaybackSession {
     /// Closed (✕ or a swipe) to watch the credits: stays hidden for the rest of this movie.
     private(set) var moreLikeThisDismissed = false
     func dismissMoreLikeThis() { moreLikeThisDismissed = true }
+    /// The credits, the next episode or the titles after the movie are showing.
+    var isEnding: Bool { inCredits || upNext.visible || showcaseInPlayer || wantsPostPlay }
     /// Whether the player should show its "More Like This" button right now.
     var showsMoreLikeThisButton: Bool { isMovie && !finished && !moreLikeThisDismissed && !showcaseInPlayer && inCredits }
     /// Closing the player now goes to the More Like This screen: during the credits (unless the button was
@@ -441,7 +453,27 @@ final class PlaybackSession {
         replacement.startAt = request.isLive ? 0 : (established ? position : request.startAt)
         replacement.alternatives = Array(pool.dropFirst())
         replacement.launchID = request.launchID
+        replacement.failed = request.failed + [request.stream].compactMap { $0 }
+        if request.isUpgrade { replacement.isAutomatic = false }
         launch(replacement)
+    }
+
+    /// A better stream has taken over from this one, in the same player.
+    func replaced() {
+        recovering = true
+        nextLookup?.cancel()
+        connectionCheck?.cancel()
+        upNext.hide()
+    }
+
+    /// Closes the player and opens this stream at the same spot, when the change can't be made while it plays.
+    func reopen(with other: PlaybackRequest) -> Bool {
+        guard !finished, !recovering, let launch = onPlayNext else { return false }
+        replaced()
+        var other = other
+        other.startAt = established ? position : request.startAt
+        launch(other)
+        return true
     }
 
     private var nextLookup: Task<Void, Never>?
@@ -565,6 +597,9 @@ final class PlaybackSession {
 
     /// The intro found by the theme-music detector, timed to this exact file.
     private(set) var detectedIntro: SkipSegment?
+    /// What the player is really showing, and whether there's anything better.
+    private(set) lazy var check = StreamCheck(session: self)
+
     func setDetectedIntro(_ segment: SkipSegment) { detectedIntro = segment }
 
     /// Movies: the credits chapter in the file, if it has one (its other chapters aren't skipped in a movie).
@@ -798,17 +833,18 @@ final class PlayerPresenter {
 
     func play(_ request: PlaybackRequest, engine: PlayerEngine? = nil) {
         let session = begin(request)
-        let choice = engine ?? Pref.currentEngine
-        let useMPV: Bool
-        switch choice {
-        case .mpv: useMPV = true
-        case .apple: useMPV = false
-        case .automatic: useMPV = request.automaticEngine == .mpv
-        }
-        if useMPV {
+        if Self.usesMPV(request, engine: engine) {
             presentMPV(session, startAt: request.startAt, notice: nil)
         } else {
             presentApple(session)
+        }
+    }
+
+    private static func usesMPV(_ request: PlaybackRequest, engine: PlayerEngine? = nil) -> Bool {
+        switch engine ?? Pref.currentEngine {
+        case .mpv: return true
+        case .apple: return false
+        case .automatic: return request.automaticEngine == .mpv
         }
     }
 
@@ -822,6 +858,13 @@ final class PlayerPresenter {
         if let session { session.finish() }
         let session = PlaybackSession(request: request, model: model)
         self.session = session
+        connect(session)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        watchForBetter(session)
+        return session
+    }
+
+    private func connect(_ session: PlaybackSession) {
         session.onPlayNext = { [weak self, weak session] next in
             guard let self, let session, self.session === session, !session.finished else { return }
             // The next episode keeps saving to the same account as this one.
@@ -834,8 +877,119 @@ final class PlayerPresenter {
             self.pendingNext = next
             if let close = session.requestClose { close() } else { self.pendingNext = nil; self.play(next) }
         }
-        try? AVAudioSession.sharedInstance().setActive(true)
-        return session
+    }
+
+    // MARK: A better stream
+
+    private var betterWatch: Task<Void, Never>?
+    private var changing = false
+
+    /// Goes on with another stream of the same video. Without a stop when both can play in the Universal Engine
+    /// (or it takes over from Apple's on iPhone and iPad); asked for by hand it otherwise closes and opens again.
+    func change(_ session: PlaybackSession, to request: PlaybackRequest, byHand: Bool) async -> Bool {
+        guard self.session === session, !session.finished, !session.recovering, !changing else { return false }
+        guard Self.usesMPV(request), let old = screen as? any HandsOver, old.session === session, !old.isElsewhere else {
+            return byHand && session.reopen(with: request)
+        }
+        changing = true
+        defer { changing = false }
+        // What's playing goes on while the other one loads, also when it was paused to look.
+        if byHand, !old.isSteady, !old.isStarved { old.carryOn() }
+        let label = request.stream.map { BetterStream.label($0, file: request.probe) } ?? ""
+        return await StreamSwitch(from: old, to: request, byHand: byHand, model: model).run { [weak self] next, screen in
+            guard let self else { return }
+            if let intro = session.detectedIntro { next.setDetectedIntro(intro) }
+            old.retire(for: screen)
+            session.replaced()
+            session.requestClose = nil
+            session.showShowcase = nil
+            session.creditsWindowEnded = nil
+            session.finish()
+            self.session = next
+            self.screen = screen
+            self.connect(next)
+            screen.onClose = { [weak self] in self?.end(next) }
+            screen.goLive(notice: label.isEmpty ? "Switched to a better stream" : "Switched to \(label)")
+        }
+    }
+
+    /// While a stream Watcher picked plays: add-ons that answer late, or have the file ready a few minutes later, may
+    /// have a clearly better one. It takes over at the same spot, once per video.
+    private func watchForBetter(_ session: PlaybackSession) {
+        betterWatch?.cancel()
+        let request = session.request
+        guard request.isAutomatic, !request.isUpgrade, !request.isLive, !request.url.isFileURL,
+              let target = request.target, let current = request.stream, let model else { return }
+        betterWatch = Task { [weak self, weak session] in
+            var tried = request.failed
+            /// Nil when it's over: changed, closed or not wanted.
+            func look(in streams: StreamsModel, upTo seconds: Double) async -> Bool? {
+                guard Self.mayChange else { return true }
+                await UpNext.checkFiles(target, streams: streams, upTo: seconds, matching: request.edition)
+                await ProbeCache.shared.check([current], upTo: 6)
+                guard let self, let session, self.session === session, !Task.isCancelled else { return nil }
+                return await self.changeIfBetter(session, streams: streams, model: model, tried: &tried) ? nil : true
+            }
+            if let streams = request.streams {
+                var seen = -1, read = -1
+                for _ in 0..<45 {
+                    try? await Task.sleep(for: .seconds(2))
+                    guard !Task.isCancelled else { return }
+                    if streams.responseCount != seen || ProbeCache.shared.revision != read {
+                        seen = streams.responseCount
+                        guard await look(in: streams, upTo: 6) != nil else { return }
+                        read = ProbeCache.shared.revision
+                    } else if streams.allLoaded { break }
+                }
+            }
+            // A few minutes on: files that a service was still fetching, and add-ons that failed the first time.
+            try? await Task.sleep(for: .seconds(150))
+            guard !Task.isCancelled, Self.mayChange,
+                  !BestStream.isTop(current, target: BestStream.targetHeight, probe: StreamFinder.probe(for: request)(current)) else { return }
+            let fresh = StreamsModel()
+            await fresh.load(addons: model.addons, for: target)
+            _ = await look(in: fresh, upTo: 10)
+        }
+    }
+
+    /// Never on cellular data or in Low Data Mode, where a second download costs the viewer, or on a hot device.
+    private static var mayChange: Bool {
+        UserDefaults.standard.bool(forKey: Pref.upgrade) && !Pref.manual && Pref.currentEngine != .apple
+            && !NetworkStatus.shared.isCellular && !NetworkStatus.shared.isConstrained
+            && ![.serious, .critical].contains(ProcessInfo.processInfo.thermalState)
+    }
+
+    private func changeIfBetter(_ session: PlaybackSession, streams: StreamsModel, model: AppModel,
+                                tried: inout [StreamItem]) async -> Bool {
+        while tried.count < session.request.failed.count + 2 {
+            let before = tried
+            guard session.duration > 0 || session.position == session.request.startAt else { return false }
+            // The length is known a moment after the video starts.
+            for _ in 0..<20 where session.duration <= 0 { try? await Task.sleep(for: .milliseconds(500)) }
+            guard let better = StreamFinder.better(than: session.request, in: streams, where: { stream, file in
+                !before.contains { BetterStream.isSame($0, stream) } && BetterStream.isTimedAlike(file.duration, session.duration)
+                    && StreamFinder.replacement(for: session.request, with: stream, model: model).map { Self.usesMPV($0) } == true
+            }), let request = StreamFinder.replacement(for: session.request, with: better, model: model),
+                let file = request.probe else { return false }
+            // The right moment: playing undisturbed, with enough loaded to share the connection.
+            var ready = false
+            for _ in 0..<150 {
+                guard !Task.isCancelled, self.session === session, !session.finished, !session.recovering,
+                      let old = screen as? any HandsOver else { return false }
+                guard BetterStream.isWorthIt(position: session.position, duration: session.duration) else { return false }
+                if Self.mayChange, !changing, old.isSteady, !old.isInUse, await old.hasPlenty() {
+                    let tracks = await old.tracksOn()
+                    ready = !tracks.isAside && BetterStream.keepsTracks(file, audio: tracks.audio,
+                                                                        subtitles: tracks.subtitles ? tracks.subtitleLanguage : nil,
+                                                                        addonSubtitles: request.subtitleLoader != nil)
+                    break
+                }
+                try? await Task.sleep(for: .seconds(2))
+            }
+            tried.append(better)
+            if ready, await change(session, to: request, byHand: false) { return true }
+        }
+        return false
     }
 
     #if os(iOS)
@@ -1000,6 +1154,8 @@ final class PlayerPresenter {
         session.finish()
         guard self.session === session else { return }
         self.session = nil
+        betterWatch?.cancel()
+        betterWatch = nil
         stopScopedAccess()
         PlaybackActivity.shared.playing = false
         let owner = playbackID
@@ -1143,6 +1299,7 @@ final class ApplePlayerViewController: ApplePlayerBase {
     private lazy var previews = ScrubPreviews(url: session.request.url, headers: session.request.headers,
                                               enabled: !session.request.isLive)
     private var controlsView: UIView?
+    private var controlsShown = true
     /// More Like This over the player, with the credits in a small window.
     private lazy var showcase = InPlayerShowcase(player: self, video: videoView, session: session) { [weak self] in
         [self?.controlsView].compactMap { $0 }
@@ -1235,7 +1392,17 @@ final class ApplePlayerViewController: ApplePlayerBase {
             )
         )
         #endif
-        session.requestClose = { [weak self] in self?.dismiss(animated: true) }
+        session.requestClose = { [weak self] in
+            guard let self else { return }
+            // From below, so the Stream Check over it goes too.
+            if let presenter = self.presentingViewController { presenter.dismiss(animated: true) } else { self.dismiss(animated: true) }
+        }
+        session.check.readFacts = { [weak self] in await self?.facts() }
+        #if os(tvOS)
+        transportBarCustomMenuItems = [
+            UIAction(title: "Stream Check", image: UIImage(systemName: "checkmark.seal")) { [weak self] _ in self?.showCheck() },
+        ]
+        #endif
         session.isPlayingFine = { [weak self] in
             guard let self, let player = self.player else { return false }
             return self.didStart && player.timeControlStatus == .playing
@@ -1300,7 +1467,9 @@ final class ApplePlayerViewController: ApplePlayerBase {
             onPictureInPicture: { [weak self] in self?.pip?.startPictureInPicture() },
             previews: previews,
             canAirPlay: true,
-            keyEvents: keyEvents
+            keyEvents: keyEvents,
+            check: session.check,
+            onControls: { [weak self] shown in self?.controlsShown = shown }
         )
         let host = UIHostingController(rootView: controls)
         host.view.backgroundColor = .clear
@@ -1338,6 +1507,73 @@ final class ApplePlayerViewController: ApplePlayerBase {
     private func openIn(_ app: ExternalPlayerApp) {
         guard let target = app.link(for: session.request.url) else { return }
         dismiss(animated: true) { UIApplication.shared.open(target) }
+    }
+    #endif
+
+    /// What's really playing, from Apple's player and the file's own description of its tracks.
+    private func facts() async -> StreamFacts? {
+        guard let item = player?.currentItem else { return nil }
+        var out = StreamFacts()
+        out.engine = "Apple Engine"
+        out.width = Int(item.presentationSize.width)
+        out.height = Int(item.presentationSize.height)
+        out.showsHDR = AVPlayer.eligibleForHDRPlayback
+        for track in item.tracks where track.isEnabled {
+            guard let source = track.assetTrack,
+                  let (formats, rate, language) = try? await source.load(.formatDescriptions, .estimatedDataRate, .languageCode),
+                  let format = formats.first else { continue }
+            let code = CMFormatDescriptionGetMediaSubType(format)
+            let name = String(decoding: [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: code >> UInt32($0)) }, as: UTF8.self)
+                .trimmingCharacters(in: .whitespaces)
+            if source.mediaType == .video {
+                out.videoCodec = name
+                out.bitrate = Double(rate)
+                out.framesPerSecond = Double(track.currentVideoFrameRate)
+                if name.hasPrefix("dv") { out.dolbyVision = true }
+                let transfer = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String
+                switch transfer {
+                case String(kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ): out.transfer = "pq"
+                case String(kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG): out.transfer = "hlg"
+                case let other?: out.transfer = other
+                case nil: break
+                }
+            } else if source.mediaType == .audio {
+                // The codec's own letters: "mp4a" is AAC.
+                out.audioCodec = name == "mp4a" ? "aac" : name
+                out.audioChannels = format.audioStreamBasicDescription.map { Int($0.mChannelsPerFrame) } ?? 0
+                if let code = LanguageCode.canonical(language) { out.audioLanguage = Locale.current.localizedString(forLanguageCode: code) ?? "" }
+            }
+        }
+        // A playlist: what its server says this quality takes.
+        if out.bitrate <= 0, let event = item.accessLog()?.events.last, event.indicatedBitrate > 0 { out.bitrate = event.indicatedBitrate }
+        out.size = session.request.probe?.size ?? 0
+        out.buffered = loadedAhead(item)
+        return out
+    }
+
+    private func loadedAhead(_ item: AVPlayerItem) -> Double {
+        let now = item.currentTime()
+        let range = item.loadedTimeRanges.map(\.timeRangeValue).first { $0.containsTime(now) }
+        return range.map { max(0, ($0.end - now).seconds) } ?? 0
+    }
+
+    #if os(tvOS)
+    /// Apple's player has no place of its own for it: it goes over the video, which plays on.
+    private func showCheck() {
+        guard presentedViewController == nil else { return }
+        weak var shown: UIViewController?
+        let panel = StreamCheckView(check: session.check) { shown?.dismiss(animated: true) }
+            .padding(50)
+            .frame(width: 760)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 30))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+            .padding(60)
+            .onExitCommand { shown?.dismiss(animated: true) }
+        let host = UIHostingController(rootView: panel)
+        host.view.backgroundColor = .clear
+        host.modalPresentationStyle = .overFullScreen
+        shown = host
+        present(host, animated: true)
     }
     #endif
 
@@ -1411,7 +1647,7 @@ final class ApplePlayerViewController: ApplePlayerBase {
         super.viewDidAppear(animated)
         appeared = true
         #if os(iOS)
-        becomeFirstResponder()
+        if !closed { becomeFirstResponder() }
         #endif
         if failedBeforeAppearing { handOffToMPV(networkFailed: networkFailed) }
     }
@@ -1419,9 +1655,9 @@ final class ApplePlayerViewController: ApplePlayerBase {
     #if os(iOS)
     // Keyboard: Space, Left and Right (see PlayerKeys).
     private let keyEvents = PassthroughSubject<PlayerKey, Never>()
-    override var canBecomeFirstResponder: Bool { true }
+    override var canBecomeFirstResponder: Bool { !closed }
     override var keyCommands: [UIKeyCommand]? {
-        PlayerKeys.commands(pause: #selector(keyPause), back: #selector(keyBack), forward: #selector(keyForward))
+        closed ? nil : PlayerKeys.commands(pause: #selector(keyPause), back: #selector(keyBack), forward: #selector(keyForward))
     }
     @objc private func keyPause() { keyEvents.send(.togglePause) }
     @objc private func keyBack() { keyEvents.send(.back) }
@@ -1624,6 +1860,63 @@ final class ApplePlayerViewController: ApplePlayerBase {
     }
 
 }
+
+#if os(iOS)
+extension ApplePlayerViewController: HandsOver {
+    var place: Double {
+        let now = player?.currentTime().seconds ?? 0
+        return now.isFinite ? now : playback.position
+    }
+    var length: Double { playback.duration }
+    var speedNow: Double { playback.speed }
+    var isElsewhere: Bool { pip?.isPictureInPictureActive == true || player?.isExternalPlaybackActive == true }
+    var isInUse: Bool { controlsShown }
+    var isStarved: Bool { didStart && player?.timeControlStatus == .waitingToPlayAtSpecifiedRate }
+    var isSteady: Bool {
+        didStart && !closed && !handingOff && player?.timeControlStatus == .playing && !isElsewhere && !session.isEnding
+            && UIApplication.shared.applicationState == .active
+    }
+
+    func tracksOn() async -> MPVPlayer.TracksOn {
+        var out = MPVPlayer.TracksOn()
+        guard let item = player?.currentItem else { return out }
+        let chosen = item.currentMediaSelection
+        if let group = try? await item.asset.loadMediaSelectionGroup(for: .audible),
+           let option = chosen.selectedMediaOption(in: group) {
+            out.audio = option.extendedLanguageTag ?? option.locale?.identifier
+            out.isAside = option.hasMediaCharacteristic(.describesVideoForAccessibility)
+        }
+        if let group = try? await item.asset.loadMediaSelectionGroup(for: .legible),
+           let option = chosen.selectedMediaOption(in: group), !option.hasMediaCharacteristic(.containsOnlyForcedSubtitles) {
+            out.subtitles = true
+            out.subtitleLanguage = option.extendedLanguageTag ?? option.locale?.identifier
+        }
+        return out
+    }
+
+    func hasPlenty() async -> Bool {
+        guard let item = player?.currentItem else { return false }
+        return item.isPlaybackBufferFull || loadedAhead(item) >= 20
+    }
+
+    func carryOn() { player?.play() }
+
+    func letGo(then done: @escaping () -> Void) {
+        player?.pause()
+        done()
+    }
+
+    func retire(for new: UIViewController) {
+        guard !closed else { return }
+        closed = true
+        reportTime()
+        cleanup()
+        pip = nil
+        player?.replaceCurrentItem(with: nil)
+        leaveScreen(to: new)
+    }
+}
+#endif
 
 #if os(tvOS)
 extension ApplePlayerViewController: AVPlayerViewControllerDelegate {
@@ -1927,13 +2220,27 @@ enum UpNext {
         await probes.check([first], upTo: patience)
     }
 
+    /// Plays this stream of `target` in the profile that's active.
+    static func request(for stream: StreamItem, target: StreamTarget, model: AppModel, startAt: Double) -> PlaybackRequest? {
+        guard let url = stream.playURL else { return nil }
+        let addons = model.addons, type = target.meta.type, videoId = target.videoId
+        let live = target.meta.isLive
+        return PlaybackRequest(url: url, headers: stream.requestHeaders,
+            title: target.meta.name, subtitle: target.subtitle, filenameHint: stream.filename,
+            startAt: startAt, seed: live ? nil : LibrarySeed(target.meta), videoId: videoId,
+            edition: live ? nil : Edition.of(stream),
+            nextVideoId: target.nextVideoId, nextTarget: target.nextTarget,
+            subtitleLoader: {
+                await AddonClient.subtitles(addons: addons, type: type, videoId: stream.sourceVideoId ?? videoId,
+                                            filename: stream.filename, videoSize: stream.videoSize)
+            }, account: model.currentAccount, isLive: live,
+            probe: ProbeCache.shared.file(for: stream), stream: stream, target: target)
+    }
+
     static func build(_ target: StreamTarget, streams: StreamsModel, model: AppModel,
                       includeLocal: Bool = true, restart: Bool = false, matching cut: Edition? = nil) -> PlaybackRequest? {
-        let addons = model.addons
-        let type = target.meta.type
         let videoId = target.videoId
-        // Live sports and channels start at the live edge and never go into Continue Watching.
-        let live = target.meta.isLive
+        // (Live sports and channels start at the live edge and never go into Continue Watching.)
         let position = model.startPosition(for: target, restart: restart, includeLocal: includeLocal)
         let renamedFrom = target.savedVideoId == videoId ? nil : target.savedVideoId
         let probes = ProbeCache.shared
@@ -1942,17 +2249,11 @@ enum UpNext {
         let ranked = BestStream.ranked(streams.candidates(matching: cut), probe: { probes.file(for: $0) })
         var choices: [PlaybackRequest] = []
         for stream in BestStream.distinct(ranked, count: 4) {
-            guard let url = stream.playURL else { continue }
-            choices.append(PlaybackRequest(url: url, headers: stream.requestHeaders,
-                title: target.meta.name, subtitle: target.subtitle, filenameHint: stream.filename,
-                startAt: position, seed: live ? nil : LibrarySeed(target.meta), videoId: videoId,
-                edition: live ? nil : Edition.of(stream),
-                nextVideoId: target.nextVideoId, nextTarget: target.nextTarget,
-                subtitleLoader: {
-                    await AddonClient.subtitles(addons: addons, type: type, videoId: stream.sourceVideoId ?? videoId,
-                                                filename: stream.filename, videoSize: stream.videoSize)
-                }, account: model.currentAccount, isLive: live, renamedFrom: renamedFrom,
-                probe: probes.file(for: stream)))
+            guard var choice = request(for: stream, target: target, model: model, startAt: position) else { continue }
+            choice.renamedFrom = renamedFrom
+            choice.isAutomatic = true
+            choice.streams = streams
+            choices.append(choice)
         }
         guard var first = choices.first else { return nil }
         first.alternatives = Array(choices.dropFirst())

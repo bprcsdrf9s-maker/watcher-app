@@ -28,9 +28,16 @@ final class MPVPlayerViewController: UIViewController {
     private let skipState = SkipState()
     private var introDetector: IntroDetector?
     private var headphones: HeadphoneControls?
+    /// Opened behind another player, to take over from it with these tracks on. Nil once it's the one on screen.
+    private var standby: MPVPlayer.TracksOn?
+    private var hasLetGo = false
+    private var controlsShown = true
+    /// The frame rate the TV was switched to.
+    private var matchedRate: Double = 0
 
-    init(session: PlaybackSession, startAt: Double, notice: String?) {
+    init(session: PlaybackSession, startAt: Double, notice: String?, standby: MPVPlayer.TracksOn? = nil) {
         self.session = session
+        self.standby = standby
         self.startAt = startAt
         self.notice = notice
         super.init(nibName: nil, bundle: nil)
@@ -40,13 +47,13 @@ final class MPVPlayerViewController: UIViewController {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     override var preferredFocusEnvironments: [UIFocusEnvironment] {
-        host.map { [$0] } ?? super.preferredFocusEnvironments
+        if closed, let next = children.last(where: { $0 is MPVPlayerViewController }) { return [next] }
+        return host.map { [$0] } ?? super.preferredFocusEnvironments
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
-        session.requestClose = { [weak self] in self?.close() }
 
         videoView.backgroundColor = .black
         videoView.frame = view.bounds
@@ -56,6 +63,46 @@ final class MPVPlayerViewController: UIViewController {
         player.layer.contentsScale = traitCollection.displayScale
         videoView.layer.addSublayer(player.layer)
 
+        if standby == nil { setUpScreen(notice: notice) }
+
+        let request = session.request
+        let defaults = UserDefaults.standard
+        var options = MPVPlayer.Options(
+            hardwareDecoding: defaults.bool(forKey: Pref.hardwareDecoding),
+            audioLanguages: BestStream.audioLanguages,
+            subtitleLanguages: defaults.string(forKey: Pref.subtitleLanguages) ?? "en,eng",
+            autoSubtitles: defaults.bool(forKey: Pref.autoSubtitles),
+            isLive: request.isLive
+        )
+        if let standby { options.standBy(with: standby) }
+        player.onFileLoaded = { [weak self] in
+            self?.loadAddonSubtitles()
+            self?.loadChapterSkips()
+        }
+        if standby == nil { watchPlayer() }
+        player.start(url: request.url, headers: request.headers, startAt: startAt, options: options)
+        if standby == nil {
+            startIntroDetection()
+            startReporting()
+        }
+    }
+
+    /// It has taken over: from now on it's the player on screen.
+    func goLive(notice: String) {
+        guard standby != nil, !closed else { return }
+        standby = nil
+        controlsShown = false
+        setUpScreen(notice: notice, hidden: true)
+        watchPlayer()
+        startReporting()
+        setNeedsFocusUpdate()
+        updateFocusIfNeeded()
+    }
+
+    /// The controls over the video, and the remote.
+    private func setUpScreen(notice: String?, hidden: Bool = false) {
+        session.requestClose = { [weak self] in self?.close() }
+        session.check.readFacts = { [weak self] in await self?.player.facts() }
         let request = session.request
         let controls = TVMPVControlsView(
             player: player,
@@ -71,7 +118,10 @@ final class MPVPlayerViewController: UIViewController {
             onSkipSegment: { [weak self] segment in self?.skipPast(segment) },
             upNext: session.upNext,
             onPlayNext: { [weak self] in self?.session.playNext() },
-            onDismissUpNext: { [weak self] in self?.session.dismissUpNext() }
+            onDismissUpNext: { [weak self] in self?.session.dismissUpNext() },
+            check: session.check,
+            onControls: { [weak self] shown in self?.controlsShown = shown },
+            startsHidden: hidden
         )
         let host = UIHostingController(rootView: controls)
         host.view.backgroundColor = .clear
@@ -100,19 +150,9 @@ final class MPVPlayerViewController: UIViewController {
             hold.delegate = self
             view.addGestureRecognizer(hold)
         }
+    }
 
-        let defaults = UserDefaults.standard
-        let options = MPVPlayer.Options(
-            hardwareDecoding: defaults.bool(forKey: Pref.hardwareDecoding),
-            audioLanguages: BestStream.audioLanguages,
-            subtitleLanguages: defaults.string(forKey: Pref.subtitleLanguages) ?? "en,eng",
-            autoSubtitles: defaults.bool(forKey: Pref.autoSubtitles),
-            isLive: request.isLive
-        )
-        player.onFileLoaded = { [weak self] in
-            self?.loadAddonSubtitles()
-            self?.loadChapterSkips()
-        }
+    private func watchPlayer() {
         errorWatch = player.$errorMessage
             .compactMap { $0 }
             .first()
@@ -148,9 +188,10 @@ final class MPVPlayerViewController: UIViewController {
             guard let player = self?.player else { return false }
             return player.started && !player.buffering && player.errorMessage == nil
         }
-        player.start(url: request.url, headers: request.headers, startAt: startAt, options: options)
-        startIntroDetection()
+    }
 
+    private func startReporting() {
+        let request = session.request
         // AirPods connected to the Apple TV: press the stem to play or pause.
         headphones = HeadphoneControls(
             title: request.title, subtitle: request.subtitle, handlesCommands: true,
@@ -189,7 +230,7 @@ final class MPVPlayerViewController: UIViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         // If the system dismissed the player (Back pressed with nothing focused), still stop and save progress.
-        if isBeingDismissed || presentingViewController == nil { teardown() }
+        if isBeingDismissed || parent?.isBeingDismissed == true || presentingViewController == nil { teardown() }
     }
 
     private func report() {
@@ -256,7 +297,8 @@ final class MPVPlayerViewController: UIViewController {
     /// so motion is smooth instead of juddering at 60 Hz. Uses an SDR mode because mpv
     /// tone-maps HDR to SDR here. Needs Settings > Video and Audio > Match Content > Match Frame Rate.
     private func matchFrameRate(_ fps: Double) {
-        guard #available(tvOS 17.0, *), !closed, let manager = view.window?.avDisplayManager,
+        // (A better stream keeps the mode it finds: the TV goes dark for a moment when that changes.)
+        guard #available(tvOS 17.0, *), !closed, abs(fps - matchedRate) > 0.05, let manager = view.window?.avDisplayManager,
               manager.isDisplayCriteriaMatchingEnabled else { return }
         let extensions: [CFString: Any] = [
             kCMFormatDescriptionExtension_ColorPrimaries: kCMFormatDescriptionColorPrimaries_ITU_R_709_2,
@@ -270,14 +312,31 @@ final class MPVPlayerViewController: UIViewController {
                                        formatDescriptionOut: &format)
         guard let format else { return }
         displayManager = manager
+        matchedRate = fps
         manager.preferredDisplayCriteria = AVDisplayCriteria(refreshRate: Float(fps), formatDescription: format)
     }
 
     private func teardown() {
         guard !closed else { return }
         closed = true
-        frameRateWatch = nil
         displayManager?.preferredDisplayCriteria = nil // back to the home screen's mode
+        stopWatching()
+        player.shutdown()
+        onClose?()
+    }
+
+    /// It stood by for nothing: closed without ever having been seen.
+    func abandon() {
+        guard !closed else { return }
+        closed = true
+        player.shutdown()
+        willMove(toParent: nil)
+        view.removeFromSuperview()
+        removeFromParent()
+    }
+
+    private func stopWatching() {
+        frameRateWatch = nil
         scrub.stopHold()
         scrub.closePreviews()
         report()
@@ -287,8 +346,6 @@ final class MPVPlayerViewController: UIViewController {
         headphones = nil
         NotificationCenter.default.removeObserver(self)
         introDetector?.stop()
-        player.shutdown()
-        onClose?()
     }
 
     private func close() {
@@ -301,6 +358,48 @@ final class MPVPlayerViewController: UIViewController {
         guard let target = URL(string: "infuse://x-callback-url/play?url=\(encoded)") else { return }
         close()
         UIApplication.shared.open(target)
+    }
+}
+
+extension MPVPlayerViewController: HandsOver {
+    var place: Double { player.position }
+    var length: Double { player.duration }
+    var speedNow: Double { player.speed }
+    var isElsewhere: Bool { false }
+    var isInUse: Bool { controlsShown }
+    var isStarved: Bool { player.started && !player.paused && player.buffering }
+    var isSteady: Bool {
+        player.started && !player.paused && !player.buffering && player.errorMessage == nil && !closed && !hasLetGo
+            && standby == nil && !session.isEnding && UIApplication.shared.applicationState == .active
+    }
+
+    func tracksOn() async -> MPVPlayer.TracksOn { await player.tracksOn() }
+
+    func hasPlenty() async -> Bool {
+        let ahead = await player.loadedAhead()
+        return ahead.full || ahead.seconds >= 20
+    }
+
+    func carryOn() {
+        if hasLetGo { player.carryOn() } else { player.play() }
+        hasLetGo = false
+    }
+
+    func letGo(then done: @escaping () -> Void) {
+        hasLetGo = true
+        player.letGo(then: done)
+    }
+
+    func retire(for new: UIViewController) {
+        guard !closed else { return }
+        closed = true
+        if let new = new as? MPVPlayerViewController {
+            new.displayManager = displayManager
+            new.matchedRate = matchedRate
+        }
+        stopWatching()
+        player.shutdown()
+        leaveScreen(to: new)
     }
 }
 
@@ -521,10 +620,16 @@ struct TVMPVControlsView: View {
     @ObservedObject var upNext: UpNextState
     let onPlayNext: () -> Void
     let onDismissUpNext: () -> Void
+    let check: StreamCheck
+    /// The controls came up or went away.
+    let onControls: (Bool) -> Void
+    /// Another stream took over in the middle of the video: the controls stay out of the way.
+    let startsHidden: Bool
 
     @AppStorage(Pref.skipSeconds) private var skipSeconds = 10
     @State private var overlay = true
     @State private var panel = false
+    @State private var checking = false
     @State private var interaction = 0
     @State private var flash: String?
     @State private var showNotice = true
@@ -551,7 +656,7 @@ struct TVMPVControlsView: View {
             }
             .buttonStyle(InvisibleButtonStyle())
             .focused($focus, equals: .surface)
-            .disabled(panel || player.errorMessage != nil)
+            .disabled(covered || player.errorMessage != nil)
             .onMoveCommand(perform: move)
 
             if (player.buffering || !player.started) && player.errorMessage == nil {
@@ -561,7 +666,7 @@ struct TVMPVControlsView: View {
                     }
             }
 
-            if player.paused && player.started && !panel && !scrub.active && player.errorMessage == nil {
+            if player.paused && player.started && !covered && !scrub.active && player.errorMessage == nil {
                 Image(systemName: "pause.fill")
                     .font(.system(size: 80, weight: .semibold))
                     .padding(40)
@@ -577,11 +682,11 @@ struct TVMPVControlsView: View {
                     .transition(.opacity)
             }
 
-            if (overlay || scrub.active) && !panel && player.errorMessage == nil {
+            if (overlay || scrub.active) && !covered && player.errorMessage == nil {
                 bottomBar.transition(.opacity)
             }
 
-            if upNext.visible, player.errorMessage == nil, !panel, !scrub.active {
+            if upNext.visible, player.errorMessage == nil, !covered, !scrub.active {
                 VStack {
                     Spacer()
                     HStack {
@@ -617,7 +722,7 @@ struct TVMPVControlsView: View {
                 .transition(.opacity)
             }
 
-            if let segment = skipState.segment, player.errorMessage == nil, !panel, !scrub.active {
+            if let segment = skipState.segment, player.errorMessage == nil, !covered, !scrub.active {
                 VStack {
                     Spacer()
                     HStack {
@@ -642,6 +747,19 @@ struct TVMPVControlsView: View {
                 HStack {
                     Spacer()
                     optionsPanel
+                }
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+
+            if checking, player.errorMessage == nil {
+                HStack {
+                    Spacer()
+                    ScrollView { StreamCheckView(check: check, onClose: closeCheck).padding(50) }
+                        .frame(width: 760)
+                        .frame(maxHeight: .infinity)
+                        .background(.regularMaterial)
+                        .ignoresSafeArea()
+                        .focusSection()
                 }
                 .transition(.move(edge: .trailing).combined(with: .opacity))
             }
@@ -676,10 +794,14 @@ struct TVMPVControlsView: View {
             showOverlay()
         }
         .onExitCommand(perform: exit)
-        .onAppear { focus = .surface }
+        .onAppear {
+            if startsHidden { overlay = false }
+            focus = .surface
+        }
+        .onChange(of: overlay || covered || scrub.active) { _, shown in onControls(shown) }
         .onChange(of: upNext.visible) { _, shown in
             // Next Episode takes focus when the card appears, so one click plays it.
-            if shown, !panel, player.errorMessage == nil {
+            if shown, !covered, player.errorMessage == nil {
                 focus = .upNextPlay
             } else if !shown, focus == .upNextPlay || focus == .upNextDismiss {
                 focus = .surface
@@ -687,28 +809,38 @@ struct TVMPVControlsView: View {
         }
         .onChange(of: skipState.segment) { _, segment in
             // The skip button takes focus when it appears, so one click skips; it hands focus back after.
-            if segment != nil, !panel, player.errorMessage == nil, focus == .surface || focus == nil {
+            if segment != nil, !covered, player.errorMessage == nil, focus == .surface || focus == nil {
                 focus = .skip
             } else if segment == nil, focus == .skip {
                 focus = .surface
             }
         }
         .onChange(of: player.errorMessage) { _, message in
-            if message != nil { focus = .errorClose; scrub.cancel() }
-            scrub.blocked = panel || message != nil
+            if message != nil { checking = false; focus = .errorClose; scrub.cancel() }
+            scrub.blocked = covered || message != nil
         }
-        .onChange(of: panel) { _, open in
+        .onChange(of: covered) { _, open in
             scrub.blocked = open || player.errorMessage != nil
         }
         .onChange(of: scrub.active) { _, _ in showOverlay() }
         .task(id: interaction) {
             // Hide the bar a few seconds after the last press while playing.
             try? await Task.sleep(for: .seconds(5))
-            guard !Task.isCancelled, !player.paused, !panel, !scrub.active else { return }
+            guard !Task.isCancelled, !player.paused, !covered, !scrub.active else { return }
             withAnimation(.easeOut(duration: 0.4)) { overlay = false }
         }
         .animation(.easeInOut(duration: 0.25), value: panel)
+        .animation(.easeInOut(duration: 0.25), value: checking)
         .animation(.easeInOut(duration: 0.2), value: player.paused)
+    }
+
+    /// A panel is open over the video.
+    private var covered: Bool { panel || checking }
+
+    private func closeCheck() {
+        checking = false
+        focus = .surface
+        showOverlay()
     }
 
     // MARK: Remote
@@ -736,6 +868,8 @@ struct TVMPVControlsView: View {
         if scrub.active {
             scrub.cancel()
             showOverlay()
+        } else if checking {
+            closeCheck()
         } else if panel {
             panel = false
             focus = .surface
@@ -853,6 +987,12 @@ struct TVMPVControlsView: View {
                            selected: abs(player.speed - rate) < 0.01) {
                         player.setSpeed(rate)
                     }
+                }
+
+                header("Picture Quality")
+                option("Stream Check", id: "check", selected: false) {
+                    panel = false
+                    checking = true
                 }
 
                 if canHandOff {

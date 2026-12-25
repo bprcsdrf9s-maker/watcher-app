@@ -80,6 +80,7 @@ final class MPVPlayer: ObservableObject {
     private let eventQueue = DispatchQueue(label: "matinee.mpv.events", qos: .userInitiated)
     private let commandQueue = DispatchQueue(label: "matinee.mpv.commands", qos: .userInitiated)
     private var hardwareDecoding = true
+    private var hdrScreen = false
     private var pictureTimer: DispatchSourceTimer?
     private var pictureWatch = PictureWatch()
     /// `started` and "failed" as eventQueue sees them. The watchdog runs there and must not read the
@@ -153,6 +154,17 @@ final class MPVPlayer: ObservableObject {
         /// Opened behind a Picture in Picture window that's already up (the next episode): frames go there from
         /// the start.
         var pictureInPicture = false
+        /// Opened behind another player to take over from it: it stands still, silent, at the last whole picture
+        /// before `startAt`, and loads ahead. See `takeOver`.
+        var standby = false
+
+        /// Stands by with the sound and subtitles that are on now.
+        mutating func standBy(with tracks: TracksOn) {
+            standby = true
+            if let audio = tracks.audio { audioLanguages = "\(audio),\(audioLanguages)" }
+            autoSubtitles = tracks.subtitles
+            if let language = tracks.subtitleLanguage { subtitleLanguages = "\(language),\(subtitleLanguages)" }
+        }
     }
 
     deinit {
@@ -224,7 +236,8 @@ final class MPVPlayer: ObservableObject {
         set("keep-open-pause", "no")
         set("ytdl", "no")
         set("cache", "yes")
-        set("demuxer-max-bytes", "300MiB")
+        // Two players share the memory while one stands by.
+        set("demuxer-max-bytes", options.standby ? "150MiB" : "300MiB")
         set("demuxer-max-back-bytes", "100MiB")
         #if os(tvOS)
         // Older Apple TVs (A12) drop frames on 4K with mpv's default high-quality scalers and
@@ -236,6 +249,11 @@ final class MPVPlayer: ObservableObject {
         audioLanguages = options.audioLanguages
         set("alang", options.audioLanguages)
         set("audio-exclusive", "yes")
+        if options.standby {
+            set("pause", "yes")
+            set("ao", "null")      // the audio session belongs to the player that's still going
+            set("hr-seek", "no")   // stand on a whole picture, which starts again at once
+        }
 
         set("subs-match-os-language", "no")
         autoSubtitles = options.autoSubtitles
@@ -257,6 +275,7 @@ final class MPVPlayer: ObservableObject {
         // Choose from mpv's own track IDs before decoding. On reconnect restoreTracks
         // preserves any manual selection, including an explicitly disabled track.
         if !options.isLive { mpv_hook_add(h, 0, "on_preloaded", 0) }
+        hdrScreen = options.hdrScreen
         if options.hdrScreen { mpv_observe_property(h, 0, "video-params/gamma", MPV_FORMAT_STRING) }
         for field in Self.headerFields(headers) { command(["change-list", "http-header-fields", "append", field]) }
 
@@ -314,6 +333,137 @@ final class MPVPlayer: ObservableObject {
         mpv_set_property_async(h, 0, "pause", MPV_FORMAT_FLAG, &paused)
         Self.asyncCommand(h, ["stop"])
         Self.destroyLater(h, after: commandQueue, on: eventQueue, keeping: layer, then: done)
+    }
+
+    // MARK: Changing to a better stream
+
+    /// Where a player that stands by is, and how much it has loaded from there.
+    struct Standing {
+        var place: Double
+        var buffered: Double
+        /// It has loaded all it will hold for now.
+        var full: Bool
+    }
+
+    /// Nil while it's still opening, or on its way to another spot.
+    func standing() async -> Standing? {
+        await ask { h in
+            guard !self.getFlag(h, "seeking"), self.getFlag(h, "vo-configured"), let place = self.getDouble(h, "time-pos") else { return nil }
+            return Standing(place: place, buffered: self.getDouble(h, "demuxer-cache-duration") ?? 0,
+                            full: self.getFlag(h, "demuxer-cache-idle"))
+        }
+    }
+
+    /// Stands by further on instead.
+    func standBy(at seconds: Double) {
+        withDrop { drop.jumped(to: seconds) }
+        inLine { h in self.run(h, ["seek", String(format: "%.3f", seconds), "absolute+keyframes"]) }
+    }
+
+    /// Stops the picture and the sound where they are, and lets go of the audio session. `done` runs on the main
+    /// thread once that's so: letting go of it later would silence the player that takes over.
+    func letGo(then done: @escaping () -> Void) {
+        inLine({ h in
+            mpv_set_property_string(h, "pause", "yes")
+            mpv_set_property_string(h, "ao", "null")
+        }, then: done)
+    }
+
+    /// Takes the audio session back after `letGo`, when nothing took over after all.
+    func carryOn() {
+        inLine { h in
+            mpv_set_property_string(h, "ao", "")
+            mpv_set_property_string(h, "pause", "no")
+        }
+    }
+
+    /// Goes on from where it stood by, with sound.
+    func takeOver(from place: Double, speed: Double) {
+        inLine { h in
+            mpv_set_property_string(h, "hr-seek", "default")
+            mpv_set_property_string(h, "demuxer-max-bytes", "300MiB")
+            if speed != 1 { mpv_set_property_string(h, "speed", String(format: "%.3f", speed)) }
+            mpv_set_property_string(h, "ao", "")
+            // The sound output is new: picture and sound start together from the picture it stands on.
+            self.run(h, ["seek", String(format: "%.3f", place + 0.1), "absolute+keyframes"])
+            mpv_set_property_string(h, "pause", "no")
+        }
+    }
+
+    /// The languages of the sound and the subtitles that are on.
+    struct TracksOn {
+        var audio: String?
+        /// Subtitles are showing, in this language when the file names it.
+        var subtitles = false
+        var subtitleLanguage: String?
+        /// The sound was picked by hand from the film's extras (a commentary).
+        var isAside = false
+    }
+
+    func tracksOn() async -> TracksOn {
+        await ask { h in
+            var out = TracksOn()
+            for i in 0..<max(0, self.getInt(h, "track-list/count")) where self.getFlag(h, "track-list/\(i)/selected") {
+                let language = self.getString(h, "track-list/\(i)/lang")
+                switch self.getString(h, "track-list/\(i)/type") {
+                case "audio":
+                    out.audio = language
+                    out.isAside = ProbedFile.Audio(codec: "", channels: 0, profile: nil, title: self.getString(h, "track-list/\(i)/title"),
+                                                   isExtra: self.getFlag(h, "track-list/\(i)/visual-impaired")).isAside
+                case "sub":
+                    out.subtitles = true
+                    out.subtitleLanguage = language
+                default: break
+                }
+            }
+            return out
+        } ?? TracksOn()
+    }
+
+    /// Seconds loaded ahead, and whether that's all it will hold for now.
+    func loadedAhead() async -> (seconds: Double, full: Bool) {
+        await ask { h in (self.getDouble(h, "demuxer-cache-duration") ?? 0, self.getFlag(h, "demuxer-cache-idle")) } ?? (0, false)
+    }
+
+    /// What it's really showing and playing.
+    func facts() async -> StreamFacts? {
+        await ask { h in
+            var out = StreamFacts()
+            out.engine = "Universal Engine"
+            out.width = self.getInt(h, "video-params/w")
+            out.height = self.getInt(h, "video-params/h")
+            out.videoCodec = self.getString(h, "video-format") ?? ""
+            out.transfer = self.getString(h, "video-params/gamma") ?? ""
+            out.showsHDR = self.hdrScreen
+            out.framesPerSecond = self.getDouble(h, "container-fps") ?? 0
+            out.size = Int64(self.getInt(h, "file-size"))
+            let length = self.getDouble(h, "duration") ?? 0
+            if out.size > 0, length > 1 { out.bitrate = Double(out.size) * 8 / length }
+            out.audioCodec = self.getString(h, "audio-codec-name") ?? ""
+            out.audioProfile = self.getString(h, "current-tracks/audio/codec-profile") ?? ""
+            out.audioChannels = self.getInt(h, "audio-params/channel-count")
+            if let language = self.getString(h, "current-tracks/audio/lang"), let code = LanguageCode.canonical(language) {
+                out.audioLanguage = Locale.current.localizedString(forLanguageCode: code) ?? ""
+            }
+            out.buffered = self.getDouble(h, "demuxer-cache-duration") ?? 0
+            return out
+        }
+    }
+
+    /// Asks mpv off the main thread, in line with the commands sent to it. Nil once it has closed.
+    private func ask<T>(_ question: @escaping (OpaquePointer) -> T?) async -> T? {
+        guard let h = mpv else { return nil }
+        return await withCheckedContinuation { answer in
+            commandQueue.async { answer.resume(returning: self.mpv == h ? question(h) : nil) }
+        }
+    }
+
+    private func inLine(_ work: @escaping (OpaquePointer) -> Void, then done: (() -> Void)? = nil) {
+        guard let h = mpv else { done?(); return }
+        commandQueue.async {
+            if self.mpv == h { work(h) }
+            if let done { DispatchQueue.main.async(execute: done) }
+        }
     }
 
     // MARK: Controls

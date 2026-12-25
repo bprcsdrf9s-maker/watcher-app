@@ -35,15 +35,21 @@ final class MPVPlayerViewController: UIViewController {
     }
     /// The Picture in Picture window the episode before this one was playing in, still up.
     private let inheritedPip: MPVPictureInPicture?
-    private lazy var pip: MPVPictureInPicture? = inheritedPip ?? MPVPictureInPicture(player: player)
+    private var pip: MPVPictureInPicture?
+    /// Opened behind another player, to take over from it with these tracks on. Nil once it's the one on screen.
+    private var standby: MPVPlayer.TracksOn?
+    private var hasLetGo = false
+    private var controlsShown = true
     /// The picture is off: the app went to the background, or the window was closed there.
     private var videoOff = false
     private let keyEvents = PassthroughSubject<PlayerKey, Never>()
     private lazy var previews = ScrubPreviews(url: session.request.url, headers: session.request.headers,
                                               enabled: !session.request.isLive)
 
-    init(session: PlaybackSession, startAt: Double, notice: String?, pip: MPVPictureInPicture? = nil) {
+    init(session: PlaybackSession, startAt: Double, notice: String?, pip: MPVPictureInPicture? = nil,
+         standby: MPVPlayer.TracksOn? = nil) {
         self.session = session
+        self.standby = standby
         inheritedPip = pip
         self.startAt = startAt
         self.notice = notice
@@ -63,9 +69,9 @@ final class MPVPlayerViewController: UIViewController {
     override var prefersHomeIndicatorAutoHidden: Bool { true }
 
     // Keyboard: Space, Left and Right (see PlayerKeys).
-    override var canBecomeFirstResponder: Bool { true }
+    override var canBecomeFirstResponder: Bool { !closed }
     override var keyCommands: [UIKeyCommand]? {
-        PlayerKeys.commands(pause: #selector(keyPause), back: #selector(keyBack), forward: #selector(keyForward))
+        closed ? nil : PlayerKeys.commands(pause: #selector(keyPause), back: #selector(keyBack), forward: #selector(keyForward))
     }
     @objc private func keyPause() { keyEvents.send(.togglePause) }
     @objc private func keyBack() { keyEvents.send(.back) }
@@ -73,7 +79,7 @@ final class MPVPlayerViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        becomeFirstResponder()
+        if standby == nil, !closed { becomeFirstResponder() }
     }
 
     override func viewDidLoad() {
@@ -89,6 +95,48 @@ final class MPVPlayerViewController: UIViewController {
         player.layer.contentsScale = traitCollection.displayScale
         videoView.layer.addSublayer(player.layer)
 
+        if standby == nil { setUpScreen(notice: notice) }
+
+        let request = session.request
+        let defaults = UserDefaults.standard
+        var options = MPVPlayer.Options(
+            hardwareDecoding: defaults.bool(forKey: Pref.hardwareDecoding),
+            audioLanguages: BestStream.audioLanguages,
+            subtitleLanguages: defaults.string(forKey: Pref.subtitleLanguages) ?? "en,eng",
+            autoSubtitles: defaults.bool(forKey: Pref.autoSubtitles),
+            isLive: request.isLive,
+            hdrScreen: defaults.bool(forKey: Pref.hdrOutput) && (view.window?.screen ?? UIScreen.main).potentialEDRHeadroom > 1,
+            pictureInPicture: inheritedPip?.isActive == true
+        )
+        if let standby { options.standBy(with: standby) }
+        inheritedPip?.show(player)
+        player.onFileLoaded = { [weak self] in
+            self?.loadAddonSubtitles()
+            self?.loadChapterSkips()
+        }
+        if standby == nil { watchPlayer() }
+        player.start(url: request.url, headers: request.headers, startAt: startAt, options: options)
+        if standby == nil {
+            startIntroDetection()
+            startReporting()
+        }
+    }
+
+    /// It has taken over: from now on it's the player on screen.
+    func goLive(notice: String) {
+        guard standby != nil, !closed else { return }
+        standby = nil
+        controlsShown = false
+        setUpScreen(notice: notice, hidden: true)
+        watchPlayer()
+        startReporting()
+        view.setNeedsLayout()
+        becomeFirstResponder()
+    }
+
+    /// The controls over the video, Picture in Picture and what the session needs from the player.
+    private func setUpScreen(notice: String?, hidden: Bool = false) {
+        pip = inheritedPip ?? MPVPictureInPicture(player: player)
         let request = session.request
         let controls = PlayerControlsView(
             player: player,
@@ -107,7 +155,10 @@ final class MPVPlayerViewController: UIViewController {
             canPictureInPicture: pip != nil,
             onPictureInPicture: { [weak self] in self?.pip?.start() },
             previews: previews,
-            keyEvents: keyEvents
+            keyEvents: keyEvents,
+            check: session.check,
+            onControls: { [weak self] shown in self?.controlsShown = shown },
+            startsHidden: hidden
         )
         let host = UIHostingController(rootView: controls)
         host.view.backgroundColor = .clear
@@ -136,22 +187,10 @@ final class MPVPlayerViewController: UIViewController {
             pip.onStop = { [weak self] restored, showing in self?.pipEnded(restored: restored, showing: showing) }
         }
         session.requestClose = { [weak self] in self?.close() }
+        session.check.readFacts = { [weak self] in await self?.player.facts() }
+    }
 
-        let defaults = UserDefaults.standard
-        let options = MPVPlayer.Options(
-            hardwareDecoding: defaults.bool(forKey: Pref.hardwareDecoding),
-            audioLanguages: BestStream.audioLanguages,
-            subtitleLanguages: defaults.string(forKey: Pref.subtitleLanguages) ?? "en,eng",
-            autoSubtitles: defaults.bool(forKey: Pref.autoSubtitles),
-            isLive: request.isLive,
-            hdrScreen: defaults.bool(forKey: Pref.hdrOutput) && (view.window?.screen ?? UIScreen.main).potentialEDRHeadroom > 1,
-            pictureInPicture: inheritedPip?.isActive == true
-        )
-        inheritedPip?.show(player)
-        player.onFileLoaded = { [weak self] in
-            self?.loadAddonSubtitles()
-            self?.loadChapterSkips()
-        }
+    private func watchPlayer() {
         errorWatch = player.$errorMessage
             .compactMap { $0 }
             .first()
@@ -183,9 +222,10 @@ final class MPVPlayerViewController: UIViewController {
             guard let player = self?.player else { return false }
             return player.started && !player.buffering && player.errorMessage == nil
         }
-        player.start(url: request.url, headers: request.headers, startAt: startAt, options: options)
-        startIntroDetection()
+    }
 
+    private func startReporting() {
+        let request = session.request
         // AirPods: press to play/pause, take one out to pause, put it back to resume.
         headphones = HeadphoneControls(
             title: request.title, subtitle: request.subtitle, handlesCommands: true,
@@ -216,6 +256,7 @@ final class MPVPlayerViewController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        guard !closed else { return }
         fitVideoToView()
         showcase.layout()
     }
@@ -237,7 +278,7 @@ final class MPVPlayerViewController: UIViewController {
     /// picture inside, which is instant. A real size change (Split View) rebuilds the output.
     private func fitVideoToView() {
         let bounds = videoView.bounds
-        guard bounds.width > 1, bounds.height > 1 else { return }
+        guard !closed, bounds.width > 1, bounds.height > 1 else { return }
         let scale = view.window?.screen.scale ?? traitCollection.displayScale
         let side = max(bounds.width, bounds.height)
         let frame = CGRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2, width: side, height: side)
@@ -377,6 +418,16 @@ final class MPVPlayerViewController: UIViewController {
         dismiss(animated: true)
     }
 
+    /// It stood by for nothing: closed without ever having been seen.
+    func abandon() {
+        guard !closed else { return }
+        closed = true
+        player.shutdown()
+        willMove(toParent: nil)
+        view.removeFromSuperview()
+        removeFromParent()
+    }
+
     private func stopWatching() {
         report()
         timer?.invalidate()
@@ -395,6 +446,48 @@ final class MPVPlayerViewController: UIViewController {
         guard let target = app.link(for: session.request.url) else { return }
         close()
         UIApplication.shared.open(target)
+    }
+}
+
+extension MPVPlayerViewController: HandsOver {
+    var place: Double { player.position }
+    var length: Double { player.duration }
+    var speedNow: Double { player.speed }
+    var isElsewhere: Bool { pip?.isActive == true || player.isRenderingForPip }
+    var isInUse: Bool { controlsShown }
+    var isStarved: Bool { player.started && !player.paused && player.buffering }
+    var isSteady: Bool {
+        player.started && !player.paused && !player.buffering && player.errorMessage == nil && !closed && !hasLetGo
+            && standby == nil && !isElsewhere && !session.isEnding && UIApplication.shared.applicationState == .active
+    }
+
+    func tracksOn() async -> MPVPlayer.TracksOn { await player.tracksOn() }
+
+    func hasPlenty() async -> Bool {
+        let ahead = await player.loadedAhead()
+        return ahead.full || ahead.seconds >= 20
+    }
+
+    func carryOn() {
+        if hasLetGo { player.carryOn() } else { player.play() }
+        hasLetGo = false
+    }
+
+    func letGo(then done: @escaping () -> Void) {
+        hasLetGo = true
+        player.letGo(then: done)
+    }
+
+    func retire(for new: UIViewController) {
+        guard !closed else { return }
+        closed = true
+        stopWatching()
+        pip?.onStop = nil
+        pip?.stop()
+        pip = nil
+        player.onPipFrame = nil
+        player.shutdown()
+        leaveScreen(to: new)
     }
 }
 
@@ -544,10 +637,16 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
     @ObservedObject var previews: ScrubPreviews
     var canAirPlay = false
     var keyEvents: PassthroughSubject<PlayerKey, Never>? = nil
+    var check: StreamCheck? = nil
+    /// The controls came up or went away.
+    var onControls: (Bool) -> Void = { _ in }
+    /// Another stream took over in the middle of the video: the controls stay out of the way.
+    var startsHidden = false
 
     @AppStorage(Pref.skipSeconds) private var skipSeconds = 10
     @State private var locked = false
     @State private var visible = true
+    @State private var checking = false
     @State private var scrubbing = false
     @State private var scrubValue: Double = 0
     @State private var interaction = 0
@@ -566,7 +665,9 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
                                 skip(forward ? Double(skipSeconds) : -Double(skipSeconds))
                             }
                             .exclusively(before: TapGesture().onEnded {
-                                withAnimation(.easeOut(duration: 0.2)) { visible.toggle() }
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    if checking { checking = false } else { visible.toggle() }
+                                }
                                 poke()
                             })
                     )
@@ -586,9 +687,25 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
                         .transition(.opacity)
                 }
 
-                if visible && player.errorMessage == nil {
+                if visible && !checking && player.errorMessage == nil {
                     controls(geo)
                         .transition(.opacity)
+                }
+
+                if checking, let check, player.errorMessage == nil {
+                    ScrollView {
+                        StreamCheckView(check: check) { withAnimation(.easeOut(duration: 0.2)) { checking = false } }
+                            .padding(20)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(width: min(380, geo.size.width - 24))
+                    .frame(maxHeight: min(620, geo.size.height - 24))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .environment(\.colorScheme, .dark)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                    .padding(12)
+                    .transition(.opacity)
                 }
 
                 if upNext.visible, player.errorMessage == nil {
@@ -673,6 +790,8 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
             }
         }
         .foregroundStyle(.white)
+        .onAppear { if startsHidden { visible = false } }
+        .onChange(of: visible || checking || scrubbing) { _, shown in onControls(shown) }
         .task(id: interaction) {
             // Hide the controls a few seconds after the last touch while playing.
             try? await Task.sleep(for: .seconds(4))
@@ -735,6 +854,16 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
                         Image(systemName: "pip.enter").font(.title3).frame(width: 44, height: 44)
                     }
                     .accessibilityLabel("Picture in Picture")
+                }
+                if check != nil {
+                    Button {
+                        Haptics.tap()
+                        withAnimation(.easeOut(duration: 0.2)) { checking = true }
+                        poke()
+                    } label: {
+                        Image(systemName: "checkmark.seal").font(.title3).frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Stream Check")
                 }
                 trackMenu
                 speedMenu

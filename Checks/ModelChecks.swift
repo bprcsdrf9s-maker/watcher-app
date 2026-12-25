@@ -1213,6 +1213,70 @@ do {
     check(attempts.start(atEnd: true) && !attempts.start(atEnd: true), "only one final attempt")
 }
 
+// Changing to a better stream while one is playing.
+do {
+    func stream(_ file: String, _ gigabytes: Double, host: String = "a.example") -> StreamItem {
+        let json: [String: Any] = ["name": "Addon", "url": "https://\(host)/\(file)",
+                                   "behaviorHints": ["filename": file, "videoSize": Int(gigabytes * 1_073_741_824)]]
+        return try! JSONDecoder().decode(StreamItem.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+    func file(_ width: Int, _ gigabytes: Double, _ transfer: ProbedFile.Transfer = .sdr, _ channels: Int = 6, _ language: String? = "eng",
+              subtitles: [String] = []) -> ProbedFile {
+        ProbedFile(container: "matroska,webm", duration: 7200, size: Int64(gigabytes * 1_073_741_824),
+                   video: .init(codec: "hevc", tag: "", width: width, height: width * 9 / 16, transfer: transfer, dvProfile: nil, dvCompatibility: nil),
+                   audio: [.init(codec: "eac3", channels: channels, profile: nil, language: language)], subtitles: subtitles)
+    }
+    let hd = stream("Movie.2024.1080p.WEB-DL.DDP5.1.mkv", 6), uhd = stream("Movie.2024.2160p.WEB-DL.DDP5.1.HDR10.mkv", 18, host: "b.example")
+    let sdr4K = stream("Movie.2024.2160p.WEB-DL.DDP5.1.mkv", 16), remux = stream("Movie.2024.2160p.REMUX.DDP5.1.HDR10.mkv", 60)
+    let big = stream("Movie.2024.2160p.BluRay.DDP5.1.HDR10.mkv", 32), cam = stream("Movie.2024.1080p.HDCAM.mkv", 4)
+    var files: [UUID: ProbedFile] = [hd.id: file(1920, 6), uhd.id: file(3840, 18, .pq), sdr4K.id: file(3840, 16), remux.id: file(3840, 60, .pq),
+                                     big.id: file(3840, 32, .pq), cam.id: file(1920, 4)]
+    let probe = { (s: StreamItem) in files[s.id] }
+    check(BetterStream.improves(uhd, on: hd, probe: probe) && !BetterStream.improves(hd, on: uhd, probe: probe), "4K takes over from 1080p, never back")
+    check(BetterStream.improves(uhd, on: sdr4K, probe: probe), "HDR takes over from standard color")
+    check(BetterStream.improves(remux, on: uhd, probe: probe), "a remux takes over from a web copy")
+    check(!BetterStream.improves(big, on: uhd, probe: probe) && BetterStream.isRicher(big, than: uhd, probe: probe),
+          "the same kind of picture with more bits is offered, not switched to")
+    check(!BetterStream.isRicher(uhd, than: big, probe: probe) && !BetterStream.isRicher(hd, than: uhd, probe: probe), "never fewer")
+    check(BetterStream.improves(hd, on: cam, probe: probe) && !BetterStream.improves(cam, on: hd, probe: probe), "a clean copy takes over from a theater recording")
+    check(!BetterStream.improves(uhd, on: uhd, probe: probe), "never the one that's playing")
+    let copy = stream("Movie.2024.1080p.WEB-DL.DDP5.1.mkv", 6, host: "c.example")
+    check(BetterStream.isSame(copy, hd) && !BetterStream.isSame(uhd, hd), "the same release from another add-on is the same file")
+    files[uhd.id] = nil
+    check(!BetterStream.improves(uhd, on: hd, probe: probe), "only a file that was opened")
+    files[uhd.id] = file(3840, 18, .pq, 2)
+    check(!BetterStream.improves(uhd, on: hd, probe: probe), "not from surround to stereo")
+    files[uhd.id] = file(3840, 18, .pq, 6, "ita")
+    check(!BetterStream.improves(uhd, on: hd, probe: probe), "not to a dub")
+
+    check(BetterStream.isTimedAlike(7200, 7201.5) && !BetterStream.isTimedAlike(7200, 7212) && !BetterStream.isTimedAlike(0, 0)
+          && !BetterStream.isTimedAlike(7200, 6912), "the same scene at the same time")
+    check(BetterStream.isWorthIt(position: 60, duration: 7200) && !BetterStream.isWorthIt(position: 6500, duration: 7200)
+          && BetterStream.isWorthIt(position: 30, duration: 1320) && !BetterStream.isWorthIt(position: 5, duration: 0), "not near the end")
+    let english = file(3840, 18, .pq, 6, "eng", subtitles: ["spa"])
+    check(BetterStream.keepsTracks(english, audio: "en", subtitles: nil, addonSubtitles: false)
+          && !BetterStream.keepsTracks(english, audio: "ja", subtitles: nil, addonSubtitles: true), "the sound stays in its language")
+    check(BetterStream.keepsTracks(english, audio: nil, subtitles: "es", addonSubtitles: false)
+          && !BetterStream.keepsTracks(english, audio: nil, subtitles: "fr", addonSubtitles: false)
+          && BetterStream.keepsTracks(english, audio: nil, subtitles: "fr", addonSubtitles: true), "so do the subtitles")
+    check(!BetterStream.keepsTracks(file(3840, 18, .pq, 6, nil), audio: "en", subtitles: nil, addonSubtitles: true), "a track with no language could be anything")
+    check(BetterStream.keepsUp(gained: 8, in: 4, full: false) && !BetterStream.keepsUp(gained: 4, in: 4, full: false)
+          && !BetterStream.keepsUp(gained: 1, in: 0.2, full: false) && BetterStream.keepsUp(gained: 0, in: 0, full: true), "it has to load faster than it plays")
+    check(BetterStream.isLoaded(10, full: false) && !BetterStream.isLoaded(5, full: false) && BetterStream.isLoaded(5, full: true)
+          && !BetterStream.isLoaded(0, full: true), "and enough of it has to be there")
+    check(BetterStream.lead(attempt: 0, speed: 1) == 12 && BetterStream.lead(attempt: 1, speed: 2) == 40 && BetterStream.lead(attempt: 9, speed: 0.5) == 60, "more time after each miss")
+    check(BetterStream.label(remux, file: files[remux.id]) == "4K · HDR10 · 5.1", "what it's called")
+
+    var facts = StreamFacts(engine: "Universal Engine", width: 3840, height: 1600, videoCodec: "hevc", transfer: "pq", bitrate: 24_300_000,
+                            audioCodec: "truehd", audioProfile: "Dolby TrueHD + Dolby Atmos", audioChannels: 8, audioLanguage: "English", buffered: 42.7, size: 18_000_000_000)
+    check(facts.rows.map(\.value) == ["4K (3840 × 1600)", "HDR10", "HEVC, 24.3 Mbps", "Dolby TrueHD Atmos 7.1, English", "18.0 GB", "42 seconds", "Universal Engine"],
+          "what's playing, in words")
+    facts.showsHDR = false; facts.dolbyVision = true
+    check(facts.rows[1].value == "Dolby Vision, shown in standard color", "says when the screen doesn't get HDR")
+    facts.dolbyVision = false; facts.transfer = "bt.1886"
+    check(facts.rows[1].value == "Standard" && StreamFacts().rows.isEmpty, "standard color, and nothing made up")
+}
+
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)
 

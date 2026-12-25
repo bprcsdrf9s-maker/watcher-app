@@ -515,6 +515,7 @@ struct AdvancedWatchOptions: View {
     @AppStorage(Pref.playMode) private var mode = "instant"
     @AppStorage(Pref.posterPlays) private var posterPlays = false
     @AppStorage(Pref.recover) private var retry = true
+    @AppStorage(Pref.upgrade) private var upgrade = true
     @AppStorage(Pref.remember) private var remember = false
     @AppStorage(Pref.homeAllRows) private var homeAllRows = false
     var body: some View {
@@ -525,11 +526,12 @@ struct AdvancedWatchOptions: View {
             }
             Toggle("Tap a Poster to Play", isOn: $posterPlays)
             Toggle("Try Another Stream on Failure", isOn: $retry).disabled(mode == "manual")
+            Toggle("Switch to a Better Stream While Watching", isOn: $upgrade).disabled(mode == "manual")
             Toggle("Remember Last Profile", isOn: $remember)
         } header: {
             Text("Starting Playback")
         } footer: {
-            Text("With Tap a Poster to Play off, a poster opens the title's page and Play starts the stream. Manual selection pauses automatic retries and next episodes.")
+            Text("With Tap a Poster to Play off, a poster opens the title's page and Play starts the stream. A better stream (4K instead of 1080p, HDR, or a disc copy) takes over at the same spot, never on cellular data. Manual selection pauses automatic retries, better streams and next episodes.")
         }
         // "Show Details First" was a choice here before; posters now do that unless the toggle is on.
         .onAppear { if mode == "details" { mode = "instant" } }

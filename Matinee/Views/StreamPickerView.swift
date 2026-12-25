@@ -186,7 +186,7 @@ struct StreamPickerView: View {
                 model.notice = "No working match found. Choose another stream."
                 return
             }
-            play(match, engine: nil)
+            play(match, engine: nil, best: true)
         }
     }
 
@@ -228,7 +228,8 @@ struct StreamPickerView: View {
         if let u = URL(string: link) { openURL(u) }
     }
 
-    private func play(_ stream: StreamItem, engine: PlayerEngine?) {
+    /// `best`: Watcher picked it (Play Best Match), so a better one may still take over. One picked by hand stays.
+    private func play(_ stream: StreamItem, engine: PlayerEngine?, best: Bool = false) {
         checkingBest = false
         // A game that hasn't started yet never plays early.
         guard !target.meta.startsLater else { return }
@@ -258,6 +259,11 @@ struct StreamPickerView: View {
             }
         )
         request.isLive = target.meta.isLive
+        request.edition = target.meta.isLive ? nil : Edition.of(stream)
+        request.stream = stream
+        request.target = target
+        request.isAutomatic = best
+        request.streams = streams
         // When the file was already opened (Best Match checks the leading ones), its contents pick the player.
         request.probe = ProbeCache.shared.file(for: stream)
         // An episode its addon renamed: this device's save moves to the new id once playback starts.
