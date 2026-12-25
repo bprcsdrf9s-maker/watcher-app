@@ -180,18 +180,27 @@ final class MPVPlayer: ObservableObject {
         freePipRender()
         #endif
         mpv_set_wakeup_callback(h, nil, nil)
-        Self.destroyLater(h, after: commandQueue, on: eventQueue, keeping: layer)
+        Self.destroyLater(h, after: commandQueue, on: eventQueue, keeping: output)
+    }
+
+    /// What mpv draws into until it's destroyed.
+    private var output: [AnyObject] {
+        #if os(iOS)
+        return live.map { [layer, $0] } ?? [layer]
+        #else
+        return [layer]
+        #endif
     }
 
     /// Frees mpv only once every command already queued for it has run, then on the event queue (the
     /// queue that reads its events), so nothing can touch the handle after it's gone. Freeing it while a
     /// queued command was still using it crashed the app when a player closed in its first seconds.
     private static func destroyLater(_ h: OpaquePointer, after commands: DispatchQueue, on events: DispatchQueue,
-                             keeping layer: MPVMetalLayer, then done: (() -> Void)? = nil) {
+                             keeping output: [AnyObject], then done: (() -> Void)? = nil) {
         commands.async {
             events.async {
                 mpv_terminate_destroy(h)
-                _ = layer   // mpv draws into it until it's destroyed
+                withExtendedLifetime(output) {}   // mpv draws into it until it's destroyed
                 if let done { DispatchQueue.main.async(execute: done) }
             }
         }
@@ -217,6 +226,9 @@ final class MPVPlayer: ObservableObject {
         }
         mpv = h
 
+        #if os(iOS)
+        live = LiveOutput(layer) { [weak self] picture in self?.onPipFrame?(picture) }
+        #endif
         layer.framebufferOnly = true
         layer.backgroundColor = UIColor.black.cgColor
         // mpv takes the layer's address as a number (the layer stays alive in `layer`).
@@ -323,6 +335,8 @@ final class MPVPlayer: ObservableObject {
         guard let h = mpv else { done?(); return }
         #if os(iOS)
         freePipRender()   // the renderer has to go before mpv itself
+        live?.feed(false)
+        isLive = false
         #endif
         mpv = nil
         pictureTimer?.cancel()
@@ -332,7 +346,7 @@ final class MPVPlayer: ObservableObject {
         var paused: Int32 = 1
         mpv_set_property_async(h, 0, "pause", MPV_FORMAT_FLAG, &paused)
         Self.asyncCommand(h, ["stop"])
-        Self.destroyLater(h, after: commandQueue, on: eventQueue, keeping: layer, then: done)
+        Self.destroyLater(h, after: commandQueue, on: eventQueue, keeping: output, then: done)
     }
 
     // MARK: Changing to a better stream
@@ -698,9 +712,11 @@ final class MPVPlayer: ObservableObject {
 
     // MARK: Picture in Picture (iPhone/iPad)
     //
-    // mpv normally draws straight into the Metal layer, which iOS can't float in a PiP window.
-    // While PiP is on, mpv switches to its software renderer and hands each frame to
-    // MPVPictureInPicture as a pixel buffer; turning PiP off switches back to the Metal output.
+    // mpv normally draws straight into the Metal layer, which iOS can't float in a PiP window. While PiP is on, each
+    // picture also goes to MPVPictureInPicture just as it was decoded, and the Metal drawing rests: nothing in the
+    // video stops or starts, so there's no pause either way (LiveOutput).
+    // A player that opens while the window is up (the next episode) has no Metal output yet, and can't get one outside
+    // the app. There, mpv's software renderer makes the frames until PiP ends and mpv switches to the Metal output.
 
     #if os(iOS)
     /// Called on a background queue with each new frame while PiP rendering is on.
@@ -714,8 +730,6 @@ final class MPVPlayer: ObservableObject {
     /// Frames for the small window are at most this wide, which keeps it sharp without much CPU; more once they
     /// fill the screen. On pipQueue, like the two below.
     private var pipWidth = 1280
-    /// When the PiP layer last got a still frame, on pipQueue.
-    private var lastPreview = Date.distantPast
     private var lastFullFrame: Double?
     private var whenToLeave: (() -> Void)?
     /// Main thread. The latest wish to leave Picture in Picture counts.
@@ -724,16 +738,70 @@ final class MPVPlayer: ObservableObject {
     private(set) var isSwitchingBack = false
     private var startsAgain = false
 
-    var isRenderingForPip: Bool { pipRender != nil }
+    private var live: LiveOutput?
+    /// The window gets its pictures from the output that also draws the full screen. Main thread, like the two below.
+    private(set) var isLive = false
+    private var isResting = false
+    /// How many pictures Metal had drawn when it last went on.
+    private var drawnBefore: Int64 = 0
+
+    var isRenderingForPip: Bool { isLive || pipRender != nil }
     /// A small window is what the frames are for, and not just until the Metal output is back.
-    var isStayingInPip: Bool { startsAgain || (pipRender != nil && !isSwitchingBack) }
+    var isStayingInPip: Bool { startsAgain || isLive || (pipRender != nil && !isSwitchingBack) }
+
+    /// The finger is swiping up: the layer the window opens from shows the video itself from now on.
+    func warmUpForPip() {
+        guard !isRenderingForPip else { return }
+        live?.feed(true)
+    }
+
+    /// No window came of it.
+    func coolDownFromPip() {
+        guard !isLive else { return }
+        live?.feed(false)
+    }
+
+    /// The window is up: nothing sees the Metal layer, and outside the app it can't be drawn into.
+    func restMetal() {
+        guard isLive, !isResting else { return }
+        isResting = true
+        live?.rest(true)
+    }
+
+    /// The window is on its way back into the app: by the time it's there, so is the full picture.
+    func wakeMetal() {
+        guard isLive, isResting, let live else { return }
+        isResting = false
+        drawnBefore = live.drawn
+        live.rest(false)
+    }
+
+    /// `done` runs on the main thread once the Metal layer shows the video of right now.
+    private func leaveLive(_ done: @escaping () -> Void) {
+        wakeMetal()
+        leaving += 1
+        let request = leaving, started = Date()
+        func look() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+                guard let self, self.isLive, self.leaving == request, let live = self.live else { return }
+                let new = live.drawn - self.drawnBefore, waited = Date().timeIntervalSince(started)
+                // The next one starting means the one before is on screen. Paused, there's only one.
+                guard new >= 2 || (new == 1 && waited > 0.15) || waited > 1.5 else { look(); return }
+                self.isLive = false
+                live.feed(false)
+                done()
+            }
+        }
+        look()
+    }
 
     /// One still frame of the current video for the PiP layer, without leaving the Metal output.
     /// With a frame already in place, iOS can start PiP by itself when the app is swiped away.
     func capturePipPreview() {
         pipQueue.async {
-            guard self.pipRender == nil, let h = self.mpv, let buffer = self.snapshot(h) ?? self.blackFrame(h) else { return }
-            self.lastPreview = Date()
+            guard self.pipRender == nil, let h = self.mpv else { return }
+            if self.live?.showNow() == true { return }
+            guard let buffer = self.snapshot(h) ?? self.blackFrame(h) else { return }
             self.onPipFrame?(buffer)
         }
     }
@@ -812,7 +880,15 @@ final class MPVPlayer: ObservableObject {
 
     func startPictureInPictureRendering() {
         if isSwitchingBack { startsAgain = true; return }
-        guard let h = mpv, pipRender == nil else { return }
+        guard let h = mpv, pipRender == nil, !isLive else { return }
+        if let live, live.showNow() {
+            leaving += 1
+            isLive = true
+            isResting = false
+            drawnBefore = live.drawn
+            live.feed(true)
+            return
+        }
         var params = [
             mpv_render_param(type: MPV_RENDER_PARAM_API_TYPE, data: UnsafeMutableRawPointer(pipAPI)),
             mpv_render_param(type: MPV_RENDER_PARAM_INVALID, data: nil),
@@ -829,16 +905,8 @@ final class MPVPlayer: ObservableObject {
             Unmanaged<MPVPlayer>.fromOpaque(raw).takeUnretainedValue().pipFrameMayBeReady()
         }, Unmanaged.passUnretained(self).toOpaque())
         let hwdec = hardwareDecoding
-        let canDraw = UIApplication.shared.applicationState != .background
         commandQueue.async {
             guard self.mpv == h else { return }
-            // The window opens on the layer's still frame, and shows it until the new output has caught up.
-            if canDraw {
-                self.pipQueue.sync {
-                    guard Date().timeIntervalSince(self.lastPreview) > 0.4, let now = self.snapshot(h) else { return }
-                    self.onPipFrame?(now)
-                }
-            }
             self.changeOutput(h) {
                 // Software rendering needs decoded frames in memory.
                 mpv_set_property_string(h, "hwdec", hwdec ? "videotoolbox-copy" : "no")
@@ -866,6 +934,7 @@ final class MPVPlayer: ObservableObject {
     /// goes back at least a second for it: just over a second after one is when the least has to be caught up.
     /// `drawn` runs on the main thread once the Metal layer shows the video.
     func leavePictureInPicture(drawn: @escaping () -> Void) {
+        if isLive { leaveLive(drawn); return }
         leaving += 1
         let request = leaving
         let leave: () -> Void = { [weak self] in
@@ -909,6 +978,16 @@ final class MPVPlayer: ObservableObject {
     /// `setVideoEnabled(true)`, since Metal can't draw there.
     func stopPictureInPictureRendering(showing: Bool, drawn: (() -> Void)? = nil) {
         startsAgain = false
+        if isLive {
+            if showing { leaveLive { drawn?() }; return }
+            leaving += 1
+            isLive = false
+            live?.feed(false)
+            setVideoEnabled(false)   // closes the Metal output, so nothing is drawn when it's woken
+            isResting = false
+            live?.rest(false)
+            return
+        }
         guard let h = mpv, pipRender != nil else { drawn?(); return }
         let hwdec = hardwareDecoding
         leaving += 1
@@ -1550,6 +1629,9 @@ final class MPVPlayer: ObservableObject {
         onMain {
             self.audioTracks = audio
             self.subtitleTracks = subs
+            #if os(iOS)
+            self.live?.drawSubtitles(subs.contains(where: \.selected))
+            #endif
         }
     }
 

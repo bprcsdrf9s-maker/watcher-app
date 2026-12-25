@@ -10,6 +10,7 @@ options:
 packages:
   MPVKit:
     url: https://github.com/mpvkit/MPVKit
+    # WatcherOutput.m relies on the insides of this very version: check it before changing this.
     exactVersion: 1.1.0-n9.0.2
 
 settings:
@@ -30,6 +31,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.daniel.matinee
+        SWIFT_OBJC_BRIDGING_HEADER: Matinee/Player/Watcher-Bridging-Header.h
         PRODUCT_NAME: Matinee
         TARGETED_DEVICE_FAMILY: "1,2"
         # A real Mac app too (Mac Catalyst): built on the Mac and signed to run locally, so it can live

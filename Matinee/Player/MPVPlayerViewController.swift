@@ -365,15 +365,16 @@ final class MPVPlayerViewController: UIViewController {
         }
     }
 
-    /// The finger is swiping up: the small window opens on this picture.
+    /// The finger is swiping up (or a call came in, or Control Center).
     @objc private func willResignActive() {
-        pip?.refreshPreview(now: true)
+        pip?.warmUp()
     }
 
     @objc private func didEnterBackground() {
         pip?.abandonSettling()
         // Picture in Picture keeps playing outside the app.
-        if pip?.isActive == true || player.isStayingInPip { return }
+        if pip?.isActive == true || player.isStayingInPip { player.restMetal(); return }
+        player.coolDownFromPip()
         player.pause()
         player.setVideoEnabled(false)
         videoOff = true
@@ -386,7 +387,7 @@ final class MPVPlayerViewController: UIViewController {
     @objc private func didBecomeActive() {
         // Back in the app: the video goes from the small window to full screen by itself. (Asked any sooner, iOS
         // ignores it.)
-        if pip?.isActive == true { pip?.comeBack() } else { showVideoAgain() }
+        if pip?.isActive == true { pip?.comeBack() } else { player.coolDownFromPip(); showVideoAgain() }
     }
 
     private func showVideoAgain() {
@@ -398,8 +399,8 @@ final class MPVPlayerViewController: UIViewController {
 
     private func pipEnded(restored: Bool, showing: Bool) {
         if !showing { videoOff = true }
-        // The output that's built next has the screen's size of that moment.
-        if restored, showing { outputPixels = .zero }
+        // An output that's built next has the screen's size of that moment. One that was only resting is still the same.
+        if restored, showing, !player.isLive { outputPixels = .zero }
         // Closed with its ✕: the video waits, paused, at this spot.
         if !restored { session.saveNow() }
         view.setNeedsLayout()
@@ -1199,6 +1200,7 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
     func comeBack() {
         guard isActive, !restoring else { return }
         restoring = true
+        player?.wakeMetal()
         controller?.closeIntoApp(closing: { [weak self] in self?.closing ?? true },
                                  gaveUp: { [weak self] in self?.restoring = false })
     }
@@ -1235,11 +1237,17 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
 
     /// Every few seconds of playback, puts a fresh still frame in the PiP layer, so a swipe home
     /// has something to start from. Cheap: one downscaled frame per 4 s, only while playing.
-    func refreshPreview(now: Bool = false) {
+    func refreshPreview() {
         guard let player, player.started, !player.paused, !isActive, !waitingToStart, !isSettling,
-              !player.isRenderingForPip, now || Date() >= nextPreview else { return }
+              !player.isRenderingForPip, Date() >= nextPreview else { return }
         nextPreview = Date().addingTimeInterval(4)
         player.capturePipPreview()
+    }
+
+    /// A swipe home has begun, perhaps: the window should open on the video as it is at that moment.
+    func warmUp() {
+        guard let player, player.started, !player.paused, !isActive, !waitingToStart, !isSettling else { return }
+        player.warmUpForPip()
     }
 
     private func tryStart(attempt: Int) {
@@ -1349,18 +1357,23 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
         closing = false
         keepFrames()
         // Started by a swipe home (not the button): switch mpv to frames for the PiP window now.
-        guard let player, !player.isRenderingForPip || player.isSwitchingBack else { return }
-        waitingToStart = false
-        syncTimebase()
-        player.startPictureInPictureRendering()
+        if let player, !player.isRenderingForPip || player.isSwitchingBack {
+            waitingToStart = false
+            syncTimebase()
+            player.startPictureInPictureRendering()
+        }
+        // On the way out of the app. (With the button, the full screen plays on until the window is there.)
+        if UIApplication.shared.applicationState != .active { player?.restMetal() }
     }
 
     func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
         setLayer(front: true)
+        player?.restMetal()
     }
 
     func pictureInPictureControllerWillStopPictureInPicture(_ controller: AVPictureInPictureController) {
         closing = true
+        if UIApplication.shared.applicationState != .background { player?.wakeMetal() }
     }
 
     func pictureInPictureController(_ controller: AVPictureInPictureController,
