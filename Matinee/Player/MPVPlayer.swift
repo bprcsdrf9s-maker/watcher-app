@@ -714,6 +714,8 @@ final class MPVPlayer: ObservableObject {
     /// Frames for the small window are at most this wide, which keeps it sharp without much CPU; more once they
     /// fill the screen. On pipQueue, like the two below.
     private var pipWidth = 1280
+    /// When the PiP layer last got a still frame, on pipQueue.
+    private var lastPreview = Date.distantPast
     private var lastFullFrame: Double?
     private var whenToLeave: (() -> Void)?
     /// Main thread. The latest wish to leave Picture in Picture counts.
@@ -731,6 +733,7 @@ final class MPVPlayer: ObservableObject {
     func capturePipPreview() {
         pipQueue.async {
             guard self.pipRender == nil, let h = self.mpv, let buffer = self.snapshot(h) ?? self.blackFrame(h) else { return }
+            self.lastPreview = Date()
             self.onPipFrame?(buffer)
         }
     }
@@ -826,8 +829,16 @@ final class MPVPlayer: ObservableObject {
             Unmanaged<MPVPlayer>.fromOpaque(raw).takeUnretainedValue().pipFrameMayBeReady()
         }, Unmanaged.passUnretained(self).toOpaque())
         let hwdec = hardwareDecoding
+        let canDraw = UIApplication.shared.applicationState != .background
         commandQueue.async {
             guard self.mpv == h else { return }
+            // The window opens on the layer's still frame, and shows it until the new output has caught up.
+            if canDraw {
+                self.pipQueue.sync {
+                    guard Date().timeIntervalSince(self.lastPreview) > 0.4, let now = self.snapshot(h) else { return }
+                    self.onPipFrame?(now)
+                }
+            }
             self.changeOutput(h) {
                 // Software rendering needs decoded frames in memory.
                 mpv_set_property_string(h, "hwdec", hwdec ? "videotoolbox-copy" : "no")
@@ -927,7 +938,8 @@ final class MPVPlayer: ObservableObject {
         eventQueue.asyncAfter(deadline: .now() + 0.02) {
             guard self.mpv == h else { return }
             if self.getString(h, "video-frame-info/interlaced") != nil || Date() > until {
-                self.onMain(done)
+                // Known a moment before it's on screen; until then the layer shows the picture from before the window.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: done)
             } else {
                 self.whenDrawn(h, until: until, done)
             }
@@ -979,8 +991,22 @@ final class MPVPlayer: ObservableObject {
             }
         }
         CVPixelBufferUnlockBaseAddress(buffer, [])
+        labelColors(of: buffer, h)
         onPipFrame?(buffer)
         leaveIfDue(h)
+    }
+
+    /// mpv's software renderer hands over HDR colors as they are in the file. Without a label iOS takes them for
+    /// ordinary ones, and the film looks gray.
+    private func labelColors(of buffer: CVPixelBuffer, _ h: OpaquePointer) {
+        let transfer: CFString
+        switch getString(h, "video-params/gamma") {
+        case "pq": transfer = kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ
+        case "hlg": transfer = kCVImageBufferTransferFunction_ITU_R_2100_HLG
+        default: return
+        }
+        CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, transfer, .shouldPropagate)
+        CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
     }
 
     private func pipBuffer(width: Int, height: Int) -> CVPixelBuffer? {
@@ -999,6 +1025,7 @@ final class MPVPlayer: ObservableObject {
         guard let pool = pipPool else { return nil }
         var buffer: CVPixelBuffer?
         CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer)
+        if let buffer { CVBufferRemoveAllAttachments(buffer) }   // it may have held an HDR frame before
         return buffer
     }
     #endif

@@ -246,6 +246,8 @@ final class MPVPlayerViewController: UIViewController {
         }
 
         let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(willResignActive),
+                           name: UIApplication.willResignActiveNotification, object: nil)
         center.addObserver(self, selector: #selector(didEnterBackground),
                            name: UIApplication.didEnterBackgroundNotification, object: nil)
         center.addObserver(self, selector: #selector(willEnterForeground),
@@ -361,6 +363,11 @@ final class MPVPlayerViewController: UIViewController {
             guard let self, !self.closed else { return }
             self.player.addSubtitles(subs)
         }
+    }
+
+    /// The finger is swiping up: the small window opens on this picture.
+    @objc private func willResignActive() {
+        pip?.refreshPreview(now: true)
     }
 
     @objc private func didEnterBackground() {
@@ -1228,9 +1235,9 @@ final class MPVPictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
 
     /// Every few seconds of playback, puts a fresh still frame in the PiP layer, so a swipe home
     /// has something to start from. Cheap: one downscaled frame per 4 s, only while playing.
-    func refreshPreview() {
+    func refreshPreview(now: Bool = false) {
         guard let player, player.started, !player.paused, !isActive, !waitingToStart, !isSettling,
-              !player.isRenderingForPip, Date() >= nextPreview else { return }
+              !player.isRenderingForPip, now || Date() >= nextPreview else { return }
         nextPreview = Date().addingTimeInterval(4)
         player.capturePipPreview()
     }
