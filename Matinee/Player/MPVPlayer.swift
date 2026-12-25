@@ -139,6 +139,7 @@ final class MPVPlayer: ObservableObject {
     private var subtitleWaits = 0
     private var subtitleLanguages = ""
     private var autoSubtitles = false
+    private var audioLanguages = ""
 
     struct Options {
         var hardwareDecoding = true
@@ -147,6 +148,8 @@ final class MPVPlayer: ObservableObject {
         var autoSubtitles = false
         /// A live channel or game: reopened at the live edge, never at an old time.
         var isLive = false
+        /// This screen can show HDR: send it HDR pictures as they are, instead of converted to ordinary colors.
+        var hdrScreen = false
         /// Opened behind a Picture in Picture window that's already up (the next episode): frames go there from
         /// the start.
         var pictureInPicture = false
@@ -230,7 +233,11 @@ final class MPVPlayer: ObservableObject {
         set("hdr-compute-peak", "no")
         #endif
         set("network-timeout", "30")
+        audioLanguages = options.audioLanguages
         set("alang", options.audioLanguages)
+        // The file waits here, open but not started, until `chooseTracks` has picked its sound.
+        mpv_hook_add(h, 0, "on_preloaded", 0)
+        if options.hdrScreen { mpv_observe_property(h, 0, "video-params/gamma", MPV_FORMAT_STRING) }
         set("audio-exclusive", "yes")
 
         set("subs-match-os-language", "no")
@@ -850,9 +857,20 @@ final class MPVPlayer: ObservableObject {
                 }
             case "track-list/count", "aid", "sid":
                 refreshTracks(h)
+            case "video-params/gamma":
+                // Observed only on an HDR screen. mpv can't tell what an Apple screen can do, so left alone it
+                // converts every HDR picture to ordinary colors. Ordinary video stays as it was.
+                if let gamma = getString(h, "video-params/gamma") {
+                    mpv_set_property_string(h, "target-colorspace-hint", ["pq", "hlg"].contains(gamma) ? "yes" : "auto")
+                }
             default:
                 break
             }
+        case MPV_EVENT_HOOK:
+            guard let data = event.data else { return }
+            // A stream opened again after a lost connection keeps the tracks it had (`restoreTracks`).
+            if !reopening { chooseTracks(h) }
+            mpv_hook_continue(h, data.assumingMemoryBound(to: mpv_event_hook.self).pointee.id)
         case MPV_EVENT_FILE_LOADED:
             if reopening {
                 reopening = false
@@ -1040,6 +1058,34 @@ final class MPVPlayer: ObservableObject {
             self.failure = why
             self.errorMessage = message
         }
+    }
+
+    /// Before the file's tracks are opened: the best sound track in the viewer's language (see `SoundChoice`;
+    /// mpv itself goes by the file's "default" mark), and a Blu-ray's Dolby Vision left out. That kind keeps half of
+    /// its picture data in a second layer mpv can't read; the HDR10 picture under it is whole.
+    private func chooseTracks(_ h: OpaquePointer) {
+        var ids: [Int] = [], sounds: [ProbedFile.Audio] = [], programs: Set<Int> = []
+        for i in 0..<max(0, getInt(h, "track-list/count")) {
+            let track = "track-list/\(i)"
+            switch getString(h, "\(track)/type") {
+            case "audio":
+                ids.append(getInt(h, "\(track)/id"))
+                programs.insert(getInt(h, "\(track)/program-id"))
+                sounds.append(ProbedFile.Audio(
+                    codec: getString(h, "\(track)/codec") ?? "", channels: getInt(h, "\(track)/demux-channel-count"),
+                    profile: getString(h, "\(track)/codec-profile"), language: getString(h, "\(track)/lang"),
+                    title: getString(h, "\(track)/title"), isDefault: getFlag(h, "\(track)/default"),
+                    isExtra: getFlag(h, "\(track)/visual-impaired") || getFlag(h, "\(track)/hearing-impaired")))
+            case "video" where getInt(h, "\(track)/dolby-vision-profile") == 7:
+                mpv_set_property_string(h, "vf", "format:dolbyvision=no")
+            default:
+                break
+            }
+        }
+        // A live stream's sound belongs to one of its picture qualities; mpv keeps those together.
+        guard sounds.count > 1, programs.count == 1, getString(h, "file-format")?.contains("hls") != true,
+              let best = SoundChoice.best(sounds, languages: audioLanguages) else { return }
+        mpv_set_property_string(h, "aid", String(ids[best]))
     }
 
     private func keepTracks(_ h: OpaquePointer) {

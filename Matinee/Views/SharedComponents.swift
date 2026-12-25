@@ -598,23 +598,26 @@ struct QuickLaunch: View {
             for step in 0..<120 {
                 guard !Task.isCancelled, !completed else { return }
                 if streams.started && streams.allLoaded { break }
-                // After a short ranking window, start right away only with a strong result: the
-                // target resolution, no camera copy or upscale, a WEB-DL/Blu-ray/remux source, more
-                // than stereo, and a picture Apple devices show. Anything weaker waits up to 5 seconds
-                // for slower providers.
+                // After a short ranking window, start right away only with a disc-quality result, and
+                // after 3 seconds with a strong one: the target resolution, no camera copy or upscale, a
+                // WEB-DL/Blu-ray/remux source, more than stereo, and a picture Apple devices show.
+                // Anything weaker waits up to 5 seconds for slower providers.
                 // Meanwhile the leading files are opened in the background, to see what they really contain.
                 if step >= 5 && step % 5 == 0, !target.meta.isLive {
                     ProbeCache.shared.start(UpNext.contenders(target, streams: streams, count: 4))
                 }
-                if step >= 15 && step % 5 == 0, let best = streams.best {
-                    if BestStream.isStrong(best, target: top, probe: ProbeCache.shared.file(for: best)) || step >= 50 { break }
+                if step >= 15 && step % 5 == 0,
+                   let best = target.meta.isLive ? streams.best : UpNext.contenders(target, streams: streams, count: 1).first {
+                    let file = ProbeCache.shared.file(for: best)
+                    if step >= 50 || BestStream.isTop(best, target: top, probe: file)
+                        || ((step >= 30 || target.meta.isLive) && BestStream.isStrong(best, target: top, probe: file)) { break }
                 }
                 do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
             }
             guard !Task.isCancelled, !completed else { return }
             // Pick by the files themselves: wait (briefly) for the leading ones to be read, skipping any that
             // turn out dead or a debrid "not cached yet" clip.
-            await UpNext.checkFiles(target, streams: streams, upTo: 4)
+            await UpNext.checkFiles(target, streams: streams, upTo: 4, patience: 3)
             guard !Task.isCancelled, !completed else { return }
             guard visible, phase == .active, let account, account.key == model.currentAccount?.key,
                   account.profileId == model.activeProfileId else { finish(cancel); return }

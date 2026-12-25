@@ -319,6 +319,7 @@ struct AdvancedSettingsView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(Pref.engine) private var engine = PlayerEngine.automatic.rawValue
     @AppStorage(Pref.hardwareDecoding) private var hwdec = true
+    @AppStorage(Pref.hdrOutput) private var hdr = true
     @AppStorage(Pref.skipSeconds) private var skip = 10
     @AppStorage(Pref.audioLanguages) private var alang = "en,eng"
     @AppStorage(Pref.subtitleLanguages) private var slang = "en,eng"
@@ -346,10 +347,11 @@ struct AdvancedSettingsView: View {
                     Text("30 seconds").tag(30)
                 }
                 Toggle("Hardware Decoding", isOn: $hwdec)
+                Toggle("HDR in the Universal Engine", isOn: $hdr)
             } header: {
                 Text("Player")
             } footer: {
-                Text((PlayerEngine(rawValue: engine) ?? .automatic).detail + " Leave hardware decoding on unless a video stutters or shows green frames.")
+                Text((PlayerEngine(rawValue: engine) ?? .automatic).detail + " Leave hardware decoding on unless a video stutters or shows green frames, and HDR on unless its colors look wrong.")
             }
 
             Section {

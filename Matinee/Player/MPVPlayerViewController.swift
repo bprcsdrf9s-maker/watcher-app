@@ -144,6 +144,7 @@ final class MPVPlayerViewController: UIViewController {
             subtitleLanguages: defaults.string(forKey: Pref.subtitleLanguages) ?? "en,eng",
             autoSubtitles: defaults.bool(forKey: Pref.autoSubtitles),
             isLive: request.isLive,
+            hdrScreen: defaults.bool(forKey: Pref.hdrOutput) && (view.window?.screen ?? UIScreen.main).potentialEDRHeadroom > 1,
             pictureInPicture: inheritedPip?.isActive == true
         )
         inheritedPip?.show(player)

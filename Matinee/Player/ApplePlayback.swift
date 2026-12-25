@@ -49,7 +49,7 @@ final class ApplePlayback: ObservableObject, PlayerControlling {
     func loadTracks() {
         guard let item = player?.currentItem else { return }
         Task { @MainActor [weak self] in
-            let audio = try? await item.asset.loadMediaSelectionGroup(for: .audible)
+            let audio = await AppleSound.turnOn(for: item)
             let legible = await AppleSubtitles.turnOn(for: item)
             guard let self else { return }
             self.audioGroup = audio

@@ -30,6 +30,14 @@ struct ProbedFile: Equatable, Sendable {
         var channels: Int
         /// FFmpeg's profile name when the header gives one ("DTS-HD MA", "Dolby Digital Plus + Dolby Atmos").
         var profile: String?
+        /// The track's language ("eng"); nil when the file doesn't say.
+        var language: String? = nil
+        /// The track's own name ("DTS-HD MA 7.1", "Director's Commentary").
+        var title: String? = nil
+        /// The file marks it as the track to play.
+        var isDefault = false
+        /// The file marks it as commentary, audio description or the like.
+        var isExtra = false
     }
 
     /// FFmpeg's demuxer name: "matroska,webm", "mov,mp4,m4a,3gp,3g2,mj2", "hls", ...
@@ -93,9 +101,9 @@ struct ProbedFile: Equatable, Sendable {
     }
 
     /// The picture reaches the screen with the player that will play it: Apple's player when it can,
-    /// otherwise mpv. In mpv, Dolby Vision profile 7 (Blu-ray dual layer) can play as sound over a black
-    /// screen and profile 5 (Dolby Vision only, no HDR10 base) shows wrong colors; Apple's player shows
-    /// MP4 Dolby Vision properly.
+    /// otherwise mpv. Dolby Vision without an HDR10 picture under it (profile 5) can show wrong colors in mpv;
+    /// Apple's player shows MP4 Dolby Vision properly. Blu-ray Dolby Vision (profile 7) always has an HDR10
+    /// picture, and mpv plays that one (`MPVPlayer` leaves the Dolby Vision part out).
     func showsPicture(hardwareAV1: Bool) -> Bool {
         appleCanPlay(hardwareAV1: hardwareAV1) || mpvShowsPicture(hardwareAV1: hardwareAV1)
     }
@@ -104,7 +112,8 @@ struct ProbedFile: Equatable, Sendable {
     func mpvShowsPicture(hardwareAV1: Bool) -> Bool {
         guard let v = video else { return true }
         guard decodable(hardwareAV1: hardwareAV1) else { return false }
-        return !(v.dvProfile == 7 || v.dvProfile == 5 || (v.dvProfile != nil && v.dvCompatibility == 0))
+        if v.dvProfile == 7 { return true }
+        return !(v.dvProfile == 5 || (v.dvProfile != nil && v.dvCompatibility == 0))
     }
 
     /// Whether Apple's player, which can't load addon subtitles, should play this file (one it can play) when
@@ -119,6 +128,8 @@ struct ProbedFile: Equatable, Sendable {
     /// the description (its metadata is inside the video), so `saysHDR10Plus` lifts a real HDR10 file to it.
     func hdrRank(saysHDR10Plus: Bool) -> Int? {
         guard let v = video else { return nil }
+        // Blu-ray Dolby Vision plays as its HDR10 picture.
+        if v.dvProfile == 7 { return saysHDR10Plus ? 4 : 3 }
         if let profile = v.dvProfile {
             let base = v.dvCompatibility ?? (profile == 5 ? 0 : 1)
             if [1, 6].contains(base) || v.transfer == .pq { return 5 }
@@ -135,37 +146,41 @@ struct ProbedFile: Equatable, Sendable {
 
     // MARK: Sound
 
-    /// The best sound in the file, on `BestStream.Score.audio`'s scale. The header gives the codec and
-    /// channel count; Atmos, DTS:X and DTS-HD MA ride inside the stream and the header often doesn't name
-    /// them, so `labelRank` (the description's rank) only lifts a track of the same codec family.
-    func audioRank(labelRank: Int) -> Int? {
-        guard !audio.isEmpty else { return nil }
-        return audio.map { a -> Int in
-            let profile = (a.profile ?? "").lowercased()
-            let own: Int
-            let family: Set<Int>
-            switch a.codec {
-            case "truehd":
-                // An "Atmos" in the description (rank 6 or 10) on a real TrueHD track is TrueHD Atmos.
-                own = (profile.contains("atmos") || [6, 10].contains(labelRank)) ? 10 : 8; family = [8, 10]
-            case "dts":
-                own = profile.contains("dts:x") ? 9 : profile.contains("ma") ? 7 : profile.contains("hd") ? 5 : 3
-                family = [3, 5, 7, 9]
-            case "eac3":
-                own = profile.contains("atmos") ? 6 : 4; family = [4, 6]
-            case "ac3": own = 2; family = [2]
-            case "flac", "alac", "pcm_s16le", "pcm_s24le": own = 3; family = []
-            case "aac", "opus", "mp3", "vorbis": own = 1; family = []
-            default: own = 0; family = []
-            }
-            return family.contains(labelRank) ? max(own, labelRank) : own
-        }.max()
+    /// The track that plays for a viewer with this audio language setting ("en,eng"): see `SoundChoice`.
+    func playedAudio(languages: String) -> Audio? {
+        SoundChoice.best(audio, languages: languages).map { audio[$0] }
     }
 
-    /// The widest sound track, on `BestStream.Score.channels`' scale (3 7.1, 2 5.1, 1 stereo).
-    var channelsRank: Int? {
-        guard let most = audio.map(\.channels).max(), most > 0 else { return nil }
-        return most >= 8 ? 3 : most >= 6 ? 2 : most >= 2 ? 1 : 0
+    /// The sound that will play, on `BestStream.Score.audio`'s scale. The header gives the codec and
+    /// channel count; Atmos, DTS:X and DTS-HD MA ride inside the stream and the header often doesn't name
+    /// them, so `labelRank` (the description's rank) only lifts a track of the same codec family.
+    func audioRank(labelRank: Int, languages: String = "en,eng") -> Int? {
+        guard let track = playedAudio(languages: languages) else { return nil }
+        let own = track.rank
+        let family: Set<Int>
+        switch track.codec {
+        // An "Atmos" in the description (rank 6 or 10) on a real TrueHD track is TrueHD Atmos.
+        case "truehd": return [6, 10].contains(labelRank) ? 10 : own
+        case "dts": family = [3, 5, 7, 9]
+        case "eac3": family = [4, 6]
+        default: family = []
+        }
+        return family.contains(labelRank) ? max(own, labelRank) : own
+    }
+
+    /// How wide the sound that will play is, on `BestStream.Score.channels`' scale (3 7.1, 2 5.1, 1 stereo).
+    func channelsRank(languages: String = "en,eng") -> Int? {
+        guard let channels = playedAudio(languages: languages)?.channels, channels > 0 else { return nil }
+        return channels >= 8 ? 3 : channels >= 6 ? 2 : channels >= 2 ? 1 : 0
+    }
+
+    /// Whether the file has sound in one of these languages ("en", "ja"). Nil when it can't say: no track
+    /// names its language.
+    func speaks(_ languages: Set<String>) -> Bool? {
+        let main = audio.filter { !$0.isAside }
+        let spoken = (main.isEmpty ? audio : main).map { LanguageCode.canonical($0.language) }
+        if spoken.contains(where: { $0.map(languages.contains) ?? false }) { return true }
+        return spoken.isEmpty || spoken.contains(nil) ? nil : false
     }
 
     // MARK: Badges
@@ -186,7 +201,7 @@ struct ProbedFile: Equatable, Sendable {
         }
         if let v = video {
             let base = v.dvCompatibility ?? (v.dvProfile == 5 ? 0 : 1)
-            if v.dvProfile != nil && showsPicture(hardwareAV1: hardwareAV1) {
+            if v.dvProfile != nil && v.dvProfile != 7 && showsPicture(hardwareAV1: hardwareAV1) {
                 out.append("Dolby Vision")
             } else if v.transfer == .pq || (v.dvProfile != nil && [1, 6].contains(base)) {
                 // A Dolby Vision file whose Dolby Vision part won't be used here still has its HDR10 picture.
@@ -213,6 +228,80 @@ struct ProbedFile: Equatable, Sendable {
     /// movie or episode should be.
     func isPlaceholderClip(isTitle: Bool, isLive: Bool) -> Bool {
         ProgressRules.isPlaceholderClip(duration: duration, isLive: isLive, isTitle: isTitle)
+    }
+}
+
+extension ProbedFile.Audio {
+    /// Not the film's own sound: a commentary, a description for blind viewers, the music alone.
+    var isAside: Bool {
+        isExtra || (title ?? "").lowercased().range(
+            of: #"comment(ary|aries)|descri(ptive|ption|bed)|visually|for the blind|isolated|(music|score|effects) only|karaoke|(^|[^a-z])(ad|dvs)([^a-z]|$)"#,
+            options: .regularExpression) != nil
+    }
+
+    /// How good the track is, on `BestStream.Score.audio`'s scale, from its codec, profile and own name.
+    var rank: Int {
+        let says = ((profile ?? "") + " " + (title ?? "")).lowercased()
+        switch codec {
+        case "truehd": return says.contains("atmos") ? 10 : 8
+        case "dts":
+            if ["dts:x", "dts-x", "dtsx"].contains(where: says.contains) { return 9 }
+            let master = says.range(of: #"dts[-. ]?hd[-. ]?ma|master audio|(^|[^a-z])ma([^a-z]|$)"#, options: .regularExpression) != nil
+            // A plain DTS track has at most 6.1 channels.
+            if master || channels >= 8 { return 7 }
+            return says.contains("hd") ? 5 : 3
+        case "eac3": return says.contains("atmos") ? 6 : 4
+        case "ac3": return 2
+        // Lossless, like DTS-HD MA.
+        case "flac", "alac": return 7
+        case _ where codec.hasPrefix("pcm_"): return 7
+        case "aac", "opus", "mp3", "vorbis": return 1
+        default: return 0
+        }
+    }
+}
+
+/// Which of a file's sound tracks plays: the viewer's language first, never a commentary while the film's own
+/// sound is there, then the best one. Players go by the file's "default" mark alone, and many Blu-ray copies put
+/// that on a small Dolby Digital track kept for old receivers, or have a commentary first.
+enum SoundChoice {
+    static func best(_ tracks: [ProbedFile.Audio], languages setting: String) -> Int? {
+        let all = Array(tracks.indices)
+        let film = all.filter { !tracks[$0].isAside }
+        let pool = film.isEmpty ? all : film
+        guard let first = pool.first else { return nil }
+
+        let wanted = LanguageCode.list(setting)
+        func place(_ i: Int) -> Int? { LanguageCode.canonical(tracks[i].language).flatMap(wanted.firstIndex(of:)) }
+        var group: [Int]
+        if let top = pool.compactMap(place).min() {
+            group = pool.filter { place($0) == top }
+            // A setting that names one kind of a language ("pt-BR", "pob") gets that one when it's there.
+            for code in setting.lowercased().split(separator: ",").map({ $0.trimmingCharacters(in: .whitespaces) })
+            where (code.contains("-") || code == "pob") && LanguageCode.canonical(code) == wanted[top] {
+                let exact = group.filter { tracks[$0].language?.lowercased() == code }
+                if !exact.isEmpty { group = exact; break }
+            }
+        } else {
+            // None in the viewer's language: the one the file says to play, and others in that same language.
+            let marked = pool.filter { tracks[$0].isDefault }
+            let home = marked.first ?? first
+            let language = LanguageCode.canonical(tracks[home].language)
+            if language == nil && marked.count == 1 { return home }
+            group = pool.filter { LanguageCode.canonical(tracks[$0].language) == language }
+        }
+        return group.max { a, b in
+            let x = order(tracks[a]), y = order(tracks[b])
+            if x != y { return x.lexicographicallyPrecedes(y) }
+            return a > b   // the earlier track wins a tie
+        }
+    }
+
+    /// Surround before stereo, then the codec, then more channels, then the file's own mark.
+    private static func order(_ track: ProbedFile.Audio) -> [Int] {
+        // Headers seldom say that a DTS track is DTS-HD, and even a plain one has more bits than Dolby Digital Plus.
+        let codec = track.codec == "dts" ? max(track.rank, 5) : track.rank
+        return [track.channels >= 5 ? 1 : 0, codec, track.channels, track.isDefault ? 1 : 0]
     }
 }
 

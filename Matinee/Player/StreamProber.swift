@@ -131,8 +131,14 @@ enum StreamProber {
                                          transfer: transfer, dvProfile: dvProfile, dvCompatibility: dvCompatibility)
             case AVMEDIA_TYPE_AUDIO:
                 let profile = avcodec_profile_name(par.pointee.codec_id, par.pointee.profile).map { String(cString: $0) }
+                func tag(_ name: String) -> String? {
+                    av_dict_get(stream.pointee.metadata, name, nil, 0)?.pointee.value.map { String(cString: $0) }
+                }
+                // Default (0x0001); comment, karaoke, for hard of hearing or blind viewers, effects only (0x03A8).
+                let marks = stream.pointee.disposition
                 audio.append(ProbedFile.Audio(codec: codec, channels: Int(par.pointee.ch_layout.nb_channels),
-                                              profile: profile))
+                                              profile: profile, language: tag("language"), title: tag("title") ?? tag("handler_name"),
+                                              isDefault: marks & 0x0001 != 0, isExtra: marks & 0x03A8 != 0))
             case AVMEDIA_TYPE_SUBTITLE:
                 // Forced tracks (0x0040) only translate signs and foreign lines.
                 guard stream.pointee.disposition & 0x0040 == 0,

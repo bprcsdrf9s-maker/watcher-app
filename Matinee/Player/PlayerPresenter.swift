@@ -115,6 +115,51 @@ enum AppleSubtitles {
     }
 }
 
+/// The sound Apple's player starts with: by the audio language setting and `SoundChoice`, like the Universal
+/// Engine. (By itself it goes by the device's language and the file's "default" mark.)
+enum AppleSound {
+    @discardableResult
+    static func turnOn(for item: AVPlayerItem) async -> AVMediaSelectionGroup? {
+        guard let group = try? await item.asset.loadMediaSelectionGroup(for: .audible) else { return nil }
+        guard group.options.count > 1 else { return group }
+        // Each track's codec, language and channel count (none for a playlist).
+        var tracks: [(codec: FourCharCode, language: String?, channels: Int)] = []
+        for track in (try? await item.asset.loadTracks(withMediaType: .audio)) ?? [] {
+            guard let (formats, language) = try? await track.load(.formatDescriptions, .languageCode) else { continue }
+            for format in formats {
+                let channels = format.audioStreamBasicDescription.map { Int($0.mChannelsPerFrame) } ?? 0
+                tracks.append((format.mediaSubType.rawValue, LanguageCode.canonical(language), channels))
+            }
+        }
+        let sounds = group.options.map { option -> ProbedFile.Audio in
+            let codec = option.mediaSubTypes.first?.uint32Value ?? 0
+            let language = option.extendedLanguageTag ?? option.locale?.identifier
+            let same = tracks.filter { $0.codec == codec && $0.language == LanguageCode.canonical(language) }
+            return ProbedFile.Audio(codec: name(codec), channels: same.map(\.channels).max() ?? 0, profile: nil, language: language,
+                                    title: option.displayName, isDefault: option == group.defaultOption,
+                                    isExtra: option.hasMediaCharacteristic(.describesVideoForAccessibility)
+                                        || option.hasMediaCharacteristic(.isAuxiliaryContent))
+        }
+        let setting = UserDefaults.standard.string(forKey: Pref.audioLanguages) ?? ""
+        if let best = SoundChoice.best(sounds, languages: setting),
+           item.currentMediaSelection.selectedMediaOption(in: group) != group.options[best] {
+            item.select(group.options[best], in: group)
+        }
+        return group
+    }
+
+    private static func name(_ codec: FourCharCode) -> String {
+        switch codec {
+        case kAudioFormatEnhancedAC3: return "eac3"
+        case kAudioFormatAC3: return "ac3"
+        case kAudioFormatAppleLossless: return "alac"
+        case kAudioFormatFLAC: return "flac"
+        case kAudioFormatLinearPCM: return "pcm_s16le"
+        default: return "aac"
+        }
+    }
+}
+
 /// Tracks one playback for resume and Stremio progress, whichever player is showing it.
 @MainActor
 final class PlaybackSession {
@@ -1259,7 +1304,10 @@ final class ApplePlayerViewController: ApplePlayerBase {
             #if os(iOS)
             playback.loadTracks()
             #else
-            Task { await AppleSubtitles.turnOn(for: item) }
+            Task {
+                await AppleSound.turnOn(for: item)
+                await AppleSubtitles.turnOn(for: item)
+            }
             #endif
             let start = session.request.startAt
             if start > 1 {
@@ -1747,31 +1795,43 @@ enum UpNext {
     /// contain. Different files only (the same release from two addons is the same file).
     static func contenders(_ target: StreamTarget, streams: StreamsModel, count: Int) -> [StreamItem] {
         let probes = ProbeCache.shared
-        var pool = EditionChoice.shared.filter(streams.groups.flatMap(\.streams).filter {
+        let pool = EditionChoice.shared.filter(streams.groups.flatMap(\.streams).filter {
             $0.isWorking && !probes.isUnplayable($0, isTitle: true, isLive: target.meta.isLive)
         }, for: target.meta.id)
+        // A file not opened yet counts as what it says it is, so a better one from a slower addon is opened too.
+        // One that didn't answer goes behind the ones that did.
         var out: [StreamItem] = []
-        while out.count < count, let stream = BestStream.pick(pool, probe: { probes.file(for: $0) }) {
+        for stream in BestStream.ranked(pool, probe: { probes.file(for: $0) }, unread: { !probes.isChecked($0) }) {
+            guard out.count < count else { break }
             let file = stream.filename?.lowercased()
-            pool.removeAll { $0.playURL == stream.playURL || (file != nil && $0.filename?.lowercased() == file) }
+            if out.contains(where: { $0.playURL == stream.playURL || (file != nil && $0.filename?.lowercased() == file) }) { continue }
             out.append(stream)
         }
         return out
     }
 
     /// Opens the leading files and waits (up to `seconds`) so the pick goes by what they really contain.
-    /// If they all turn out dead or "not cached yet" clips, the next ones are opened too. Never for live
-    /// games and channels: they start at once.
+    /// If they turn out dead, "not cached yet" clips or less than they said, the next ones are opened too. Never
+    /// for live games and channels: they start at once.
+    ///
+    /// `patience` is extra time for the leading file alone, when it's still being opened and would look clearly
+    /// better than the best one read so far (4K against 1080p).
     static func checkFiles(_ target: StreamTarget, streams: StreamsModel, upTo seconds: TimeInterval,
-                           count: Int = 4) async {
+                           count: Int = 4, patience: TimeInterval = 0) async {
         guard !target.meta.isLive else { return }
+        let probes = ProbeCache.shared
         let deadline = Date().addingTimeInterval(seconds)
         for _ in 0..<3 {
             let leaders = contenders(target, streams: streams, count: count)
-            let unread = leaders.filter { !ProbeCache.shared.isChecked($0) }
-            guard !unread.isEmpty, Date() < deadline, !Task.isCancelled else { return }
-            await ProbeCache.shared.check(leaders, upTo: deadline.timeIntervalSinceNow)
+            guard leaders.contains(where: { !probes.isChecked($0) }), !Task.isCancelled else { return }
+            guard Date() < deadline else { break }
+            await probes.check(leaders, upTo: deadline.timeIntervalSinceNow)
         }
+        let leaders = contenders(target, streams: streams, count: count)
+        guard patience > 0, !Task.isCancelled, let first = leaders.first, !probes.isChecked(first) else { return }
+        if let known = leaders.first(where: { probes.file(for: $0) != nil }),
+           !BestStream.clearlyBetter(first, than: known, probe: { probes.file(for: $0) }) { return }
+        await probes.check([first], upTo: patience)
     }
 
     static func build(_ target: StreamTarget, streams: StreamsModel, model: AppModel,

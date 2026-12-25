@@ -243,6 +243,8 @@ struct MetaItem: Decodable, Identifiable, Hashable {
     var popularity: Double?
     /// YouTube ids of the title's trailers (Cinemeta sends these), best first.
     var trailerIds: [String] = []
+    /// Where it was made ("South Korea", "United States, United Kingdom").
+    var country: String? = nil
 
     struct BehaviorHints: Decodable { let defaultVideoId: String? }
     struct Link: Decodable { let name: String?; let category: String? }
@@ -252,7 +254,7 @@ struct MetaItem: Decodable, Identifiable, Hashable {
     enum CodingKeys: String, CodingKey {
         case id, type, name, poster, background, logo, posterShape, description, releaseInfo, year
         case runtime, imdbRating, genres, genre, videos, behaviorHints
-        case director, writer, cast, links, popularity, trailerStreams, trailers
+        case director, writer, cast, links, popularity, trailerStreams, trailers, country
     }
 
     init(from decoder: Decoder) throws {
@@ -292,6 +294,18 @@ struct MetaItem: Decodable, Identifiable, Hashable {
             .filter { ($0.type ?? "Trailer").lowercased() == "trailer" }.compactMap(\.source)
         var seen = Set<String>()
         trailerIds = (streams + listed).filter { Self.isYouTubeId($0) && seen.insert($0).inserted }
+        country = c.flexibleString(.country)
+    }
+
+    /// The running time in minutes: "132 min", "2h 12min", "45". Nil when there's none.
+    var minutes: Double? {
+        guard let text = runtime?.lowercased() else { return nil }
+        func number(before unit: String) -> Double? {
+            text.range(of: "[0-9]+(?= ?\(unit))", options: .regularExpression).flatMap { Double(text[$0]) }
+        }
+        let hours = number(before: "h"), rest = number(before: "m")
+        let total = hours != nil || rest != nil ? (hours ?? 0) * 60 + (rest ?? 0) : Double(text.trimmingCharacters(in: .whitespaces)) ?? 0
+        return total >= 5 && total < 1000 ? total : nil
     }
 
     /// An 11-character YouTube video id.
@@ -546,6 +560,10 @@ struct StreamItem: Decodable, Identifiable, Hashable {
     let requestHeaders: [String: String]
     /// The name of the movie it was looked up for, or of the show and its episode.
     var lookedUpFor: [String] = []
+    /// The film's or show's own language, when it isn't English ("ko" for Parasite).
+    var originalLanguage: String? = nil
+    /// How long the movie or episode runs, when its title page says.
+    var minutes: Double? = nil
 
     struct Hints: Decodable {
         let filename: String?

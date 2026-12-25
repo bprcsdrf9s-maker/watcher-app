@@ -61,6 +61,7 @@ final class StreamsModel {
         // The version picked is kept under the movie's or show's own id.
         titleId = EditionChoice.titleId(target.meta.id)
         let type = target.meta.type, videoId = target.videoId
+        let original = SpokenLanguages.ofCountry(target.meta.country), minutes = target.meta.minutes
         let names = [target.meta.displayName, target.video?.title ?? ""].filter { !$0.isEmpty }
         let targets = AddonClient.streamAddons(addons, type: type, videoId: videoId)
         groups = targets.map { AddonStreams(addon: $0) }
@@ -75,7 +76,11 @@ final class StreamsModel {
                     guard let self else { continue }
                     self.groups[i].loading = false
                     guard var result else { self.groups[i].failed = true; continue }
-                    for j in result.indices { result[j].lookedUpFor = names }
+                    for j in result.indices {
+                        result[j].lookedUpFor = names
+                        result[j].originalLanguage = original
+                        result[j].minutes = minutes
+                    }
                     self.groups[i].streams = result
                 }
             }
