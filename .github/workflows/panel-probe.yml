@@ -1,0 +1,71 @@
+name: Subtitle panel probe
+
+# Test branch only: tries the player's lists in a simulator, before and after. Publishes nothing.
+on:
+  push:
+    branches: ['probe/subtitle-panel']
+
+permissions:
+  contents: read
+
+jobs:
+  panel:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Prepare
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -1)"
+          xcodebuild -version
+          command -v xcodegen >/dev/null || brew install xcodegen
+          cp PanelProbe/PanelTestHost.swift Matinee/
+          sed -i '' 's/^            RootView()$/            PanelTestHost()/' Matinee/App/MatineeApp.swift
+          grep -q "PanelTestHost()" Matinee/App/MatineeApp.swift
+          python3 - <<'P'
+          s = open('project.yml').read()
+          s = s.replace("\nschemes:\n", """
+            PanelTests:
+              type: bundle.ui-testing
+              platform: iOS
+              sources: [PanelProbe/PanelTests.swift]
+              dependencies: [{target: Matinee}]
+              settings:
+                base:
+                  GENERATE_INFOPLIST_FILE: YES
+                  PRODUCT_BUNDLE_IDENTIFIER: com.daniel.paneltests
+
+          schemes:
+            Panel:
+              build:
+                targets: {Matinee: all, PanelTests: [test]}
+              test:
+                targets: [PanelTests]
+          """)
+          open('project.yml', 'w').write(s)
+          P
+          xcodegen generate
+          xcrun simctl list devices available | grep iPhone
+      - name: Before and after
+        run: |
+          id=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for r in sorted(d) if 'iOS' in r for x in d[r] if x['name'].startswith('iPhone') and 'Pro Max' not in x['name']][-1])")
+          F=Matinee/Player/MPVPlayerViewController.swift
+          cp $F /tmp/new.swift
+          run() {
+            xcodebuild test -project Matinee.xcodeproj -scheme Panel -destination "id=$id" -derivedDataPath build -resultBundlePath "$1.xcresult" \
+              CODE_SIGNING_ALLOWED=NO > "$1.log" 2>&1
+            grep -E "error:" "$1.log" | sed "s|$PWD/||" | sort -u | head -12 | sed "s/^/::warning::$1: /"
+            grep -E "Test Case .*(passed|failed)" "$1.log" | sed "s/^/::notice::$1: /"
+            xcrun xcresulttool export attachments --path "$1.xcresult" --output-path "shots/$1" || true
+          }
+          run after
+          git show origin/main:$F > $F
+          run before
+          cp /tmp/new.swift $F
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: shots
