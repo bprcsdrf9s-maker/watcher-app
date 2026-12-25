@@ -40,13 +40,13 @@ jobs:
           bin=$(ls "$app"/*.debug.dylib 2>/dev/null | head -1); [ -n "$bin" ] || bin="$app/Matinee"
           echo "::notice::our hook in the app: $(nm "$bin" | grep -c watcher_visible), the library's own: $(nm "$bin" | grep -c moltenvk_init)"
           xcrun simctl install "$id" "$app"
+          sleep 20   # let the simulator settle
           docs=$(xcrun simctl get_app_container "$id" com.daniel.matinee data)/Documents
           for film in film film4k; do
             mkdir -p "shots/$film"; rm -f "$docs"/live.txt "$docs"/*.png
             SIMCTL_CHILD_FILM="$PWD/LiveProbe/$film.mkv" xcrun simctl launch --terminate-running-process --console-pty "$id" com.daniel.matinee > "shots/$film/console.txt" 2>&1 &
             for i in $(seq 1 60); do
               sleep 1
-              [ $((i % 5)) = 0 ] && [ $film = film ] && xcrun simctl io "$id" screenshot "shots/$film/s$i.png" > /dev/null 2>&1
               grep -q DONE "$docs/live.txt" 2>/dev/null && break
             done
             cp "$docs"/live.txt "$docs"/*.png "shots/$film/"

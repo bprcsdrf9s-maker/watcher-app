@@ -85,6 +85,12 @@ final class LiveTest: UIViewController {
         let drift = a.isEmpty ? 0 : (a.last!.a - a.first!.a) - (a.last!.t - a.first!.t)
         say(String(format: "%@: %d pictures in %.2f s, longest wait %.3f s, picture steps min %d max %d, back %d times; sound still at most %.3f s, back %.3f s, drift %+.3f s; %@",
                    name, p.count, to - from, gaps.max() ?? -1, steps.min() ?? 0, steps.max() ?? 0, steps.filter { $0 < 0 }.count, still, jump, drift, p.last?.kind ?? "none"))
+        for (x, y) in zip(p, p.dropFirst()) where y.t - x.t > 0.07 {
+            say(String(format: "    a wait of %.3f s, %.2f s after the start, pictures %d to %d", y.t - x.t, x.t - from, x.n, y.n))
+        }
+        for (x, y) in zip(a, a.dropFirst()) where y.t - x.t > 0.05 {
+            say(String(format: "    the engine didn't answer for %.3f s, %.2f s after the start", y.t - x.t, x.t - from))
+        }
     }
 
     func save(_ name: String) {
@@ -122,6 +128,11 @@ final class LiveTest: UIViewController {
         while !player.started || player.position < 2 { await wait(0.05) }
         say("decoder \(player.probe("hwdec-current") ?? "-"), output \(player.probe("current-vo") ?? "-") \(player.probe("current-gpu-context") ?? "-"), sound \(player.probe("current-ao") ?? "-"), drawn so far \(player.drawnForTest)")
         for round in 1...2 {
+            // For comparison: the same pictures watched for as long, and nothing else
+            player.warmUpForPip()
+            let c = CACurrentMediaTime(); await wait(3.5)
+            report("only playing \(round)", from: c, to: CACurrentMediaTime())
+            player.coolDownFromPip(); await wait(0.3)
             let t = await goOut()
             await wait(0.2)
             let d = player.drawnForTest
@@ -136,6 +147,9 @@ final class LiveTest: UIViewController {
         // With subtitles
         player.selectSubtitle(player.subtitleTracks.first?.id)
         await wait(1)
+        player.warmUpForPip()
+        let c = CACurrentMediaTime(); await wait(3)
+        report("only playing, with subtitles", from: c + 0.2, to: CACurrentMediaTime())
         let t = await goOut(); await wait(2.5); save("subtitles"); _ = await comeBack()
         report("with subtitles", from: t + 0.3, to: CACurrentMediaTime() - 0.05)
         player.selectSubtitle(nil)
