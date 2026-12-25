@@ -1537,11 +1537,12 @@ final class ApplePlayerViewController: ApplePlayerBase {
                 out.framesPerSecond = Double(track.currentVideoFrameRate)
                 if name.hasPrefix("dv") { out.dolbyVision = true }
                 let transfer = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String
-                switch transfer {
-                case String(kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ): out.transfer = "pq"
-                case String(kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG): out.transfer = "hlg"
-                case let other?: out.transfer = other
-                case nil: break
+                if transfer == kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String {
+                    out.transfer = "pq"
+                } else if transfer == kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String {
+                    out.transfer = "hlg"
+                } else {
+                    out.transfer = transfer ?? ""
                 }
             } else if source.mediaType == .audio {
                 // The codec's own letters: "mp4a" is AAC.

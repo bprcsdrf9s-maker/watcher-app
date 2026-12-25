@@ -81,7 +81,7 @@ final class StreamSwitch {
     func run(_ takenOver: (PlaybackSession, MPVPlayerViewController) -> Void) async -> Bool {
         let tracks = await old.tracksOn()
         guard canGoOn else { return false }
-        var request = request
+        var request = self.request
         request.startAt = spot(attempt: 0)
         request.renamedFrom = nil   // moved when the first stream started
         let session = PlaybackSession(request: request, model: model)
@@ -108,7 +108,10 @@ final class StreamSwitch {
                 }
             })
         }
-        defer { observers.forEach(center.removeObserver) ; observers = [] }
+        defer {
+            for observer in observers { center.removeObserver(observer) }
+            observers = []
+        }
 
         if let place = await waitUntilReady(new) {
             await withCheckedContinuation { done in old.letGo { done.resume() } }
@@ -196,7 +199,7 @@ enum StreamFinder {
     static func better(than request: PlaybackRequest, in streams: StreamsModel, orRicher: Bool = false,
                        where fits: (StreamItem, ProbedFile) -> Bool = { _, _ in true }) -> StreamItem? {
         guard let current = request.stream else { return nil }
-        let probe = probe(for: request)
+        let probe = Self.probe(for: request)
         return BestStream.ranked(streams.candidates(matching: request.edition), probe: probe).first { stream in
             guard let file = probe(stream), BetterStream.improves(stream, on: current, probe: probe)
                     || (orRicher && BetterStream.isRicher(stream, than: current, probe: probe)) else { return false }
