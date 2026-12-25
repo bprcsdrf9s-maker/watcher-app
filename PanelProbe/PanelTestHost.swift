@@ -20,6 +20,11 @@ final class FakePlayer: ObservableObject, PlayerControlling {
     private var timer: Timer?
 
     init() {
+        // Stands still at first, so the buttons stay while a slow test finds them; PLAY=1 plays from the start.
+        if ProcessInfo.processInfo.environment["PLAY"] == nil {
+            paused = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 14) { [weak self] in self?.paused = false }
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             guard let self, !self.paused else { return }
             self.position += 0.1
