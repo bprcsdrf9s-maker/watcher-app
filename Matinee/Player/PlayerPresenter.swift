@@ -928,14 +928,6 @@ final class PlayerPresenter {
               let target = request.target, let current = request.stream, let model else { return }
         betterWatch = Task { [weak self, weak session] in
             var tried = request.failed
-            /// Nil when it's over: changed, closed or not wanted.
-            func look(in streams: StreamsModel, upTo seconds: Double) async -> Bool? {
-                guard Self.mayChange else { return true }
-                await UpNext.checkFiles(target, streams: streams, upTo: seconds, matching: request.edition)
-                await ProbeCache.shared.check([current], upTo: 6)
-                guard let self, let session, self.session === session, !Task.isCancelled else { return nil }
-                return await self.changeIfBetter(session, streams: streams, model: model, tried: &tried) ? nil : true
-            }
             if let streams = request.streams {
                 var seen = -1, read = -1
                 for _ in 0..<45 {
@@ -943,7 +935,8 @@ final class PlayerPresenter {
                     guard !Task.isCancelled else { return }
                     if streams.responseCount != seen || ProbeCache.shared.revision != read {
                         seen = streams.responseCount
-                        guard await look(in: streams, upTo: 6) != nil else { return }
+                        guard let self, let session,
+                              await self.look(for: session, in: streams, upTo: 6, target: target, model: model, tried: &tried) else { return }
                         read = ProbeCache.shared.revision
                     } else if streams.allLoaded { break }
                 }
@@ -954,8 +947,20 @@ final class PlayerPresenter {
                   !BestStream.isTop(current, target: BestStream.targetHeight, probe: StreamFinder.probe(for: request)(current)) else { return }
             let fresh = StreamsModel()
             await fresh.load(addons: model.addons, for: target)
-            _ = await look(in: fresh, upTo: 10)
+            guard let self, let session else { return }
+            _ = await self.look(for: session, in: fresh, upTo: 10, target: target, model: model, tried: &tried)
         }
+    }
+
+    /// Opens the leading files and changes to a better one. False when there's no more looking to do: it changed, or
+    /// the video was closed.
+    private func look(for session: PlaybackSession, in streams: StreamsModel, upTo seconds: Double, target: StreamTarget,
+                      model: AppModel, tried: inout [StreamItem]) async -> Bool {
+        guard Self.mayChange else { return true }
+        await UpNext.checkFiles(target, streams: streams, upTo: seconds, matching: session.request.edition)
+        if let current = session.request.stream { await ProbeCache.shared.check([current], upTo: 6) }
+        guard self.session === session, !Task.isCancelled else { return false }
+        return await !changeIfBetter(session, streams: streams, model: model, tried: &tried)
     }
 
     /// Never on cellular data or in Low Data Mode, where a second download costs the viewer, or on a hot device.
