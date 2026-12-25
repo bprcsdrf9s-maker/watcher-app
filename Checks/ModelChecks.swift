@@ -463,6 +463,10 @@ do {
     check(best(web, disc) == disc, "a full-size Blu-ray encode beats the web copy")
     let hevc = stream("Movie.2024.1080p.BluRay.x265.DDP5.1.mkv", 8)
     check(best(web, hevc) == hevc, "HEVC needs fewer bits: 8 GB of it beats 9.5 GB of H.264")
+    for (more, less) in [(24.0, 23.9), (20.1, 20.0), (18.7, 18.6), (15.0, 14.9), (12.1, 12.0), (10.0, 9.7)] {
+        let dd = stream("Movie.2024.2160p.WEB-DL.HDR10.H.265.DD5.1.mkv", more), atmos = stream("Movie.2024.2160p.WEB-DL.HDR10.H.265.TrueHD.7.1.Atmos.mkv", less)
+        check(best(dd, atmos) == atmos && best(atmos, dd) == atmos, "\(less) GB with better sound beats \(more) GB")
+    }
     let remux = stream("Movie.2024.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1.mkv", 27), big = stream("Movie.2024.1080p.BluRay.x265.DDP5.1.mkv", 26)
     check(best(big, remux) == remux, "a remux beats any encode of it")
     check(best(stream("Movie.2024.1080p.REMUX.x264.mkv", 2), web) == web, "a 2 GB \"remux\" isn't one")
