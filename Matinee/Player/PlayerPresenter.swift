@@ -19,6 +19,7 @@ struct PlaybackRequest {
     /// Shared by one Instant Play launch and the backups that replace it, so late results from an
     /// earlier launch of the same title never land in a new one.
     var launchID: UUID? = nil
+    var edition: Edition? = nil
     var nextVideoId: String? = nil
     /// The next episode, for the Next Episode countdown. Nil for movies and the last episode.
     var nextTarget: StreamTarget? = nil
@@ -282,7 +283,7 @@ final class PlaybackSession {
         var seenURLs: Set<URL> = [request.url]
         var seenFiles = Set([request.filenameHint?.lowercased()].compactMap { $0 })
         var merged: [PlaybackRequest] = []
-        for item in ranked + backups {
+        for item in ranked + backups where item.edition == request.edition {
             let file = item.filenameHint?.lowercased()
             guard !seenURLs.contains(item.url), !(file.map { seenFiles.contains($0) } ?? false),
                   !BadStreams.isBad(item.url) else { continue }
@@ -380,6 +381,8 @@ final class PlaybackSession {
 
     private var nextLookup: Task<Void, Never>?
     private var nextRequest: PlaybackRequest?
+    private var nextAttempts = NextEpisodeAttempts()
+    private var advancing = false
     private var upNextDismissed = false
 
     /// When the Next Episode card appears: when the end credits start, or 30 seconds before the end.
@@ -390,20 +393,28 @@ final class PlaybackSession {
     }
 
     private var startsNextEpisode: Bool {
-        UserDefaults.standard.bool(forKey: Pref.autoplayNext) && !Pref.manual && !recovering && !finished
-            && account?.key == model?.currentAccount?.key
+        guard let account, let model else { return false }
+        return UserDefaults.standard.bool(forKey: Pref.autoplayNext) && !Pref.manual && !recovering && !finished
+            && !advancing && account.key == model.currentAccount?.key && account.profileId == model.activeProfileId
     }
 
     /// The episode was over before the next one's stream was found: it starts as soon as it is.
     private var endedBeforeNext = false
 
     private func findNextEpisode() {
-        guard nextLookup == nil, let target = request.nextTarget, target.video?.isUpcoming != true, let model else { return }
+        guard nextLookup == nil, nextRequest == nil, !upNextDismissed, startsNextEpisode,
+              let target = request.nextTarget, target.video?.isUpcoming != true, let model,
+              nextAttempts.start(atEnd: endedBeforeNext) else { return }
         nextLookup = Task { @MainActor [weak self] in
             let next = await UpNext.request(for: target, model: model)
             guard let self else { return }
+            self.nextLookup = nil
+            guard !Task.isCancelled, self.startsNextEpisode, !self.upNextDismissed else { return }
             self.nextRequest = next
-            if self.endedBeforeNext { self.playNext() }
+            if self.endedBeforeNext {
+                // The end event may have arrived while a failed prefetch was in flight.
+                if next == nil { self.findNextEpisode() } else { self.playNext() }
+            }
         }
     }
 
@@ -412,7 +423,7 @@ final class PlaybackSession {
         guard !finished, !recovering, !isPlaceholderClip else { return }
         if isMovie {
             // (Without a known length it may just be all there was before the connection dropped.)
-            if duration > 0 { openMoreLikeThis(movieOver: true) }
+            if duration > 0, !moreLikeThisDismissed { openMoreLikeThis(movieOver: true) }
         } else if startsNextEpisode, upNextStart != nil, !upNextDismissed {
             if nextRequest != nil {
                 playNext()
@@ -434,7 +445,6 @@ final class PlaybackSession {
             return
         }
         guard !upNextDismissed, let next = nextRequest else { return }
-        if position >= duration - 1.5 { playNext(); return }   // reached the very end
         if !upNext.visible {
             // The episode starts by itself once the ring around the button fills: 15 seconds of playback,
             // or the end of this episode, whichever is first.
@@ -448,7 +458,8 @@ final class PlaybackSession {
 
     /// Leaves this episode for the next one ("Next Episode" button, or the countdown running out).
     func playNext() {
-        guard let next = nextRequest, !finished, let onPlayNext else { return }
+        guard let next = nextRequest, startsNextEpisode, !upNextDismissed, let onPlayNext else { return }
+        advancing = true
         nextRequest = nil
         upNext.hide()
         onPlayNext(next)
@@ -591,6 +602,12 @@ final class PlaybackSession {
         if playing { established = true }
         // Before that, the player's time is only where it's opening (often zero, mid-seek): it isn't saved.
         guard established else { return }
+        // System controls and PiP may seek without calling the overlay's seeked(to:).
+        // A late response for the previous ending must not interrupt a replay.
+        if endedBeforeNext, position + 2 < self.position {
+            endedBeforeNext = false
+            nextAttempts = NextEpisodeAttempts()
+        }
         // Count only normal playback as watched time, never jumps from seeking.
         if playing, let last = lastPosition, position > last, position - last < 3 {
             unsyncedWatched += position - last
@@ -604,12 +621,8 @@ final class PlaybackSession {
         }
         updateUpNext(position: position, playing: playing)
         if Date().timeIntervalSince(lastSync) > 60 { sync(closing: false) }
-        // The movie reached its end: go to More Like This.
-        if isMovie, !playing, self.duration > 300, position >= self.duration - 2 {
-            openMoreLikeThis(movieOver: true)
-        } else {
-            showcaseAtCreditsIfNeeded(playing: playing)
-        }
+        // Both engines report EOF explicitly. A pause or a buffer stall can occur in the last frame.
+        showcaseAtCreditsIfNeeded(playing: playing)
     }
 
     func seeked(to position: Double) {
@@ -617,7 +630,10 @@ final class PlaybackSession {
         established = true
         lastPosition = position
         self.position = position
-        if position < duration - 5 { endedBeforeNext = false }
+        if endedBeforeNext {
+            endedBeforeNext = false
+            nextAttempts = NextEpisodeAttempts()
+        }
     }
 
     /// The Picture in Picture window was closed: iOS may quit the app before the player is, so this spot is
@@ -709,6 +725,8 @@ final class PlayerPresenter {
     }
     private var scopedURL: URL?
     private var pendingNext: PlaybackRequest?
+    // A newer player may have opened and closed during the dismissal animation.
+    private var playbackID = UUID()
 
     /// The player on screen.
     private weak var screen: UIViewController?
@@ -730,12 +748,17 @@ final class PlayerPresenter {
     }
 
     private func begin(_ request: PlaybackRequest) -> PlaybackSession {
+        playbackID = UUID()
+        pendingNext = nil
+        #if os(iOS)
+        stopWaitingForFront()
+        #endif
         PlaybackActivity.shared.playing = true
         if let session { session.finish() }
         let session = PlaybackSession(request: request, model: model)
         self.session = session
         session.onPlayNext = { [weak self, weak session] next in
-            guard let self, let session else { return }
+            guard let self, let session, self.session === session, !session.finished else { return }
             // The next episode keeps saving to the same account as this one.
             var next = next
             next.account = session.account
@@ -761,7 +784,7 @@ final class PlayerPresenter {
         let time = BackgroundTime()
         if let old = screen as? MPVPlayerViewController, Pref.currentEngine != .apple {
             return old.handOverPip { [weak self, weak old] window in
-                guard let self else { return }
+                guard let self, self.session === session else { window.stop(); return }
                 self.end(session)
                 guard window.isActive, self.belongsHere(next) else {
                     // The window was closed meanwhile.
@@ -868,13 +891,14 @@ final class PlayerPresenter {
     private func appleScreen(_ session: PlaybackSession, pip: ApplePipWindow? = nil) -> ApplePlayerViewController {
         let vc = ApplePlayerViewController(session: session, pip: pip)
         vc.onFailure = { [weak self, weak vc] _ in
-            guard let self else { return }
+            guard let self, self.session === session, !session.finished else { return }
             // Where the viewer really was (a rewind counts, even to zero) once playback was established;
             // the requested start if the Apple player failed before that. Live opens at the live edge.
             let resumeAt = session.request.isLive ? 0
                 : session.established ? session.position : session.request.startAt
             if let vc, vc.presentingViewController != nil {
                 vc.dismiss(animated: false) {
+                    guard self.session === session, !session.finished else { return }
                     self.presentMPV(session, startAt: resumeAt, notice: nil)
                 }
             } else {
@@ -909,18 +933,19 @@ final class PlayerPresenter {
         session.showShowcase = nil
         session.creditsWindowEnded = nil
         session.finish()
-        if self.session === session {
-            self.session = nil
-            stopScopedAccess()
-            PlaybackActivity.shared.playing = false
-        }
-        if postPlay { presentPostPlay(for: session) }
+        guard self.session === session else { return }
+        self.session = nil
+        stopScopedAccess()
+        PlaybackActivity.shared.playing = false
+        let owner = playbackID
+        if postPlay { presentPostPlay(for: session, owner: owner) }
         if shownInPlayer, let choice = session.showcaseChoice {
-            // Wait for the player to finish closing, then open what was picked.
+            let account = session.account
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+                guard let self, self.canShowPostPlay(owner, account) else { return }
                 switch choice {
-                case .play(let item): self?.model?.openDetail(item, play: true)
-                case .info(let item): self?.model?.openDetail(item)
+                case .play(let item): self.model?.openDetail(item, play: true)
+                case .info(let item): self.model?.openDetail(item)
                 }
             }
         }
@@ -928,7 +953,7 @@ final class PlayerPresenter {
             pendingNext = nil
             // Wait for the player to finish closing, then start the next episode.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
-                guard let self, self.session == nil, self.belongsHere(next) else { return }
+                guard let self, self.playbackID == owner, self.session == nil, self.belongsHere(next) else { return }
                 #if os(iOS)
                 self.playInFront(next)
                 #else
@@ -938,10 +963,15 @@ final class PlayerPresenter {
         }
     }
 
-    private func presentPostPlay(for session: PlaybackSession) {
-        // Wait for the player to finish closing.
+    private func canShowPostPlay(_ owner: UUID, _ account: AppModel.SyncAccount?) -> Bool {
+        guard playbackID == owner, session == nil, let account, let model else { return false }
+        return model.currentAccount?.key == account.key && model.activeProfileId == account.profileId
+    }
+
+    private func presentPostPlay(for session: PlaybackSession, owner: UUID) {
+        let account = session.account
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
-            guard let self else { return }
+            guard let self, self.canShowPostPlay(owner, account) else { return }
             // Weak, so the screen's own buttons don't keep it alive after it closes.
             weak var host: UIViewController?
             let view = PostPlayView(
@@ -949,10 +979,16 @@ final class PlayerPresenter {
                 backdrop: nil,
                 load: { await session.similarTitles() },
                 onPlay: { [weak self] item in
-                    host?.dismiss(animated: true) { self?.model?.openDetail(item, play: true) }
+                    host?.dismiss(animated: true) {
+                        guard let self, self.canShowPostPlay(owner, account) else { return }
+                        self.model?.openDetail(item, play: true)
+                    }
                 },
                 onPick: { [weak self] item in
-                    host?.dismiss(animated: true) { self?.model?.openDetail(item) }
+                    host?.dismiss(animated: true) {
+                        guard let self, self.canShowPostPlay(owner, account) else { return }
+                        self.model?.openDetail(item)
+                    }
                 },
                 onClose: { host?.dismiss(animated: true) }
             )
@@ -1727,8 +1763,7 @@ final class UpNextState: ObservableObject {
 enum UpNext {
     static func request(for target: StreamTarget, model: AppModel) async -> PlaybackRequest? {
         #if os(iOS)
-        if let item = Downloads.shared.completed(forVideo: target.videoId, profile: model.activeProfileId),
-           item.metaId == target.meta.id,
+        if let item = Downloads.shared.matching(target, profile: model.activeProfileId),
            let request = Downloads.shared.localRequest(item, model: model, restart: false, context: target,
                                                        includeLocal: false) {
             return request
@@ -1747,9 +1782,7 @@ enum UpNext {
     /// contain. Different files only (the same release from two addons is the same file).
     static func contenders(_ target: StreamTarget, streams: StreamsModel, count: Int) -> [StreamItem] {
         let probes = ProbeCache.shared
-        var pool = EditionChoice.shared.filter(streams.groups.flatMap(\.streams).filter {
-            $0.isWorking && !probes.isUnplayable($0, isTitle: true, isLive: target.meta.isLive)
-        }, for: target.meta.id)
+        var pool = streams.candidates()
         var out: [StreamItem] = []
         while out.count < count, let stream = BestStream.pick(pool, probe: { probes.file(for: $0) }) {
             let file = stream.filename?.lowercased()
@@ -1775,7 +1808,7 @@ enum UpNext {
     }
 
     static func build(_ target: StreamTarget, streams: StreamsModel, model: AppModel,
-                      includeLocal: Bool = true, restart: Bool = false) -> PlaybackRequest? {
+                      includeLocal: Bool = true, restart: Bool = false, matching cut: Edition? = nil) -> PlaybackRequest? {
         let addons = model.addons
         let type = target.meta.type
         let videoId = target.videoId
@@ -1786,9 +1819,7 @@ enum UpNext {
         let probes = ProbeCache.shared
         // A file that was opened and found dead, or a debrid "not cached yet" clip, is never chosen.
         // Only the version picked for this title (Theatrical, Unrated…) when it comes in more than one.
-        var candidates = EditionChoice.shared.filter(streams.groups.flatMap(\.streams).filter {
-            $0.isWorking && !probes.isUnplayable($0, isTitle: true, isLive: live)
-        }, for: target.meta.id)
+        var candidates = streams.candidates(matching: cut)
         var choices: [PlaybackRequest] = []
         while choices.count < 4, let stream = BestStream.pick(candidates, probe: { probes.file(for: $0) }),
               let url = stream.playURL {
@@ -1798,9 +1829,10 @@ enum UpNext {
             choices.append(PlaybackRequest(url: url, headers: stream.requestHeaders,
                 title: target.meta.name, subtitle: target.subtitle, filenameHint: stream.filename,
                 startAt: position, seed: live ? nil : LibrarySeed(target.meta), videoId: videoId,
+                edition: live ? nil : Edition.of(stream),
                 nextVideoId: target.nextVideoId, nextTarget: target.nextTarget,
                 subtitleLoader: {
-                    await AddonClient.subtitles(addons: addons, type: type, videoId: videoId,
+                    await AddonClient.subtitles(addons: addons, type: type, videoId: stream.sourceVideoId ?? videoId,
                                                 filename: stream.filename, videoSize: stream.videoSize)
                 }, account: model.currentAccount, isLive: live, renamedFrom: renamedFrom,
                 probe: probes.file(for: stream)))

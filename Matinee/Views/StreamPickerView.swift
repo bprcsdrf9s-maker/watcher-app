@@ -33,10 +33,15 @@ struct StreamPickerView: View {
                     }
                 }
 
+                if let missing = streams.missingChoice, let alternative = streams.edition {
+                    Button("Use \(alternative.label) instead of unavailable \(missing.label)") {
+                        EditionChoice.shared.pick(alternative, for: target.meta.id)
+                    }
+                }
                 if streams.editions.count > 1 {
                     Section {
                         Picker(selection: Binding(
-                            get: { streams.edition ?? streams.editions[0] },
+                            get: { streams.edition ?? .theatrical },
                             set: { EditionChoice.shared.pick($0, for: target.meta.id) }
                         )) {
                             ForEach(streams.editions) { Text($0.label).tag($0) }
@@ -227,7 +232,7 @@ struct StreamPickerView: View {
             nextVideoId: target.nextVideoId,
             nextTarget: target.nextTarget,
             subtitleLoader: {
-                await AddonClient.subtitles(addons: addons, type: type, videoId: videoId,
+                await AddonClient.subtitles(addons: addons, type: type, videoId: stream.sourceVideoId ?? videoId,
                                             filename: filename, videoSize: size)
             }
         )

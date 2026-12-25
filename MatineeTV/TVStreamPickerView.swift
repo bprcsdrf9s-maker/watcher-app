@@ -60,8 +60,13 @@ struct TVStreamPickerView: View {
                     Text("Resume from \(Format.clock(resumeAt))")
                 }
             }
+            if let missing = streams.missingChoice, let alternative = streams.edition {
+                Button("Use \(alternative.label) instead of unavailable \(missing.label)") {
+                    EditionChoice.shared.pick(alternative, for: target.meta.id)
+                }
+            }
             if streams.editions.count > 1 {
-                let chosen = streams.edition ?? streams.editions[0]
+                let chosen = streams.edition ?? .theatrical
                 Menu {
                     Picker("Version", selection: Binding(get: { chosen },
                                                          set: { EditionChoice.shared.pick($0, for: target.meta.id) })) {
@@ -200,7 +205,7 @@ struct TVStreamPickerView: View {
             nextVideoId: target.nextVideoId,
             nextTarget: target.nextTarget,
             subtitleLoader: {
-                await AddonClient.subtitles(addons: addons, type: type, videoId: videoId,
+                await AddonClient.subtitles(addons: addons, type: type, videoId: stream.sourceVideoId ?? videoId,
                                             filename: filename, videoSize: size)
             }
         )

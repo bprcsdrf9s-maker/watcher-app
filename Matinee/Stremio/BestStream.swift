@@ -16,7 +16,7 @@ import UIKit
 /// Rank clean copies first, then decoder support and picture compatibility. Within a compatible
 /// group, prefer files that were checked. Next compare target resolution, then HDR or not, then the
 /// source (a disc remux carries several times a web release's bitrate), then the HDR format, then the
-/// file size in 25% steps (a bitrate stand-in), then sound and channels, then exact size.
+/// file size within a 1.25x band (a bitrate stand-in), then sound and channels, then exact size.
 /// Preserve provider order for ties.
 enum BestStream {
     /// A12-era Apple TVs and older iPhones/iPads decode AV1 in software, which stutters at 4K.
@@ -24,11 +24,23 @@ enum BestStream {
 
     static func pick(_ streams: [StreamItem], probe: (StreamItem) -> ProbedFile? = { _ in nil }) -> StreamItem? {
         let target = targetHeight
-        let scored = streams.enumerated().map { ($0.offset, $0.element, Score($0.element, target: target, probe: probe($0.element))) }
-        return scored.max { a, b in
-            if a.2 != b.2 { return a.2 < b.2 }
-            return a.0 > b.0 // earlier in the addon's list wins a full tie
-        }?.1
+        // A pairwise "close enough" comparison isn't transitive. Anchor the band to the largest
+        // file with the winning picture score, independent of provider order and of other resolutions.
+        let scored = streams.map { ($0, Score($0, target: target, probe: probe($0))) }
+        guard let picture = scored.map({ $0.1.picture }).max(by: { $0.lexicographicallyPrecedes($1) }) else {
+            return nil
+        }
+        let finalists = scored.filter { $0.1.picture == picture }
+        let largest = finalists.map { $0.1.bytes }.max() ?? 0
+        let minimum = largest - largest / 5   // ceil(largest * 0.8), with no overflow
+        var best: (StreamItem, Score)?
+        for candidate in finalists where candidate.1.bytes >= minimum {
+            if let leader = best, !leader.1.soundAndSize.lexicographicallyPrecedes(candidate.1.soundAndSize) {
+                continue
+            }
+            best = candidate
+        }
+        return best?.0
     }
 
     /// Good enough to start without waiting for slower providers: target resolution, no camera copy
@@ -85,7 +97,7 @@ enum BestStream {
         #endif
     }
 
-    struct Score: Comparable {
+    struct Score {
         let notJunk: Int
         /// 1 when the file itself was opened and read; used after picture and decoder compatibility.
         let verified: Int
@@ -96,21 +108,15 @@ enum BestStream {
         let hdrClass: Int
         let hdr: Int
         let source: Int
-        /// The size in 25% steps: files this close count as the same bitrate, so sound decides between them.
-        let sizeStep: Int
         let audio: Int
         let channels: Int
         let bytes: Int64
 
-        private var tuple: [Int64] {
-            [Int64(notJunk), Int64(decodable), Int64(showsPicture), Int64(verified), Int64(resolution),
-             Int64(hdrClass), Int64(source), Int64(hdr), Int64(sizeStep), Int64(audio), Int64(channels), bytes]
+        var picture: [Int] {
+            [notJunk, decodable, showsPicture, verified, resolution, hdrClass, source, hdr]
         }
 
-        static func < (a: Score, b: Score) -> Bool {
-            for (x, y) in zip(a.tuple, b.tuple) where x != y { return x < y }
-            return false
-        }
+        var soundAndSize: [Int64] { [Int64(audio), Int64(channels), bytes] }
 
         init(_ stream: StreamItem, target: Int, probe: ProbedFile? = nil) {
             let labels = Labels.of(stream)
@@ -151,7 +157,6 @@ enum BestStream {
             } else {
                 bytes = labels.bytes
             }
-            sizeStep = bytes > 0 ? Int((log(Double(bytes)) / log(1.25)).rounded(.down)) : 0
         }
     }
 

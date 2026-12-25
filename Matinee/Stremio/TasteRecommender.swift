@@ -5,17 +5,16 @@ import Foundation
 enum Cinemeta {
     static let base = "https://v3-cinemeta.strem.io"
 
-    private struct CatalogResponse: Decodable { let metas: [Lossy<MetaItem>]? }
     private struct MetaResponse: Decodable { let meta: MetaItem? }
 
     /// Popular ("top") or Featured ("imdbRating"), optionally for one genre, or New ("year"), which takes a year as its
     /// genre and nothing else. About 50 titles a page. Empty when it can't be reached.
     static func catalog(type: String, id: String, genre: String? = nil, skip: Int = 0) async -> [MetaItem] {
-        (try? await page(type: type, id: id, genre: genre, skip: skip)) ?? []
+        (try? await page(type: type, id: id, genre: genre, skip: skip).metas) ?? []
     }
 
     /// The same, but a page that didn't arrive throws.
-    static func page(type: String, id: String, genre: String? = nil, skip: Int = 0) async throws -> [MetaItem] {
+    static func page(type: String, id: String, genre: String? = nil, skip: Int = 0) async throws -> CatalogResponse {
         var path = "\(base)/catalog/\(type)/\(id)"
         var extra: [String] = []
         if let genre, let g = genre.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) { extra.append("genre=\(g)") }
@@ -26,7 +25,7 @@ enum Cinemeta {
         request.timeoutInterval = 15
         let (data, response) = try await URLSession.shared.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-        return (try JSONDecoder().decode(CatalogResponse.self, from: data).metas ?? []).compactMap(\.value)
+        return try JSONDecoder().decode(CatalogResponse.self, from: data)
     }
 
     /// What the recommender needs to know about a title: genres and people. Cached for good.

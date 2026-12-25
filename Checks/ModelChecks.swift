@@ -425,6 +425,15 @@ do {
     let nearWeb = stream("Torrentio\n4k HDR", "https://i.example/9.mkv", file: "Movie.2160p.WEB-DL.HDR10.DDP5.1.H.265-A.mkv 21 GB")
     let nearAtmos = stream("Torrentio\n4k HDR", "https://j.example/10.mkv", file: "Movie.2160p.WEB-DL.HDR10.DDP5.1.Atmos.H.265-B.mkv 20 GB")
     check(BestStream.pick([nearWeb, nearAtmos]) == nearAtmos, "files within 25% count as the same bitrate; sound decides")
+    let seam = stream("4k HDR", "https://files.example/one", file: "Movie.2160p.WEB-DL.HDR10.DDP5.1.H.265.mkv 21.81 GB")
+    let seamAtmos = stream("4k HDR", "https://files.example/two", file: "Movie.2160p.WEB-DL.HDR10.DDP5.1.Atmos.H.265.mkv 21.80 GB")
+    check(BestStream.pick([seam, seamAtmos]) == seamAtmos && BestStream.pick([seamAtmos, seam]) == seamAtmos,
+          "a logarithmic boundary must not defeat Atmos for nearly equal files")
+    let exact = stream("4k HDR", "https://files.example/three", file: "Movie.2160p.WEB-DL.HDR10.DDP5.1.H.265.mkv 25 GB")
+    check(BestStream.pick([exact, nearAtmos]) == nearAtmos, "20 vs 25 includes the boundary")
+    check(BestStream.pick([nearAtmos, exact, bigWeb]) == bigWeb && BestStream.pick([bigWeb, nearAtmos, exact]) == bigWeb,
+          "a chain of near sizes cannot push a much smaller file into the final group")
+    check(BestStream.pick([]) == nil, "no streams has no best match")
     let sdr4K = stream("Torrentio\n4k", "https://k.example/11.mkv", file: "Movie.2160p.WEB-DL.DDP5.1.H.265.mkv")
     check(!BestStream.isStrong(sdr4K, target: 2160), "4K SDR waits for slower sources that may have HDR")
     check(BestStream.isStrong(webDV, target: 2160), "4K Dolby Vision starts right away")
@@ -668,7 +677,35 @@ do {
     let two = pager.add([movie("d", "Dune!", "2021")])
     check(one.titles.map(\.id) == ["a", "c"] && !one.ended && two.titles.isEmpty && !two.ended && pager.skip == 4,
           "pages: repeats left out across pages, the next page asked for by what was sent")
-    check(pager.add([movie("a", "Dune", "2021")]).ended && pager.add([]).ended, "pages: over when nothing new is sent")
+    let overlap = pager.add([movie("a", "Dune", "2021")])
+    check(!overlap.ended && overlap.titles.isEmpty, "a page of repeated IDs does not end the catalog")
+    check(pager.add([movie("e", "Heat", "1995")]).titles.map(\.id) == ["e"] && pager.add([]).ended,
+          "a later title is reachable, then an empty response ends the catalog")
+    let raw = Data(#"{"metas":[{"id":"ok","name":"Valid"},{"bad":true},null]}"#.utf8)
+    let decoded = try! JSONDecoder().decode(CatalogResponse.self, from: raw)
+    var lossy = CatalogPager()
+    let usable = lossy.add(decoded.metas, received: decoded.received)
+    check(usable.titles.map(\.id) == ["ok"] && lossy.skip == 3, "skip counts malformed entries too")
+    check(kept(movie("g1", "Red vs Blue", "2026-02-01", type: "sports"),
+               movie("g2", "Red vs Blue", "2026-04-01", type: "sports"),
+               movie("g1", "Red vs Blue", "2026-02-01", type: "sports")) == ["g1", "g2"],
+          "same-year rematches stay distinct, duplicate event IDs do not")
+    check(movie("br", "Blade.Runner.2049.2160p.WEB-DL", "2017").displayName == "Blade Runner 2049",
+          "don't strip title digits that conflict with release metadata")
+    let file1 = movie("x:1", "Ocean.2000.1080p.WEB-DL")
+    let file2 = movie("x:2", "Ocean.2000.EXTENDED.2160p")
+    let merged = MetaItem.unique([file1, file2, file2])
+    let target = StreamTarget(meta: merged[0], video: nil)
+    check(merged.count == 1 && target.streamVideoIds == ["x:1", "x:2"] && target.videoId == "x:1",
+          "one movie poster keeps the other file available and progress stable")
+    var files = CatalogPager()
+    _ = files.add([file1])
+    _ = files.add([file2])
+    _ = files.add([movie("x:3", "Ocean.2025.1080p")])
+    check(files.items.count == 2 && files.items[0].alternateVideoIds == ["x:2"],
+          "later pages supply file IDs to the original poster, without merging a remake")
+    let many = (0..<40).map { movie("f\($0)", "Test.2020.1080p") }
+    check(MetaItem.unique(many).first?.alternateVideoIds.count == 7, "bounded lookups for repeated files")
 }
 
 // The simple Home: one list of movies and one of shows.
@@ -852,6 +889,16 @@ do {
         return item
     }
     func cuts(_ streams: StreamItem...) -> [Edition] { Edition.available(in: streams) }
+    let short = stream("4K", "Test.2160p.mkv")
+    let long = stream("1080p", "Test.Extended.1080p.mkv")
+    let unrated = stream("720p", "Test.Unrated.720p.mkv")
+    check(Edition.matching([short], preferred: .extended).isEmpty, "wait for a missing explicit cut")
+    check(Edition.matching([short, long], preferred: .extended).map(\.id) == [long.id],
+          "a selected cut overrides size, resolution and provider order")
+    check(Edition.matching([long, short], preferred: nil).map(\.id) == [short.id],
+          "an unselected title defaults to theatrical")
+    check(Edition.matching([long, unrated], preferred: nil).map(\.id) == [unrated.id],
+          "when theatrical is absent the picker and Play agree")
     let gems = "Uncut Gems"
     check(cuts(stream("4K", "Uncut.Gems.2019.2160p.mkv", for: gems), stream("1080p", "video.mkv", for: gems), stream("Uncut Gems (2019)", "UncutGems.mkv", for: gems)) == [.theatrical],
           "a title with \"uncut\" in it has one version")
@@ -869,6 +916,24 @@ do {
     let hdr = { (s: StreamItem) in BestStream.Labels.of(s).hdr > 1 }
     check(!hdr(stream("HDRezka 1080p", "movie.mp4")) && !hdr(stream("", "Movie.2023.HDRip.mkv")) && hdr(stream("HDRezka 4K HDR", "movie.mp4")) && hdr(stream("", "Movie.2023.HDR10.HDRezka.Studio.mkv")),
           "HDRezka is a site, not HDR")
+}
+
+do {
+    let provider = "https://addon.example/a%2Fb/manifest.json?next=/manifest.json&token=a%2Bb"
+    let resource = AddonDescriptor.resourceURL(transport: provider, encodedPath: "/stream/movie/abc.json")
+    check(resource?.absoluteString == "https://addon.example/a%2Fb/stream/movie/abc.json?next=/manifest.json&token=a%2Bb",
+          "a query containing a manifest path stays untouched")
+    check(AddonDescriptor.resourceURL(transport: "https://addon.example/?next=/manifest.json", encodedPath: "/stream/movie/abc.json") == nil,
+          "a manifest mentioned only in a query is not a manifest endpoint")
+
+    var attempts = NextEpisodeAttempts()
+    let now = Date(timeIntervalSince1970: 10)
+    check(attempts.start(atEnd: false, now: now), "load Next Episode early")
+    check(!attempts.start(atEnd: false, now: now.addingTimeInterval(1)), "no request per tick")
+    check(attempts.start(atEnd: false, now: now.addingTimeInterval(15)), "a failed lookup may retry")
+    check(attempts.start(atEnd: false, now: now.addingTimeInterval(45)), "second delayed retry")
+    check(!attempts.start(atEnd: false, now: now.addingTimeInterval(100)), "cap early retries")
+    check(attempts.start(atEnd: true) && !attempts.start(atEnd: true), "only one final attempt")
 }
 
 print("\(passes) passed, \(failures) failed")

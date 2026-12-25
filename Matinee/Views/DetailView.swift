@@ -32,7 +32,7 @@ struct DetailView: View {
         // Whatever starts now replaces an Instant Play that was waiting on Check Again.
         waitingForSchedule = false
         // Downloaded: plays from the device straight away, with or without internet.
-        if let local = Downloads.shared.completed(forVideo: choice.videoId, profile: model.activeProfileId) {
+        if let local = Downloads.shared.matching(choice, profile: model.activeProfileId) {
             Downloads.shared.play(local, model: model, restart: fromStart, target: choice)
             return
         }
@@ -126,7 +126,11 @@ struct DetailView: View {
         return max(96, min(base, (episodesWidth * 0.36).rounded()))
     }
 
-    private var current: MetaItem { meta ?? TitleDetails.shared.enriched(preview) }
+    private var current: MetaItem {
+        guard var details = meta else { return TitleDetails.shared.enriched(preview) }
+        if !preview.alternateVideoIds.isEmpty { details.includeFiles(from: preview) }
+        return details
+    }
     private var entry: LibraryEntry? { model.entry(for: preview.id) }
 
     var body: some View {
@@ -243,6 +247,10 @@ struct DetailView: View {
             metaLine
             if !badges.isEmpty { QualityBadges(badges: badges) }
             if editions.count > 1 { editionMenu }
+            if let cut = savedEdition {
+                Label("Downloaded · \(cut.label)", systemImage: "arrow.down.circle.fill")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             if let kickoff {
                 Label("Starts \(kickoff.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute()))",
                       systemImage: "clock")
@@ -272,9 +280,16 @@ struct DetailView: View {
         .task(id: editionKey) { await loadEditions() }
     }
 
+    private var savedEdition: Edition? {
+        guard let file = Downloads.shared.completed(forVideo: primaryTarget.videoId, profile: model.activeProfileId),
+              file.metaId == current.id, file.type == current.type else { return nil }
+        return file.edition
+    }
+
     /// "Version: Theatrical ▾": which cut Play starts. Saved for the title (a show's covers its episodes).
     private var editionMenu: some View {
-        let chosen = EditionChoice.shared.current(for: current.id, available: editions) ?? editions[0]
+        let chosen = Downloads.shared.matching(primaryTarget, profile: model.activeProfileId)?.edition
+            ?? EditionChoice.shared.current(for: current.id, available: editions) ?? .theatrical
         return Menu {
             Picker("Version", selection: Binding(get: { chosen },
                                                  set: { EditionChoice.shared.pick($0, for: current.id) })) {
@@ -297,8 +312,9 @@ struct DetailView: View {
     /// Reads which cuts the streams come in. Uses the same lookup Play starts from, so it also gets Play ready.
     /// The video Play would start, without the version picked: changing the version keeps the menu.
     private var editionKey: String? {
-        guard let key = badgeKey, !key.hasPrefix("local:") else { return nil }
-        return primaryTarget.videoId + "|" + model.addons.map(\.transportUrl).joined(separator: ",")
+        guard badgeKey != nil, !model.addons.isEmpty else { return nil }
+        let providers = model.addons.map(\.transportUrl).joined(separator: ",")
+        return primaryTarget.videoId + "|" + providers + "|" + (savedEdition?.rawValue ?? "")
     }
 
     private func loadEditions() async {
@@ -311,6 +327,7 @@ struct DetailView: View {
         await streams.load(addons: model.addons, for: target)
         guard !Task.isCancelled else { return }
         editions = streams.editions
+        if let savedEdition, !editions.contains(savedEdition) { editions.append(savedEdition) }
     }
 
     /// The artwork the page takes its color from.
@@ -329,7 +346,7 @@ struct DetailView: View {
     private var badgeKey: String? {
         guard loaded, !current.isLive, !current.isSportsEvent, kickoff == nil,
               !current.hasEpisodes || resumeVideo != nil else { return nil }
-        if let file = Downloads.shared.completed(forVideo: primaryTarget.videoId, profile: model.activeProfileId) {
+        if let file = Downloads.shared.matching(primaryTarget, profile: model.activeProfileId) {
             return "local:" + file.id
         }
         guard !current.missingEpisodes, !model.addons.isEmpty else { return nil }
@@ -339,7 +356,7 @@ struct DetailView: View {
     private func loadBadges() async {
         guard badgeKey != nil else { badges = []; return }
         badges = []
-        if let local = Downloads.shared.completed(forVideo: primaryTarget.videoId, profile: model.activeProfileId) {
+        if let local = Downloads.shared.matching(primaryTarget, profile: model.activeProfileId) {
             let url = DownloadFiles.url(local.fileName)
             let result = await Task.detached(priority: .utility) {
                 StreamProber.probe(url: url, headers: [:], timeout: 3)

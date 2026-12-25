@@ -628,17 +628,18 @@ struct QuickLaunch: View {
             PlayerPresenter.shared.play(request)
             guard !streams.allLoaded else { return }
             let target = target, model = model, restart = restart, first = request
+            let initial = streams.responseCount
             Task { @MainActor in
                 // Each provider that answers later re-ranks the backups for this playback, one at a time.
-                var answered = streams.groups.filter { !$0.loading }.count
+                var answered = initial
                 for _ in 0..<200 {
                     try? await Task.sleep(for: .milliseconds(100))
-                    let now = streams.groups.filter { !$0.loading }.count
+                    let now = streams.responseCount
                     if now != answered, !target.meta.isLive {
                         // Late answers' best files are read too, so the backups go by what they contain.
                         ProbeCache.shared.start(UpNext.contenders(target, streams: streams, count: 4))
                     }
-                    if now != answered, let ranked = UpNext.build(target, streams: streams, model: model, restart: restart) {
+                    if now != answered, let ranked = UpNext.build(target, streams: streams, model: model, restart: restart, matching: first.edition) {
                         answered = now
                         PlayerPresenter.shared.addLateBackups([ranked] + ranked.alternatives, for: first)
                     }

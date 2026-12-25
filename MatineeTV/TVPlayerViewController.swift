@@ -748,8 +748,10 @@ struct TVMPVControlsView: View {
     }
 
     private func skip(_ seconds: Double) {
+        // Some engines update position synchronously. Read it before the skip.
+        let target = max(0, player.position + seconds)
         player.skip(seconds)
-        onSeek(max(0, player.position + seconds))
+        onSeek(target)
         withAnimation { flash = seconds > 0 ? "+\(Int(seconds))s" : "−\(Int(-seconds))s" }
         let shown = flash
         Task {

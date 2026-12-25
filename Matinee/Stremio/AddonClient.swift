@@ -23,14 +23,12 @@ enum AddonClient {
 
     static func resourceURL(_ addon: AddonDescriptor, resource: String, type: String, id: String,
                             extra: [(String, String)] = []) -> URL? {
-        let transport = addon.transportUrl
-        guard let range = transport.range(of: "/manifest.json", options: .backwards) else { return nil }
         var path = "/\(encode(resource))/\(encode(type))/\(encode(id))"
         if !extra.isEmpty {
             path += "/" + extra.map { "\(encode($0.0))=\(encode($0.1))" }.joined(separator: "&")
         }
         path += ".json"
-        return URL(string: transport.replacingCharacters(in: range, with: path))
+        return AddonDescriptor.resourceURL(transport: addon.transportUrl, encodedPath: path)
     }
 
     /// The addon answered with an error page.
@@ -49,12 +47,12 @@ enum AddonClient {
     static func catalog(_ addon: AddonDescriptor, _ catalog: ManifestCatalog,
                         extra: [(String, String)] = []) async throws -> [MetaItem] {
         // Each title once: some addons list one more than once.
-        MetaItem.unique(try await entries(addon, catalog, extra: extra))
+        MetaItem.unique(try await entries(addon, catalog, extra: extra).metas)
     }
 
     /// A catalog's entries after the first `skip`, repeats included, for a list that grows as it's scrolled
     /// (`PagedList`). Nil past its end. A page that didn't arrive throws.
-    static func page(_ addon: AddonDescriptor, _ catalog: ManifestCatalog, genre: String?, skip: Int) async throws -> [MetaItem]? {
+    static func page(_ addon: AddonDescriptor, _ catalog: ManifestCatalog, genre: String?, skip: Int) async throws -> CatalogResponse? {
         var extra: [(String, String)] = []
         if let genre { extra.append(("genre", genre)) }
         if skip > 0 {
@@ -68,11 +66,11 @@ enum AddonClient {
 
     /// Everything the addon sent, repeats included.
     private static func entries(_ addon: AddonDescriptor, _ catalog: ManifestCatalog,
-                                extra: [(String, String)]) async throws -> [MetaItem] {
+                                extra: [(String, String)]) async throws -> CatalogResponse {
         guard let url = resourceURL(addon, resource: "catalog", type: catalog.type, id: catalog.id, extra: extra) else {
-            return []
+            throw URLError(.badURL)
         }
-        return try await fetch(CatalogResponse.self, from: url).metas
+        return try await fetch(CatalogResponse.self, from: url)
     }
 
     // MARK: Meta
@@ -111,10 +109,6 @@ enum AddonClient {
         var streams: [StreamItem]
         var failed: Bool
         var id: String { addon.transportUrl }
-    }
-
-    static func streamAddons(_ addons: [AddonDescriptor], type: String, videoId: String) -> [AddonDescriptor] {
-        addons.filter { $0.supports(resource: "stream", type: type, id: videoId) }
     }
 
     static func streams(_ addon: AddonDescriptor, type: String, videoId: String) async throws -> [StreamItem] {

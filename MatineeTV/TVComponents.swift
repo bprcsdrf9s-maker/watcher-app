@@ -30,7 +30,7 @@ struct TVPosterArt: View {
         Color.clear
             .aspectRatio(1 / meta.posterAspect, contentMode: .fit)
             .frame(width: width)
-            .overlay { RemoteImage(url: meta.poster, placeholderText: meta.name) }
+            .overlay { RemoteImage(url: meta.poster, placeholderText: meta.displayName) }
             .clipped()
             .watcherFocusRing(focused)
             .overlay(alignment: .topLeading) {
@@ -49,7 +49,7 @@ struct TVPosterArt: View {
                     onFocus?(meta)
                 }
             }
-            .accessibilityLabel(fresh.map { "\(meta.name), \($0)" } ?? meta.name)
+            .accessibilityLabel(fresh.map { "\(meta.displayName), \($0)" } ?? meta.displayName)
     }
 }
 

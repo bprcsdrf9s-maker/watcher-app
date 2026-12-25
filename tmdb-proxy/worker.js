@@ -17,19 +17,26 @@ const WEB_ORIGIN = "https://bprcsdrf9s-maker.github.io";
 
 const isIdLookup = (path) => path.includes("/find/") || path.endsWith("/external_ids");
 
-// Whether an id lookup came back without a match.
-function unmatched(body) {
-  try {
-    const answer = JSON.parse(body);
-    if ("imdb_id" in answer) return !answer.imdb_id;
-    return !answer.movie_results?.length && !answer.tv_results?.length;
-  } catch { return true; }
+// Reject broken lookup responses before either cache mistakes them for a real match or miss.
+function validLookup(path, answer) {
+  if (path.endsWith("/external_ids")) {
+    return answer.imdb_id === null || answer.imdb_id === "" ||
+      (typeof answer.imdb_id === "string" && /^tt\d+$/.test(answer.imdb_id));
+  }
+  if (path.includes("/find/")) {
+    return [answer.movie_results, answer.tv_results].every(list =>
+      Array.isArray(list) && list.every(item => Number.isSafeInteger(item?.id) && item.id > 0));
+  }
+  return true;
 }
 
 // How long answers stay cached: a match between ids never changes, but a new release often gets its match days
 // after it comes out, so "none" is only kept for a few hours. Trending changes daily.
-function maxAge(path, body) {
-  if (isIdLookup(path)) return unmatched(body) ? 6 * 3600 : 30 * 86400;
+function maxAge(path, answer) {
+  if (isIdLookup(path)) {
+    const matched = path.endsWith("/external_ids") ? answer.imdb_id : answer.movie_results.length || answer.tv_results.length;
+    return matched ? 30 * 86400 : 6 * 3600;
+  }
   if (path.includes("/trending/")) return 3 * 3600;
   if (path.endsWith("/release_dates") || path.endsWith("/content_ratings")) return 7 * 86400;
   if (path.includes("/collection/")) return 7 * 86400;
@@ -53,24 +60,46 @@ export default {
       const v = url.searchParams.get(k);
       if (v) params.set(k, v.slice(0, 20));
     }
-    // ("v2": answers cached before "none" had its own, shorter time aren't used.)
-    const cacheKey = new Request(`https://watcher-tmdb.cache/v2${url.pathname}?${params}`);
+    // v3 excludes successful responses with non-JSON bodies previously cached as a missing title.
+    const cacheKey = new Request(`https://watcher-tmdb.cache/v3${url.pathname}?${params}`);
     const cache = caches.default;
-    let res = await cache.match(cacheKey);
+    const unavailable = (status = 502, retryAfter = null) => {
+      const headers = { ...cors, "Cache-Control": "no-store", "Content-Type": "application/json" };
+      if (retryAfter) headers["Retry-After"] = retryAfter;
+      return new Response(JSON.stringify({ status_message: "TMDB is temporarily unavailable" }), {status, headers});
+    };
+    let res;
+    try { res = await cache.match(cacheKey); } catch { /* A cache miss is recoverable. */ }
     if (!res) {
       const key = env.TMDB_KEY.trim();
       const isToken = key.startsWith("eyJ");           // v4 read access token, else a v3 API key
       const upstreamParams = new URLSearchParams(params);
       if (!isToken) upstreamParams.set("api_key", key);
-      const upstream = await fetch(`https://api.themoviedb.org${url.pathname}?${upstreamParams}`, {
-        headers: { Accept: "application/json", ...(isToken ? { Authorization: `Bearer ${key}` } : {}) },
-      });
-      const body = await upstream.text();
-      res = new Response(body, {
-        status: upstream.status,
-        headers: { "Content-Type": "application/json", "Cache-Control": upstream.ok ? `public, max-age=${maxAge(url.pathname, body)}` : "no-store" },
-      });
-      if (upstream.ok) ctx.waitUntil(cache.put(cacheKey, res.clone()));
+      let upstream, body, parsed;
+      try {
+        upstream = await fetch(`https://api.themoviedb.org${url.pathname}?${upstreamParams}`, {
+          headers: { Accept: "application/json", ...(isToken ? { Authorization: `Bearer ${key}` } : {}) },
+        });
+        body = await upstream.text();
+        // Every allowed endpoint returns an object. Never cache an empty response or an error page.
+        parsed = JSON.parse(body);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return unavailable(upstream.status >= 400 ? upstream.status : 502, upstream.headers.get("Retry-After"));
+        }
+        if (upstream.ok && (parsed.success === false || !validLookup(url.pathname, parsed))) return unavailable();
+      } catch {
+        return unavailable(upstream?.status >= 400 ? upstream.status : 502, upstream?.headers.get("Retry-After"));
+      }
+      const headers = {
+        "Content-Type": "application/json",
+        "Cache-Control": upstream.ok ? `public, max-age=${maxAge(url.pathname, parsed)}` : "no-store",
+      };
+      if (!upstream.ok && upstream.headers.has("Retry-After")) headers["Retry-After"] = upstream.headers.get("Retry-After");
+      res = new Response(body, { status: upstream.status, headers });
+      if (upstream.ok) {
+        const copy = res.clone();
+        ctx.waitUntil(Promise.resolve().then(() => cache.put(cacheKey, copy)).catch(() => {}));
+      }
     }
     const out = new Response(res.body, res);
     for (const [k, v] of Object.entries(cors)) out.headers.set(k, v);
