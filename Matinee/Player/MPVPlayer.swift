@@ -858,11 +858,8 @@ final class MPVPlayer: ObservableObject {
             case "track-list/count", "aid", "sid":
                 refreshTracks(h)
             case "video-params/gamma":
-                // Observed only on an HDR screen. mpv can't tell what an Apple screen can do, so left alone it
-                // converts every HDR picture to ordinary colors. Ordinary video stays as it was.
-                if let gamma = getString(h, "video-params/gamma") {
-                    mpv_set_property_string(h, "target-colorspace-hint", ["pq", "hlg"].contains(gamma) ? "yes" : "auto")
-                }
+                // Observed only on an HDR screen.
+                if let gamma = getString(h, "video-params/gamma") { showHDR(["pq", "hlg"].contains(gamma), h) }
             default:
                 break
             }
@@ -1058,6 +1055,23 @@ final class MPVPlayer: ObservableObject {
             self.failure = why
             self.errorMessage = message
         }
+    }
+
+    /// Sends an HDR picture to the screen as it is. (mpv can't tell what an Apple screen can do, so left alone it
+    /// converts it to ordinary colors.) Ordinary video stays as it was.
+    private func showHDR(_ on: Bool, _ h: OpaquePointer) {
+        mpv_set_property_string(h, "target-colorspace-hint", on ? "yes" : "auto")
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        // MoltenVK does this on the Mac only. Without it everything brighter than white is cut off. iOS fits the
+        // film's brightest point to what the screen can show at the moment.
+        let peaks = ["max-cll", "max-luma"].compactMap { getDouble(h, "video-params/\($0)") }.filter { $0 >= 100 && $0 <= 10_000 }
+        let range = CAEDRMetadata.hdr10(minLuminance: 0.005, maxLuminance: Float(peaks.max() ?? 1000), opticalOutputScale: 10_000)
+        let layer = layer
+        onMain {
+            layer.wantsExtendedDynamicRangeContent = on
+            layer.edrMetadata = on ? range : nil
+        }
+        #endif
     }
 
     /// Before the file's tracks are opened: the best sound track in the viewer's language (see `SoundChoice`;
