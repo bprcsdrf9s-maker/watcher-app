@@ -41,7 +41,7 @@ final class PanelTests: XCTestCase {
             let size = app.frame.size
             let from = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: size.height * 0.80))
             let to = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: size.height * 0.35))
-            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: 500, thenHoldForDuration: 0.1)
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.1)
         }
         return wanted.exists && wanted.isHittable
     }

@@ -50,15 +50,24 @@ jobs:
           xcrun simctl list devices available | grep iPhone
       - name: Before and after
         run: |
+          set +e
           id=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for r in sorted(d) if 'iOS' in r for x in d[r] if x['name'].startswith('iPhone') and 'Pro Max' not in x['name']][-1])")
           F=Matinee/Player/MPVPlayerViewController.swift
           cp $F /tmp/new.swift
+          mkdir -p shots
           run() {
-            xcodebuild test -project Matinee.xcodeproj -scheme Panel -destination "id=$id" -derivedDataPath build -resultBundlePath "$1.xcresult" \
-              CODE_SIGNING_ALLOWED=NO > "$1.log" 2>&1
+            xcodebuild build-for-testing -project Matinee.xcodeproj -scheme Panel -destination "id=$id" -derivedDataPath build CODE_SIGN_IDENTITY=- > "$1-build.log" 2>&1
+            if [ $? -ne 0 ]; then
+              grep -E "error:" "$1-build.log" | sed "s|$PWD/||" | sort -u | head -15 | sed "s/^/::error::$1 build: /"
+              tail -5 "$1-build.log" | sed "s/^/::warning::$1 build: /"; cp "$1-build.log" shots/; return
+            fi
+            echo "::notice::$1 builds"
+            xcodebuild test-without-building -project Matinee.xcodeproj -scheme Panel -destination "id=$id" -derivedDataPath build -resultBundlePath "$1.xcresult" > "$1.log" 2>&1
+            echo "::notice::$1: xcodebuild test ended with $?"
             grep -E "error:" "$1.log" | sed "s|$PWD/||" | sort -u | head -12 | sed "s/^/::warning::$1: /"
-            grep -E "Test Case .*(passed|failed)" "$1.log" | sed "s/^/::notice::$1: /"
-            xcrun xcresulttool export attachments --path "$1.xcresult" --output-path "shots/$1" || true
+            grep -E "Test [Cc]ase .*(passed|failed)" "$1.log" | sort -u | tr '\n' ';' | sed "s/^/::notice::$1: /"; echo
+            cp "$1.log" shots/
+            xcrun xcresulttool export attachments --path "$1.xcresult" --output-path "shots/$1"
           }
           run after
           git show origin/main:$F > $F
