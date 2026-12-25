@@ -24,3 +24,14 @@ sub('Matinee/Player/MPVPlayer.swift',
     private func keepTracks(_ h: OpaquePointer) {'''))
 s=open('project.yml').read(); a='    sources:\n      - path: Matinee\n'; assert s.count(a)==1
 open('project.yml','w').write(s.replace(a,a+'      - path: HdrProbe/HdrProbe.swift\n'))
+
+# The simulator's graphics driver crashes when mpv reads a frame back (for the Picture in Picture still): a gray one there.
+import os
+if os.environ.get('PROBE_GRAY') == '1':
+    sub('Matinee/Player/MPVPlayer.swift', ('    private func snapshot(_ h: OpaquePointer) -> CVPixelBuffer? {\n', """    private func snapshot(_ h: OpaquePointer) -> CVPixelBuffer? {
+        do {
+            guard let b = pipBuffer(width: 1280, height: 720) else { return nil }
+            CVPixelBufferLockBaseAddress(b, []); memset(CVPixelBufferGetBaseAddress(b), 0x80, CVPixelBufferGetDataSize(b)); CVPixelBufferUnlockBaseAddress(b, [])
+            return b
+        }
+"""))
