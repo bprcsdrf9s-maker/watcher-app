@@ -261,11 +261,13 @@ enum BestStream {
             // Prefer the actual soundtrack to any language guessed from a release name.
             let wanted = LanguageCode.list(languages)
             let spoken = Set(wanted + [stream.originalLanguage].compactMap { $0 })
+            // The film's own language isn't known: its sound may well be the original, so nothing is held against it.
+            let unclear = spoken.isEmpty || stream.originalLanguage == SpokenLanguages.unclear
             if let language = LanguageCode.canonical(track?.language) {
-                speaks = spoken.isEmpty || spoken.contains(language) ? 1 : 0
+                speaks = unclear || spoken.contains(language) ? 1 : 0
                 languageFit = wanted.firstIndex(of: language).map { wanted.count - $0 } ?? -1
             } else {
-                speaks = spoken.isEmpty || labels.speaks(spoken) ? 1 : 0
+                speaks = unclear || labels.speaks(spoken) ? 1 : 0
                 languageFit = 0
             }
 
@@ -412,9 +414,10 @@ enum BestStream {
                            options: .regularExpression) != nil
             }
             // Made for 3D glasses: on a normal screen it's two squeezed pictures side by side (or one above the other).
+            // ("SBS" alone is a TV network in South Korea and Australia.)
             func says3D(_ text: String) -> Bool {
                 text.replacingOccurrences(of: "auro[-. ]?3d", with: "", options: .regularExpression)
-                    .range(of: "(^|[^a-z0-9])(3d|(half|full|h|f)?[-. ]?sbs|(half|full)[-. ]?ou|h-?ou|h-?tab)([^a-z0-9]|$)",
+                    .range(of: "(^|[^a-z0-9])(3d|(half|full|h|f)[-. ]?sbs|(half|full)[-. ]?ou|h-?ou|h-?tab)([^a-z0-9]|$)",
                            options: .regularExpression) != nil
             }
             let junk = saysTheater(stream.text(lookingFor: saysTheater)) || says3D(stream.text(lookingFor: says3D))
@@ -515,16 +518,25 @@ enum SpokenLanguages {
         return out.isEmpty || more.firstMatch(in: text, range: whole) != nil ? [] : out
     }
 
-    /// The language of a film or show from this country ("South Korea"). Nil when it's English or not known.
+    /// Made somewhere that isn't mainly English-speaking, in a language the country alone doesn't tell (India has many).
+    static let unclear = "unclear"
+    private static let english: Set<String> = [
+        "united states", "united states of america", "usa", "us", "united kingdom", "uk", "england", "scotland", "wales",
+        "canada", "australia", "new zealand", "ireland",
+    ]
+
+    /// The language of a film or show from this country ("South Korea"). Nil when it's English or no country is given.
     static func ofCountry(_ country: String?) -> String? {
         // Treat the first country as a hint. This never changes the language setting.
-        guard let first = country?.split(separator: ",").first?.trimmingCharacters(in: .whitespaces).lowercased() else { return nil }
-        return ["south korea": "ko", "japan": "ja", "china": "zh", "hong kong": "zh", "taiwan": "zh", "thailand": "th",
+        guard let first = country?.split(separator: ",").first?.trimmingCharacters(in: .whitespaces).lowercased(),
+              !first.isEmpty, first != "n/a", !english.contains(first) else { return nil }
+        let known: [String: String] = ["south korea": "ko", "japan": "ja", "china": "zh", "hong kong": "zh", "taiwan": "zh", "thailand": "th",
                 "vietnam": "vi", "france": "fr", "germany": "de", "west germany": "de", "austria": "de", "italy": "it",
                 "spain": "es", "mexico": "es", "argentina": "es", "colombia": "es", "chile": "es", "brazil": "pt",
                 "portugal": "pt", "russia": "ru", "soviet union": "ru", "ukraine": "uk", "poland": "pl", "turkey": "tr",
                 "sweden": "sv", "denmark": "da", "norway": "no", "finland": "fi", "netherlands": "nl", "greece": "el",
-                "hungary": "hu", "czech republic": "cs", "romania": "ro", "iran": "fa", "egypt": "ar"][first]
+                "hungary": "hu", "czech republic": "cs", "romania": "ro", "iran": "fa", "egypt": "ar"]
+        return known[first] ?? unclear
     }
 }
 

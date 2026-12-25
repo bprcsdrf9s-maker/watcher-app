@@ -655,6 +655,10 @@ do {
     check(BestStream.Score(stream("Parasite.2019.1080p.KOREAN.mkv", original: "ko"), target: 1080, probe: korean).speaks == 1
           && BestStream.Score(stream("Movie.mkv"), target: 1080, probe: korean).speaks == 0, "a Korean film's own Korean sound")
     check(SpokenLanguages.ofCountry("South Korea") == "ko" && SpokenLanguages.ofCountry("United States, Italy") == nil && SpokenLanguages.ofCountry(nil) == nil, "a country's language")
+    check(SpokenLanguages.ofCountry("India") == SpokenLanguages.unclear && SpokenLanguages.ofCountry("Ireland, India") == nil && SpokenLanguages.ofCountry("N/A") == nil, "a country with many languages")
+    let opened = stream("Film.2024.2160p.WEB-DL.HDR10.H.265.mkv", 20, original: SpokenLanguages.ofCountry("India"))
+    let unopened = stream("Film.2024.480p.WEBRip.mkv", 0.5, original: SpokenLanguages.ofCountry("India"))
+    check(best(unopened, opened, probe: { $0 == opened ? file(2160, 20, .pq, [track("eac3", 6, "hin")]) : nil }) == opened, "an Indian film's Hindi sound doesn't lose to a file nobody opened")
 
     // Things that aren't the film as it should look.
     let clean = stream("Movie.2024.720p.WEB-DL.x264.mkv", 2)
@@ -663,6 +667,7 @@ do {
     }
     check(BestStream.Labels.of(stream("Step.Up.3D.2010.1080p.BluRay.mkv", for: "Step Up 3D")).notJunk == 1
           && BestStream.Labels.of(stream("Movie.1080p.BluRay.Auro-3D.DTS-HD.MA.mkv")).notJunk == 1, "a title or a sound format with \"3D\" in it")
+    check(BestStream.Labels.of(stream("Show.E05.1080p.SBS.WEB-DL.H.264.mkv")).notJunk == 1 && BestStream.Labels.of(stream("Movie.1080p.Half-SBS.mkv")).notJunk == 0, "SBS the TV network isn't 3D")
 
     // Which sound track plays.
     func plays(_ tracks: [ProbedFile.Audio], _ languages: String = "en,eng") -> Int? { SoundChoice.best(tracks, languages: languages) }
