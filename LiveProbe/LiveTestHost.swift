@@ -33,7 +33,7 @@ final class LiveTest: UIViewController {
         view.layer.addSublayer(small)
         player.onPipFrame = { [weak self] in self?.got($0) }
         var o = MPVPlayer.Options()
-        o.hdrScreen = false
+        o.hdrScreen = ProcessInfo.processInfo.environment["HDR"] == "1"
         player.start(url: URL(fileURLWithPath: ProcessInfo.processInfo.environment["FILM"]!), headers: [:], startAt: 0, options: o)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             while let self {
@@ -126,6 +126,11 @@ final class LiveTest: UIViewController {
 
     @MainActor func run() async {
         while !player.started || player.position < 2 { await wait(0.05) }
+        if ProcessInfo.processInfo.environment["COLORS"] != nil {
+            player.warmUpForPip()
+            say("screen headroom now \(UIScreen.main.currentEDRHeadroom), at most \(UIScreen.main.potentialEDRHeadroom), hint \(player.probe("target-colorspace-hint") ?? "-"), Metal wants HDR \(player.layer.wantsExtendedDynamicRangeContent), its colors \(player.layer.colorspace.map { String(describing: $0.name) } ?? "none"), format \(player.layer.pixelFormat.rawValue)")
+            await wait(6); say("DONE"); await wait(20); return
+        }
         say("decoder \(player.probe("hwdec-current") ?? "-"), output \(player.probe("current-vo") ?? "-") \(player.probe("current-gpu-context") ?? "-"), sound \(player.probe("current-ao") ?? "-"), drawn so far \(player.drawnForTest)")
         for round in 1...2 {
             // For comparison: the same pictures watched for as long, and nothing else

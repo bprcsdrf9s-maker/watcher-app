@@ -42,6 +42,12 @@ jobs:
           xcrun simctl install "$id" "$app"
           sleep 20   # let the simulator settle
           docs=$(xcrun simctl get_app_container "$id" com.daniel.matinee data)/Documents
+          for hdr in 0 1; do
+            rm -f "$docs"/live.txt
+            COLORS=1 SIMCTL_CHILD_COLORS=1 SIMCTL_CHILD_HDR=$hdr SIMCTL_CHILD_FILM="$PWD/LiveProbe/colors.mkv" xcrun simctl launch --terminate-running-process --console-pty "$id" com.daniel.matinee > "shots/colors$hdr.txt" 2>&1 &
+            for i in $(seq 1 30); do sleep 1; grep -q headroom "$docs/live.txt" 2>/dev/null && break; done
+            sleep 3; xcrun simctl io "$id" screenshot "shots/colors$hdr.png"; cp "$docs/live.txt" "shots/colors$hdr-live.txt"
+          done
           for film in film film4k; do
             mkdir -p "shots/$film"; rm -f "$docs"/live.txt "$docs"/*.png
             SIMCTL_CHILD_FILM="$PWD/LiveProbe/$film.mkv" xcrun simctl launch --terminate-running-process --console-pty "$id" com.daniel.matinee > "shots/$film/console.txt" 2>&1 &
