@@ -15,7 +15,7 @@ final class PagedList {
 
     /// The entries after the first `skip`, repeats included, or nil when the list has no more pages. A page
     /// that didn't arrive throws.
-    typealias Page = @Sendable (_ skip: Int) async throws -> [MetaItem]?
+    typealias Page = @Sendable (_ skip: Int) async throws -> CatalogResponse?
 
     @ObservationIgnored private var page: Page?
     @ObservationIgnored private var key: String?
@@ -47,19 +47,21 @@ final class PagedList {
         defer { if mine == generation { loading = false } }
         // A page with nothing but repeats is passed over, a few at most.
         for _ in 0..<8 {
-            let sent: [MetaItem]?
+            let sent: CatalogResponse?
             do { sent = try await page(pager.skip) } catch {
                 // (Leaving the screen stops a page too: it's asked for again when the screen is back.)
                 if mine == generation, !Task.isCancelled { failed = true }
                 return
             }
             guard mine == generation, !Task.isCancelled else { return }
-            let next = pager.add(sent ?? [])
-            items += next.titles
+            guard let sent else { ended = true; return }
+            let next = pager.add(sent.metas, received: sent.received)
+            items = pager.items
             if next.ended { ended = true }
             if next.ended || !next.titles.isEmpty { return }
         }
-        ended = true
+        // Keep the advanced offset and let the user continue instead of truncating the catalog.
+        failed = true
     }
 }
 

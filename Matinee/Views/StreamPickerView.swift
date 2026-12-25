@@ -13,6 +13,8 @@ struct StreamPickerView: View {
     @State private var streams = StreamsModel()
     @State private var resume = true
     @State private var revealAll = false
+    @State private var checkingBest = false
+    @Environment(\.scenePhase) private var phase
 
     private var showAll: Bool { !onlyWorking || revealAll }
 
@@ -33,10 +35,15 @@ struct StreamPickerView: View {
                     }
                 }
 
+                if let missing = streams.missingChoice, let alternative = streams.edition {
+                    Button("Use \(alternative.label) instead of unavailable \(missing.label)") {
+                        EditionChoice.shared.pick(alternative, for: target.meta.id)
+                    }
+                }
                 if streams.editions.count > 1 {
                     Section {
                         Picker(selection: Binding(
-                            get: { streams.edition ?? streams.editions[0] },
+                            get: { streams.edition ?? .theatrical },
                             set: { EditionChoice.shared.pick($0, for: target.meta.id) }
                         )) {
                             ForEach(streams.editions) { Text($0.label).tag($0) }
@@ -52,12 +59,12 @@ struct StreamPickerView: View {
                 if let best = streams.best {
                     Section {
                         Button {
-                            play(best, engine: nil)
+                            checkingBest.toggle()
                         } label: {
                             HStack {
                                 Image(systemName: "play.circle.fill").font(.title2)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("Play Best Match").font(.headline)
+                                    Text(checkingBest ? "Cancel Stream Check" : "Play Best Match").font(.headline)
                                     Text(StreamInfo.headline(best))
                                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                     if let why = BestStream.targetReason {
@@ -163,6 +170,24 @@ struct StreamPickerView: View {
             streams = StreamPrefetch.shared.model(for: target, addons: model.addons)
             await streams.load(addons: model.addons, for: target)
         }
+        .onChange(of: phase) { _, next in if next == .background { checkingBest = false } }
+        .task(id: checkingBest) {
+            guard checkingBest else { return }
+            let accountKey = model.currentAccount?.key
+            let profile = model.activeProfileId
+            let selected = EditionChoice.shared.picked(for: target.meta.id)
+            await UpNext.prepareBestMatch(target, streams: streams)
+            guard !Task.isCancelled, checkingBest else { return }
+            checkingBest = false
+            guard phase == .active, accountKey == model.currentAccount?.key,
+                  profile == model.activeProfileId,
+                  selected == EditionChoice.shared.picked(for: target.meta.id) else { return }
+            guard let match = streams.best else {
+                model.notice = "No working match found. Choose another stream."
+                return
+            }
+            play(match, engine: nil)
+        }
     }
 
     @ViewBuilder
@@ -204,6 +229,7 @@ struct StreamPickerView: View {
     }
 
     private func play(_ stream: StreamItem, engine: PlayerEngine?) {
+        checkingBest = false
         // A game that hasn't started yet never plays early.
         guard !target.meta.startsLater else { return }
         guard let url = stream.playURL else {
@@ -227,7 +253,7 @@ struct StreamPickerView: View {
             nextVideoId: target.nextVideoId,
             nextTarget: target.nextTarget,
             subtitleLoader: {
-                await AddonClient.subtitles(addons: addons, type: type, videoId: videoId,
+                await AddonClient.subtitles(addons: addons, type: type, videoId: stream.sourceVideoId ?? videoId,
                                             filename: filename, videoSize: size)
             }
         )

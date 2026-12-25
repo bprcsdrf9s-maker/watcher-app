@@ -284,8 +284,9 @@ final class TitleQuality {
         // The version picked for the title is part of the key: Unrated and Theatrical can be different files.
         MediaRules.badgeKey(type: target.meta.type, videoID: target.videoId,
                             height: BestStream.targetHeight,
-                            providers: addons.map(\.transportUrl)
-                                + ["edition:" + (EditionChoice.shared.picked(for: target.meta.id)?.rawValue ?? "")])
+                            providers: addons.map(\.transportUrl) + [target.meta.id] + target.streamVideoIds
+                                + ["edition:" + (EditionChoice.shared.picked(for: target.meta.id)?.rawValue ?? ""),
+                                   "audio:" + BestStream.audioLanguages])
     }
 
     /// Badges already worked out for this video (this session or the last few days), without looking anything up.
@@ -328,13 +329,10 @@ final class TitleQuality {
             await streams.load(addons: addons, for: target)
             let probes = ProbeCache.shared
             @MainActor func readBest() -> [String]? {
-                let pool = EditionChoice.shared.filter(streams.groups.flatMap(\.streams).filter {
-                    $0.isWorking && !probes.isUnplayable($0, isTitle: true, isLive: false)
-                }, for: target.meta.id)
-                guard let best = BestStream.pick(pool, probe: { probes.file(for: $0) }),
+                guard let best = streams.best,
                       let file = probes.file(for: best) else { return nil }
                 let text = [best.name ?? "", best.details, best.filename ?? ""].joined(separator: " ")
-                return file.badges(description: text, hardwareAV1: BestStream.hardwareAV1)
+                return file.badges(description: text, hardwareAV1: BestStream.hardwareAV1, languages: BestStream.audioLanguages)
             }
             let began = Date()
             @MainActor func note(_ step: String, _ found: [String]?) {

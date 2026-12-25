@@ -7,6 +7,12 @@ struct StreamTarget: Identifiable {
 
     var videoId: String { video?.id ?? meta.playableVideoId }
     var id: String { videoId }
+
+    /// The first ID owns progress. Grouped movie files can still have their own stream URLs.
+    var streamVideoIds: [String] {
+        guard video == nil, meta.type == "movie", !meta.hasEpisodes else { return [videoId] }
+        return [videoId] + meta.alternateVideoIds.filter { $0 != videoId }
+    }
     var subtitle: String? {
         guard let video else { return nil }
         return video.title.isEmpty ? video.episodeLabel : "\(video.episodeLabel) · \(video.title)"
@@ -148,5 +154,25 @@ extension MetaItem {
             return startsPartway(probe) ? .resume : .play
         }
         return .play
+    }
+}
+
+/// One early lookup and two spaced retries. A real end event gets a last chance
+/// even when the early lookups all failed, without polling every player tick.
+struct NextEpisodeAttempts {
+    private var attempts = 0
+    private var nextTry = Date.distantPast
+    private var finalAttempt = false
+
+    mutating func start(atEnd: Bool, now: Date = Date()) -> Bool {
+        if atEnd {
+            guard !finalAttempt else { return false }
+            finalAttempt = true
+            return true
+        }
+        guard attempts < 3, now >= nextTry else { return false }
+        attempts += 1
+        nextTry = now.addingTimeInterval(attempts == 1 ? 15 : 30)
+        return true
     }
 }

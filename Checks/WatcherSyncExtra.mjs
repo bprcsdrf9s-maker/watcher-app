@@ -96,6 +96,10 @@ for(const n of [500,501]) {
   const count = new Set((res.result??[]).map(row=>row._id)).size;
   check(count===n || (n>500 && res.error?.code===2),'Read '+n+' IDs completely or reject an oversized request',{n,count,error:res.error});
 }
+// The same ID in different SQL batches must behave like a repeat in a single IN clause.
+const overlap = await call('datastoreGet', {ids: [...ids.slice(0,90),ids[0],ids[1],ids[90]],all:false});
+check(overlap.result?.length === 91 && new Set(overlap.result.map(row => row._id)).size === 91,
+  'Library reads return each requested ID once across batch boundaries', overlap.result?.length);
 const invalid = await call('datastoreGet',{ids:[null,42],all:false});
 check(invalid.error?.code===2 || invalid.result?.length===0,'Malformed ID list must not turn into a full library read',{returned:invalid.result?.length});
 const full = await call('datastoreGet',{ids:[],all:true});
@@ -198,7 +202,50 @@ const ages = Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, v.ag
 check(ages.released===2592000 && ages.found===2592000 && ages.tooNew===21600 && ages.blank===21600 && ages.notFound===21600 &&
   ages.down===0 && answers.down.status===503 && ages.daily===86400, 'TMDB ids: a match is kept 30 days, "none yet" 6 hours', ages);
 const again = await tmdb('/movie/2/external_ids', {id:2,imdb_id:'tt2'});
-check(again.body.imdb_id===null && sent.length===7 && [...kept.keys()].every(key => key.includes('/v2/3/')) && kept.size===6,
+check(again.body.imdb_id===null && sent.length===7 && [...kept.keys()].every(key => key.includes('/v3/3/')) && kept.size===6,
   'Kept answers are reused, never ones from before this change', {again, sent, kept:[...kept.keys()]});
+// Exercise the real proxy using local responses. A failed lookup must never poison a later one.
+const probeProxy = async (path, reply) => {
+  globalThis.fetch = reply;
+  const tasks = [];
+  try {
+    const response = await proxy.fetch(new Request('https://example.invalid/3'+path), {TMDB_KEY:'test'},
+      {waitUntil(p) { tasks.push(p); }});
+    await Promise.all(tasks);
+    return {status:response.status, cache:response.headers.get('Cache-Control'),
+      retry:response.headers.get('Retry-After'), data:await response.json()};
+  } catch { return {threw:true}; }
+};
+const invalidPath = '/movie/11/external_ids';
+const junk = await probeProxy(invalidPath, async () => new Response('<html>Try later</html>'));
+const repaired = await probeProxy(invalidPath, async () => Response.json({imdb_id:'tt11'}));
+check(junk.status===502 && junk.cache==='no-store' && repaired.data?.imdb_id==='tt11',
+  'An invalid upstream success cannot poison a later ID match', {junk,repaired});
+const offline = await probeProxy('/movie/12/videos', async () => { throw Error('Offline'); });
+check(offline.status===502 && offline.cache==='no-store' && !!offline.data?.status_message,
+  'Connection loss returns an uncached JSON error', offline);
+const busy = await probeProxy('/movie/13/videos', async () => new Response('Busy',{status:429,headers:{'Retry-After':'60'}}));
+check(busy.status===429 && busy.cache==='no-store' && busy.retry==='60',
+  'Preserve rate-limit status and retry interval even for a text response', busy);
+const jsonBusy = await probeProxy('/movie/15/videos', async () => new Response('null', {status:429, headers:{'Retry-After':'17'}}));
+check(jsonBusy.status===429 && jsonBusy.retry==='17' && jsonBusy.cache==='no-store',
+  'A JSON null error keeps its HTTP status and retry hint', jsonBusy);
+const invalidIds = [];
+for (const [path, body, expected] of [
+  ['/movie/16/external_ids', {}, {imdb_id:'tt16'}],
+  ['/movie/17/external_ids', {imdb_id:17}, {imdb_id:'tt17'}],
+  ['/find/tt18', {movie_results:[{}]}, {movie_results:[{id:18}],tv_results:[]}],
+  ['/find/tt19', {movie_results:[],tv_results:[{id:null}]}, {movie_results:[],tv_results:[{id:19}]}],
+]) {
+  const bad = await probeProxy(path, async () => Response.json(body));
+  const good = await probeProxy(path, async () => Response.json(expected));
+  invalidIds.push(bad.status===502 && bad.cache==='no-store' && good.status===200 && JSON.stringify(good.data)===JSON.stringify(expected));
+}
+check(invalidIds.every(Boolean), 'Malformed ID objects cannot become cached matches or misses', invalidIds);
+const beforeCache = globalThis.caches.default;
+globalThis.caches.default = {match:async()=>{throw Error('cache read');},put:async()=>{throw Error('cache write');}};
+const fallback = await probeProxy('/movie/14/videos', async () => Response.json({results:[]}));
+check(fallback.status===200 && Array.isArray(fallback.data?.results), 'Unavailable cache cannot block a good answer',fallback);
+globalThis.caches.default = beforeCache;
 console.log((checks-failures)+' passed, '+failures+' failed');
 if(failures) process.exitCode = 1;

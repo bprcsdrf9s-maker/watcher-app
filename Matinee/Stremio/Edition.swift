@@ -3,7 +3,7 @@ import Observation
 
 /// Which cut of a movie (or episode) a stream is: read from its name, description and file name.
 /// Releases with no edition tag are the theatrical cut.
-enum Edition: String, CaseIterable, Identifiable, Sendable {
+enum Edition: String, Codable, CaseIterable, Identifiable, Sendable {
     case theatrical, unrated, extended, directorsCut, uncut, finalCut, imax
 
     var id: String { rawValue }
@@ -52,6 +52,17 @@ enum Edition: String, CaseIterable, Identifiable, Sendable {
     }
 
     private static let cache = LockedBox<[UUID: Edition]>([:])
+
+    /// The menu and automatic playback use the same fallback. An explicit choice, even if
+    /// missing from a partial answer, must never silently turn into a different cut.
+    static func selection(in available: [Edition], preferred: Edition?) -> Edition? {
+        preferred ?? available.min { $0.order < $1.order }
+    }
+
+    static func matching(_ streams: [StreamItem], preferred: Edition?) -> [StreamItem] {
+        guard let selected = selection(in: available(in: streams), preferred: preferred) else { return [] }
+        return streams.filter { of($0) == selected }
+    }
 
     /// The different editions in a list of streams, theatrical first. Empty or one means there's no choice to make.
     static func available(in streams: [StreamItem]) -> [Edition] {
@@ -103,22 +114,18 @@ final class EditionChoice {
     func pick(_ edition: Edition, for id: String) {
         let key = Self.titleId(id)
         guard picks[key] != edition.rawValue else { return }
+        // Trim before writing so dictionary iteration order can never evict the new choice.
+        if picks.count >= 500, picks[key] == nil {
+            picks = Dictionary(uniqueKeysWithValues: picks.prefix(400).map { ($0.key, $0.value) })
+        }
         picks[key] = edition.rawValue
-        if picks.count > 500 { picks = Dictionary(uniqueKeysWithValues: picks.suffix(400).map { ($0.key, $0.value) }) }
         UserDefaults.standard.set(picks, forKey: Self.storeKey)
     }
 
-    /// The edition to play from `available`: the one picked when it's there, else theatrical, else nil
-    /// (no filtering: only one edition, or none of the streams is the theatrical cut).
+    /// The version displayed by the picker. If the saved choice is missing, the picker can
+    /// offer an explicit alternative. Automatic selection still waits for the saved cut.
     func current(for id: String, available: [Edition]) -> Edition? {
-        guard available.count > 1 else { return nil }
-        if let mine = picked(for: id), available.contains(mine) { return mine }
-        return available.contains(.theatrical) ? .theatrical : nil
-    }
-
-    /// Only the streams of the edition to play, or all of them when there's no choice to make.
-    func filter(_ streams: [StreamItem], for id: String) -> [StreamItem] {
-        guard let edition = current(for: id, available: Edition.available(in: streams)) else { return streams }
-        return streams.filter { Edition.of($0) == edition }
+        let wanted = picked(for: id)
+        return Edition.selection(in: available, preferred: wanted.flatMap { available.contains($0) ? $0 : nil })
     }
 }

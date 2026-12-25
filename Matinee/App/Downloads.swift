@@ -23,6 +23,9 @@ struct DownloadItem: Codable, Identifiable, Hashable {
     /// The stream's own file name, which helps pick the player and find subtitles.
     let sourceFilename: String?
     let quality: String?
+    // Older downloads have no recorded cut. They remain available from Downloads.
+    var edition: Edition? = nil
+    var sourceVideoId: String? = nil
     var profileId: String?
     let created: Date
     var wifiOnly: Bool? = nil
@@ -54,7 +57,12 @@ struct DownloadItem: Codable, Identifiable, Hashable {
 
     var offlineTarget: StreamTarget {
         let meta = MetaItem(id: metaId, type: type, name: name, poster: poster, background: backdrop)
-        let base = StreamTarget.offline(meta: meta, videoID: videoId, season: season, episode: episode, title: episodeTitle)
+        var base = StreamTarget.offline(meta: meta, videoID: videoId, season: season, episode: episode, title: episodeTitle)
+        if type == "movie", let sourceVideoId, sourceVideoId != videoId {
+            var grouped = base.meta
+            grouped.alternateVideoIds = [sourceVideoId]
+            base = StreamTarget(meta: grouped, video: nil)
+        }
         guard let current = base.video, let next = successor?.video else { return base }
         var details = base.meta
         details.videos = [current, next]
@@ -237,6 +245,14 @@ final class Downloads {
         return item
     }
 
+    /// Automatic playback never replaces the selected version with a different offline copy.
+    func matching(_ target: StreamTarget, profile: String?) -> DownloadItem? {
+        guard let item = completed(forVideo: target.videoId, profile: profile),
+              item.metaId == target.meta.id, item.type == target.meta.type else { return nil }
+        if let choice = EditionChoice.shared.picked(for: target.meta.id), choice != item.edition { return nil }
+        return item
+    }
+
     private func reconcileFiles() {
         var changed = false
         for i in items.indices where items[i].state == .done {
@@ -259,14 +275,18 @@ final class Downloads {
             return
         }
         guard let account = model.currentAccount, !model.addons.isEmpty else { return }
+        // A failed transfer retries the same version, even if the preference has since changed.
+        let requested = id.flatMap { old in items.first { $0.id == old }?.edition }
+            ?? EditionChoice.shared.picked(for: target.meta.id)
         model.notice = "Finding a file to download…"
         let streams = StreamsModel()
         await streams.load(addons: model.addons, for: target)
         guard !Task.isCancelled, account.key == model.currentAccount?.key,
               account.profileId == model.activeProfileId else { return }
         if let id, !items.contains(where: { $0.id == id && $0.state == .failed }) { return }
-        guard let stream = DownloadFiles.choose(streams.groups.flatMap(\.streams)) else {
-            model.notice = "No file to download for this one right now."
+        guard let stream = DownloadFiles.choose(streams.candidates(matching: requested)) else {
+            model.notice = requested.map { "No downloadable \($0.label) version. Choose another version to continue." }
+                ?? "No file to download for this one right now."
             return
         }
         start(stream, for: target, model: model)
@@ -305,6 +325,7 @@ final class Downloads {
             poster: target.meta.poster, backdrop: target.meta.backdrop, videoId: target.videoId,
             season: video?.season, episode: video?.episode, episodeTitle: video?.title,
             fileName: "\(id).\(ext)", sourceFilename: stream.filename, quality: DownloadFiles.quality(stream),
+            edition: Edition.of(stream), sourceVideoId: stream.sourceVideoId,
             profileId: model.activeProfileId, created: Date(),
             wifiOnly: UserDefaults.standard.bool(forKey: Self.wifiOnlyKey),
             expectedBytes: expected, receivedBytes: 0, state: .downloading, error: nil,
@@ -408,7 +429,7 @@ final class Downloads {
         request.nextVideoId = target.nextVideoId
         request.account = model.currentAccount
         request.subtitleLoader = {
-            await AddonClient.subtitles(addons: addons, type: type, videoId: videoId, filename: filename,
+            await AddonClient.subtitles(addons: addons, type: type, videoId: item.sourceVideoId ?? videoId, filename: filename,
                                         videoSize: size > 0 ? size : nil)
         }
         return request

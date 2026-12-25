@@ -132,7 +132,7 @@ private struct DownloadRow: View {
                 Text(progressText).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
         case .done:
-            Text([item.quality, ByteCountFormatter.string(fromByteCount: item.receivedBytes, countStyle: .file)]
+            Text([item.edition?.label, item.quality, ByteCountFormatter.string(fromByteCount: item.receivedBytes, countStyle: .file)]
                 .compactMap { $0 }.joined(separator: " · "))
                 .font(.caption).foregroundStyle(.secondary)
         case .failed:

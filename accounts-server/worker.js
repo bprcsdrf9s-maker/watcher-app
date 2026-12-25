@@ -115,7 +115,8 @@ async function handle(method, body, env, ip) {
       if (body.all === true || ids.length === 0) {
         rows = (await db.prepare("SELECT json FROM library WHERE user_id = ?").bind(user.id).all()).results;
       } else {
-        for (const part of chunks(ids, 90)) rows.push(...await rowsFor(db, user.id, part, "json"));
+        // SQL IN removes duplicates within one query. Do it across chunks too.
+        for (const part of chunks([...new Set(ids)], 90)) rows.push(...await rowsFor(db, user.id, part, "json"));
       }
       return rows.map((r) => {
         const item = JSON.parse(r.json);

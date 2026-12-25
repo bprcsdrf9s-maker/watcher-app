@@ -61,7 +61,7 @@ struct PosterCard: View {
         Color.clear
             .aspectRatio(1 / meta.posterAspect, contentMode: .fit)
             .frame(width: width)
-            .overlay { RemoteImage(url: meta.poster, placeholderText: meta.name) }
+            .overlay { RemoteImage(url: meta.poster, placeholderText: meta.displayName) }
             .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
             .overlay(alignment: .topLeading) {
                 if watched { WatchedBadge().padding(6) }
@@ -77,7 +77,7 @@ struct PosterCard: View {
             }
             .contentShape(Rectangle())
             .accessibilityElement()
-            .accessibilityLabel(fresh.map { "\(meta.name), \($0)" } ?? meta.name)
+            .accessibilityLabel(fresh.map { "\(meta.displayName), \($0)" } ?? meta.displayName)
     }
 }
 

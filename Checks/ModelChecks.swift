@@ -426,6 +426,104 @@ do {
     let nearWeb = stream("Torrentio\n4k HDR", "https://i.example/9.mkv", file: "Movie.2160p.WEB-DL.HDR10.DDP5.1.H.265-A.mkv 21 GB")
     let nearAtmos = stream("Torrentio\n4k HDR", "https://j.example/10.mkv", file: "Movie.2160p.WEB-DL.HDR10.DDP5.1.Atmos.H.265-B.mkv 20 GB")
     check(BestStream.pick([nearWeb, nearAtmos]) == nearAtmos, "files within 25% count as the same bitrate; sound decides")
+    let seam = stream("4k HDR", "https://files.example/one", file: "Movie.2160p.WEB-DL.HDR10.DDP5.1.H.265.mkv 21.81 GB")
+    let seamAtmos = stream("4k HDR", "https://files.example/two", file: "Movie.2160p.WEB-DL.HDR10.DDP5.1.Atmos.H.265.mkv 21.80 GB")
+    check(BestStream.pick([seam, seamAtmos]) == seamAtmos && BestStream.pick([seamAtmos, seam]) == seamAtmos,
+          "a logarithmic boundary must not defeat Atmos for nearly equal files")
+    let exact = stream("4k HDR", "https://files.example/three", file: "Movie.2160p.WEB-DL.HDR10.DDP5.1.H.265.mkv 25 GB")
+    check(BestStream.pick([exact, nearAtmos]) == nearAtmos, "20 vs 25 includes the boundary")
+    check(BestStream.pick([nearAtmos, exact, bigWeb]) == bigWeb && BestStream.pick([bigWeb, nearAtmos, exact]) == bigWeb,
+          "a chain of near sizes cannot push a much smaller file into the final group")
+    check(BestStream.pick([]) == nil, "no streams has no best match")
+    // Inspect promising late arrivals, but require real evidence before replacing a checked file.
+    check(BestStream.ranked([modest, claims4K], probe: onlyB, unread: { onlyB($0) == nil }).first == claims4K,
+          "a checked 1080p file cannot keep a late 4K candidate out of the probe queue")
+    let four = (1...4).map { stream("1080p WEB-DL", "https://later.example/\($0)") }
+    let late = four + [remuxHDR10]
+    let initially: (StreamItem) -> ProbedFile? = { $0.id == remuxHDR10.id ? nil : really1080 }
+    check(BestStream.pick(late, probe: initially) == four.first &&
+          BestStream.ranked(late, probe: initially, unread: { initially($0) == nil }).first == remuxHDR10,
+          "four early confirmations leave room to inspect a better picture")
+    var good = really4K
+    good.audio = [truehd]
+    check(BestStream.pick(late, probe: { $0.id == remuxHDR10.id ? good : really1080 }) == remuxHDR10,
+          "the later remux wins after verification")
+    check(!BestStream.canStartEarly(webDV, target: 2160, probe: really4K, after: 1.5) &&
+          !BestStream.canStartEarly(remuxHDR10, target: 2160, probe: nil, after: 4.5) &&
+          BestStream.canStartEarly(remuxHDR10, target: 2160, probe: good, after: 1.5),
+          "a quick web response or unverified label waits for slower providers")
+    var silent = good
+    silent.audio = []
+    check(silent.videoOnlyFile && !BestStream.isStrong(remuxHDR10, target: 2160, probe: silent),
+          "a silent indexed file cannot advertise its way into a strong match")
+    check(BestStream.pick([remuxHDR10, modest], probe: { $0.id == remuxHDR10.id ? silent : really1080 }) == modest,
+          "real sound and picture beat a silent 4K file")
+    var hls = silent
+    hls.container = "hls"
+    check(!hls.videoOnlyFile, "an incomplete playlist may have separate audio")
+    var pqDV = p5mp4
+    pqDV.video?.transfer = .pq
+    check(pqDV.hdrRank(saysHDR10Plus: true) == 2, "DV-only PQ is not a DV plus HDR10 fallback")
+
+    let enAAC = ProbedFile.Audio(codec: "aac", channels: 2, profile: nil, language: "eng")
+    let enDDP = ProbedFile.Audio(codec: "eac3", channels: 6, profile: "Dolby Atmos", language: "en-US")
+    let esHD = ProbedFile.Audio(codec: "truehd", channels: 8, profile: "Atmos", language: "spa", isDefault: true)
+    let commentary = ProbedFile.Audio(codec: "truehd", channels: 8, profile: "Atmos", language: "en", isExtra: true)
+    var mixed = really4K
+    mixed.audio = [esHD, enAAC, commentary]
+    let score = BestStream.Score(remuxHDR10, target: 2160, probe: mixed, languages: "en,eng")
+    check(score.audio == 1 && score.channels == 1, "do not combine another language's Atmos and English stereo")
+    check(!mixed.badges(description: "TrueHD Atmos", hardwareAV1: true, languages: "en").contains("Dolby Atmos"),
+          "badges describe the selected soundtrack")
+    check(mixed.playedAudio(languages: "es") == esHD && mixed.playedAudio(languages: "en") == enAAC,
+          "choose the requested language and skip commentary")
+    mixed.audio += [enDDP]
+    let web = stream("Torrentio\n4k DV | HDR", "https://d.example/5.mkv", file: "Movie.2160p.WEB-DL.DV.HDR.DDP5.1.H.265.mkv 20 GB")
+    check(BestStream.canStartEarly(web, target: 2160, probe: really4K, after: 3) &&
+          !BestStream.canStartEarly(web, target: 2160, probe: nil, after: 3),
+          "a strong file that was opened starts after three seconds, an unopened one waits")
+    let two = stream("4k HDR", "https://two.example/1", file: "Movie.2160p.WEB-DL.HDR10.DDP5.1.H.265.mkv 20 GB")
+    let twoAtmos = stream("4k HDR", "https://two.example/2", file: "Movie.2160p.WEB-DL.HDR10.DDP5.1.Atmos.H.265.mkv 20 GB")
+    var inEs = really4K, inEn = really4K
+    inEs.audio = [ProbedFile.Audio(codec: "eac3", channels: 6, profile: nil, language: "spa")]
+    inEn.audio = [ProbedFile.Audio(codec: "eac3", channels: 6, profile: "Dolby Atmos", language: "eng")]
+    func both(_ s: StreamItem) -> ProbedFile? { s.id == two.id ? inEs : inEn }
+    let inSpanish = BestStream.Score(two, target: 2160, probe: inEs, languages: "es,en")
+    let inEnglish = BestStream.Score(twoAtmos, target: 2160, probe: inEn, languages: "es,en")
+    check(inSpanish.picture == inEnglish.picture && inEnglish.details.lexicographicallyPrecedes(inSpanish.details)
+          && BestStream.pick([two, twoAtmos], probe: both) == twoAtmos,
+          "between equal pictures the viewer's first language wins")
+    var fallback = p5mp4
+    fallback.audio = [ProbedFile.Audio(codec: "truehd", channels: 8, profile: nil, language: "eng"),
+                      ProbedFile.Audio(codec: "aac", channels: 2, profile: nil, language: "eng")]
+    check(fallback.appleLosesSound(languages: "en"), "an MP4 whose only track for Apple is stereo loses its TrueHD there")
+    fallback.audio[1] = ProbedFile.Audio(codec: "eac3", channels: 6, profile: nil, language: "eng")
+    check(!fallback.appleLosesSound(languages: "en"), "Dolby Digital Plus 5.1 next to TrueHD is fine in Apple's player")
+    fallback.audio[1].language = "ita"
+    check(fallback.appleLosesSound(languages: "en"), "surround in another language isn't")
+    let dubs = ProbedFile(container: mkv, duration: 7200, size: 1, video: nil, audio: [
+        ProbedFile.Audio(codec: "eac3", channels: 6, profile: nil, language: "eng"),
+        ProbedFile.Audio(codec: "eac3", channels: 6, profile: nil, language: "spa")])
+    check(dubs.audioRank(labelRank: 6, languages: "en") == 6 && dubs.audioRank(labelRank: 6, languages: "es") == 4,
+          "the description's Atmos is the first track's, not the dub's")
+    check(mixed.playedAudio(languages: "en,es") == enDDP && mixed.playedAudio(languages: "es,en") == esHD,
+          "the preferred language comes first, then the best real mix within it")
+    var cleanAudio = really4K
+    cleanAudio.audio = [enDDP]
+    var competing = really4K
+    competing.audio = [esHD, enAAC]
+    let probeAudio: (StreamItem) -> ProbedFile? = { $0.id == nearWeb.id ? competing : cleanAudio }
+    check(BestStream.pick([nearWeb, nearAtmos], probe: probeAudio) == nearAtmos &&
+          BestStream.pick([nearAtmos, nearWeb], probe: probeAudio) == nearAtmos,
+          "verified English Atmos beats a file with English stereo and foreign TrueHD")
+    mixed.audio = [ProbedFile.Audio(codec: "truehd", channels: 2, profile: nil),
+                   ProbedFile.Audio(codec: "aac", channels: 8, profile: nil)]
+    let paired = BestStream.Score(nearWeb, target: 2160, probe: mixed)
+    check(paired.audio == 1 && paired.channels == 3, "do not join a codec and layout from different tracks")
+    var otherLanguage = really4K
+    otherLanguage.audio = [esHD]
+    check(BestStream.pick([nearWeb, nearAtmos], probe: { $0.id == nearWeb.id ? otherLanguage : cleanAudio }) == nearAtmos,
+          "an available preferred language wins a picture tie")
     let sdr4K = stream("Torrentio\n4k", "https://k.example/11.mkv", file: "Movie.2160p.WEB-DL.DDP5.1.H.265.mkv")
     check(!BestStream.isStrong(sdr4K, target: 2160), "4K SDR waits for slower sources that may have HDR")
     check(BestStream.isStrong(webDV, target: 2160), "4K Dolby Vision starts right away")
@@ -778,7 +876,35 @@ do {
     let two = pager.add([movie("d", "Dune!", "2021")])
     check(one.titles.map(\.id) == ["a", "c"] && !one.ended && two.titles.isEmpty && !two.ended && pager.skip == 4,
           "pages: repeats left out across pages, the next page asked for by what was sent")
-    check(pager.add([movie("a", "Dune", "2021")]).ended && pager.add([]).ended, "pages: over when nothing new is sent")
+    let overlap = pager.add([movie("a", "Dune", "2021")])
+    check(!overlap.ended && overlap.titles.isEmpty, "a page of repeated IDs does not end the catalog")
+    check(pager.add([movie("e", "Heat", "1995")]).titles.map(\.id) == ["e"] && pager.add([]).ended,
+          "a later title is reachable, then an empty response ends the catalog")
+    let raw = Data(#"{"metas":[{"id":"ok","name":"Valid"},{"bad":true},null]}"#.utf8)
+    let decoded = try! JSONDecoder().decode(CatalogResponse.self, from: raw)
+    var lossy = CatalogPager()
+    let usable = lossy.add(decoded.metas, received: decoded.received)
+    check(usable.titles.map(\.id) == ["ok"] && lossy.skip == 3, "skip counts malformed entries too")
+    check(kept(movie("g1", "Red vs Blue", "2026-02-01", type: "sports"),
+               movie("g2", "Red vs Blue", "2026-04-01", type: "sports"),
+               movie("g1", "Red vs Blue", "2026-02-01", type: "sports")) == ["g1", "g2"],
+          "same-year rematches stay distinct, duplicate event IDs do not")
+    check(movie("br", "Blade.Runner.2049.2160p.WEB-DL", "2017").displayName == "Blade Runner 2049",
+          "don't strip title digits that conflict with release metadata")
+    let file1 = movie("x:1", "Ocean.2000.1080p.WEB-DL")
+    let file2 = movie("x:2", "Ocean.2000.EXTENDED.2160p")
+    let merged = MetaItem.unique([file1, file2, file2])
+    let target = StreamTarget(meta: merged[0], video: nil)
+    check(merged.count == 1 && target.streamVideoIds == ["x:1", "x:2"] && target.videoId == "x:1",
+          "one movie poster keeps the other file available and progress stable")
+    var files = CatalogPager()
+    _ = files.add([file1])
+    _ = files.add([file2])
+    _ = files.add([movie("x:3", "Ocean.2025.1080p")])
+    check(files.items.count == 2 && files.items[0].alternateVideoIds == ["x:2"],
+          "later pages supply file IDs to the original poster, without merging a remake")
+    let many = (0..<40).map { movie("f\($0)", "Test.2020.1080p") }
+    check(MetaItem.unique(many).first?.alternateVideoIds.count == 7, "bounded lookups for repeated files")
 }
 
 // The simple Home: one list of movies and one of shows.
@@ -962,6 +1088,16 @@ do {
         return item
     }
     func cuts(_ streams: StreamItem...) -> [Edition] { Edition.available(in: streams) }
+    let short = stream("4K", "Test.2160p.mkv")
+    let long = stream("1080p", "Test.Extended.1080p.mkv")
+    let unrated = stream("720p", "Test.Unrated.720p.mkv")
+    check(Edition.matching([short], preferred: .extended).isEmpty, "wait for a missing explicit cut")
+    check(Edition.matching([short, long], preferred: .extended).map(\.id) == [long.id],
+          "a selected cut overrides size, resolution and provider order")
+    check(Edition.matching([long, short], preferred: nil).map(\.id) == [short.id],
+          "an unselected title defaults to theatrical")
+    check(Edition.matching([long, unrated], preferred: nil).map(\.id) == [unrated.id],
+          "when theatrical is absent the picker and Play agree")
     let gems = "Uncut Gems"
     check(cuts(stream("4K", "Uncut.Gems.2019.2160p.mkv", for: gems), stream("1080p", "video.mkv", for: gems), stream("Uncut Gems (2019)", "UncutGems.mkv", for: gems)) == [.theatrical],
           "a title with \"uncut\" in it has one version")
@@ -979,6 +1115,24 @@ do {
     let hdr = { (s: StreamItem) in BestStream.Labels.of(s).hdr > 1 }
     check(!hdr(stream("HDRezka 1080p", "movie.mp4")) && !hdr(stream("", "Movie.2023.HDRip.mkv")) && hdr(stream("HDRezka 4K HDR", "movie.mp4")) && hdr(stream("", "Movie.2023.HDR10.HDRezka.Studio.mkv")),
           "HDRezka is a site, not HDR")
+}
+
+do {
+    let provider = "https://addon.example/a%2Fb/manifest.json?next=/manifest.json&token=a%2Bb"
+    let resource = AddonDescriptor.resourceURL(transport: provider, encodedPath: "/stream/movie/abc.json")
+    check(resource?.absoluteString == "https://addon.example/a%2Fb/stream/movie/abc.json?next=/manifest.json&token=a%2Bb",
+          "a query containing a manifest path stays untouched")
+    check(AddonDescriptor.resourceURL(transport: "https://addon.example/?next=/manifest.json", encodedPath: "/stream/movie/abc.json") == nil,
+          "a manifest mentioned only in a query is not a manifest endpoint")
+
+    var attempts = NextEpisodeAttempts()
+    let now = Date(timeIntervalSince1970: 10)
+    check(attempts.start(atEnd: false, now: now), "load Next Episode early")
+    check(!attempts.start(atEnd: false, now: now.addingTimeInterval(1)), "no request per tick")
+    check(attempts.start(atEnd: false, now: now.addingTimeInterval(15)), "a failed lookup may retry")
+    check(attempts.start(atEnd: false, now: now.addingTimeInterval(45)), "second delayed retry")
+    check(!attempts.start(atEnd: false, now: now.addingTimeInterval(100)), "cap early retries")
+    check(attempts.start(atEnd: true) && !attempts.start(atEnd: true), "only one final attempt")
 }
 
 print("\(passes) passed, \(failures) failed")

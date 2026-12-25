@@ -586,38 +586,14 @@ struct QuickLaunch: View {
         #endif
         .onChange(of: visible) { _, active in if !active { finish(cancel) } }
         .onChange(of: phase) { _, value in if value == .background { finish(cancel) } }
-        .onAppear {
-            // Not tied to this overlay: providers that answer after playback starts still count as backups.
-            let model = model, streams = streams, target = target
-            Task { await streams.load(addons: model.addons, for: target) }
-        }
         .task {
             let streams = streams
+            let target = self.target, model = self.model, restart = self.restart
             let account = model.currentAccount
-            let top = BestStream.targetHeight
-            for step in 0..<120 {
-                guard !Task.isCancelled, !completed else { return }
-                if streams.started && streams.allLoaded { break }
-                // After a short ranking window, start right away only with a disc-quality result, and
-                // after 3 seconds with a strong one: the target resolution, no camera copy or upscale, a
-                // WEB-DL/Blu-ray/remux source, more than stereo, and a picture Apple devices show.
-                // Anything weaker waits up to 5 seconds for slower providers.
-                // Meanwhile the leading files are opened in the background, to see what they really contain.
-                if step >= 5 && step % 5 == 0, !target.meta.isLive {
-                    ProbeCache.shared.start(UpNext.contenders(target, streams: streams, count: 4))
-                }
-                if step >= 15 && step % 5 == 0,
-                   let best = target.meta.isLive ? streams.best : UpNext.contenders(target, streams: streams, count: 1).first {
-                    let file = ProbeCache.shared.file(for: best)
-                    if step >= 50 || BestStream.isTop(best, target: top, probe: file)
-                        || ((step >= 30 || target.meta.isLive) && BestStream.isStrong(best, target: top, probe: file)) { break }
-                }
-                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-            }
-            guard !Task.isCancelled, !completed else { return }
-            // Pick by the files themselves: wait (briefly) for the leading ones to be read, skipping any that
-            // turn out dead or a debrid "not cached yet" clip.
-            await UpNext.checkFiles(target, streams: streams, upTo: 4, patience: 3)
+            let addons = model.addons
+            // Keep late providers available for backups after this overlay disappears.
+            Task { await streams.load(addons: addons, for: target) }
+            await UpNext.prepareBestMatch(target, streams: streams)
             guard !Task.isCancelled, !completed else { return }
             guard visible, phase == .active, let account, account.key == model.currentAccount?.key,
                   account.profileId == model.activeProfileId else { finish(cancel); return }
@@ -630,22 +606,25 @@ struct QuickLaunch: View {
             finish(cancel)
             PlayerPresenter.shared.play(request)
             guard !streams.allLoaded else { return }
-            let target = target, model = model, restart = restart, first = request
+            let first = request
+            let initial = streams.responseCount
             Task { @MainActor in
                 // Each provider that answers later re-ranks the backups for this playback, one at a time.
-                var answered = streams.groups.filter { !$0.loading }.count
+                var answered = initial
                 for _ in 0..<200 {
                     try? await Task.sleep(for: .milliseconds(100))
-                    let now = streams.groups.filter { !$0.loading }.count
-                    if now != answered, !target.meta.isLive {
-                        // Late answers' best files are read too, so the backups go by what they contain.
-                        ProbeCache.shared.start(UpNext.contenders(target, streams: streams, count: 4))
-                    }
-                    if now != answered, let ranked = UpNext.build(target, streams: streams, model: model, restart: restart) {
+                    let now = streams.responseCount
+                    if now != answered {
                         answered = now
-                        PlayerPresenter.shared.addLateBackups([ranked] + ranked.alternatives, for: first)
+                        await UpNext.checkFiles(target, streams: streams, upTo: 4, matching: first.edition)
+                        guard !Task.isCancelled, account.key == model.currentAccount?.key,
+                              account.profileId == model.activeProfileId else { return }
+                        if let ranked = UpNext.build(target, streams: streams, model: model,
+                                                     restart: restart, matching: first.edition) {
+                            PlayerPresenter.shared.addLateBackups([ranked] + ranked.alternatives, for: first)
+                        }
                     }
-                    if streams.allLoaded { break }
+                    if streams.allLoaded && streams.responseCount == answered { break }
                 }
             }
         }

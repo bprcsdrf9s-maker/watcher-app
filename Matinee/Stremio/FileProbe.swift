@@ -38,6 +38,10 @@ struct ProbedFile: Equatable, Sendable {
         var isDefault = false
         /// The file marks it as commentary, audio description or the like.
         var isExtra = false
+
+        var supportedByApple: Bool {
+            ["aac", "ac3", "eac3", "alac", "mp3", "flac", "pcm_s16le", "pcm_s24le"].contains(codec)
+        }
     }
 
     /// FFmpeg's demuxer name: "matroska,webm", "mov,mp4,m4a,3gp,3g2,mj2", "hls", ...
@@ -60,6 +64,12 @@ struct ProbedFile: Equatable, Sendable {
         guard video == nil, !audio.isEmpty else { return false }
         return isMP4 || container.contains("matroska") || container.contains("webm")
             || ["mp3", "flac", "wav", "aac"].contains(container)
+    }
+
+    /// A playlist can declare its separate audio renditions later. Only penalize
+    /// missing sound when the indexed movie itself has no audio track.
+    var videoOnlyFile: Bool {
+        video != nil && audio.isEmpty && (isMP4 || container.contains("matroska") || container.contains("webm"))
     }
 
     // MARK: Picture
@@ -96,8 +106,7 @@ struct ProbedFile: Equatable, Sendable {
             }
         }
         // The sound has to be something Apple decodes (no TrueHD, DTS or Opus).
-        let appleAudio: Set<String> = ["aac", "ac3", "eac3", "alac", "mp3", "flac", "pcm_s16le", "pcm_s24le"]
-        return audio.isEmpty || audio.contains { appleAudio.contains($0.codec) }
+        return audio.isEmpty || audio.contains(where: \.supportedByApple)
     }
 
     /// The picture reaches the screen with the player that will play it: Apple's player when it can,
@@ -132,6 +141,8 @@ struct ProbedFile: Equatable, Sendable {
         if v.dvProfile == 7 { return saysHDR10Plus ? 4 : 3 }
         if let profile = v.dvProfile {
             let base = v.dvCompatibility ?? (profile == 5 ? 0 : 1)
+            // A PQ transfer alone does not give a DV-only file an HDR10 fallback.
+            if base == 0 || profile == 5 { return 2 }
             if [1, 6].contains(base) || v.transfer == .pq { return 5 }
             if base == 4 || v.transfer == .hlg { return 3 }
             return 2
@@ -157,6 +168,7 @@ struct ProbedFile: Equatable, Sendable {
     func audioRank(labelRank: Int, languages: String = "en,eng") -> Int? {
         guard let track = playedAudio(languages: languages) else { return nil }
         let own = track.rank
+        guard isDescribed(track) else { return own }
         let family: Set<Int>
         switch track.codec {
         // An "Atmos" in the description (rank 6 or 10) on a real TrueHD track is TrueHD Atmos.
@@ -183,12 +195,29 @@ struct ProbedFile: Equatable, Sendable {
         return spoken.isEmpty || spoken.contains(nil) ? nil : false
     }
 
+    /// The description's "Atmos" or "DTS:X" is about the first of the film's own tracks with that codec, not about
+    /// a dub further down the file.
+    private func isDescribed(_ track: Audio) -> Bool {
+        audio.first { $0.codec == track.codec && !$0.isAside } == track
+    }
+
+    /// Apple's player would leave out the track that should play (TrueHD, DTS) and has only a lesser one: stereo
+    /// where that one is surround, another language, or a commentary.
+    func appleLosesSound(languages: String) -> Bool {
+        guard let track = playedAudio(languages: languages), !track.supportedByApple else { return false }
+        let others = audio.filter(\.supportedByApple)
+        guard let best = SoundChoice.best(others, languages: languages) else { return true }
+        let other = others[best]
+        return other.isAside || LanguageCode.canonical(other.language) != LanguageCode.canonical(track.language)
+            || (other.channels < 6 && other.channels < track.channels)
+    }
+
     // MARK: Badges
 
     /// What a title page shows next to Play, from the file itself: "4K", "Dolby Vision", "Dolby Atmos" and so on.
     /// `description` (the stream's name and details) only adds what a header can't say: HDR10+ on a real HDR10
     /// picture, Atmos or DTS:X on sound that can carry them.
-    func badges(description: String, hardwareAV1: Bool) -> [String] {
+    func badges(description: String, hardwareAV1: Bool, languages: String = "en,eng") -> [String] {
         let text = description.lowercased()
         var out: [String] = []
         switch heightClass {
@@ -210,14 +239,16 @@ struct ProbedFile: Equatable, Sendable {
                 out.append("HLG")
             }
         }
-        let codecs = Set(audio.map(\.codec))
-        let atmos = text.contains("atmos") || audio.contains { ($0.profile ?? "").lowercased().contains("atmos") }
-        if atmos && !codecs.isDisjoint(with: ["truehd", "eac3"]) {
-            out.append("Dolby Atmos")
-        } else if codecs.contains("dts") && (text.contains("dts:x") || text.contains("dts-x") || text.contains("dtsx")) {
-            out.append("DTS:X")
-        } else if let most = audio.map(\.channels).max(), most >= 6 {
-            out.append(most >= 8 ? "7.1" : "5.1")
+        if let track = playedAudio(languages: languages) {
+            let detail = ((track.profile ?? "") + " " + (track.title ?? "")).lowercased()
+            let tagged = isDescribed(track) ? text : ""
+            if ["truehd", "eac3"].contains(track.codec) && (detail.contains("atmos") || tagged.contains("atmos")) {
+                out.append("Dolby Atmos")
+            } else if track.codec == "dts" && (track.rank == 9 || tagged.contains("dts:x") || tagged.contains("dts-x") || tagged.contains("dtsx")) {
+                out.append("DTS:X")
+            } else if track.channels >= 6 {
+                out.append(track.channels >= 8 ? "7.1" : "5.1")
+            }
         }
         return out
     }

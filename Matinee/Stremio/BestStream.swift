@@ -14,11 +14,11 @@ import UIKit
 /// HDR10+), or everything for a file that couldn't be opened in time.
 ///
 /// Rank clean copies first, then decoder support and picture compatibility, then sound in a language the
-/// viewer (or the film itself) speaks. Within that group, prefer files that were checked. Next compare target
+/// viewer (or the film itself) speaks, or any sound at all. Within that group, prefer files that were checked. Next compare target
 /// resolution, then HDR or not, then a disc remux before anything else (it carries several times a web
 /// release's bitrate), then the file size (a bitrate stand-in, counting that HEVC and AV1 need fewer bits). Files
-/// within a fifth of the largest count as the same size: the source, the HDR format, sound and channels decide
-/// between those, then exact size.
+/// within a fifth of the largest count as the same size: the viewer's first language, the source, the HDR format,
+/// sound and channels decide between those, then exact size.
 /// Preserve provider order for ties.
 enum BestStream {
     /// A12-era Apple TVs and older iPhones/iPads decode AV1 in software, which stutters at 4K.
@@ -80,7 +80,7 @@ enum BestStream {
     static func isStrong(_ stream: StreamItem, target: Int, probe: ProbedFile? = nil) -> Bool {
         let score = Score(stream, target: target, probe: probe, languages: audioLanguages)
         return score.notJunk == 1 && score.decodable == 1 && score.showsPicture == 1 && score.speaks == 1
-            && score.height == target && score.source >= 4 && score.channels >= 2
+            && score.hasSound == 1 && score.height == target && score.source >= 4 && score.channels >= 2
             && (target < 2160 || score.hdrClass == 1)
     }
 
@@ -89,7 +89,15 @@ enum BestStream {
     static func isTop(_ stream: StreamItem, target: Int, probe: ProbedFile? = nil) -> Bool {
         guard isStrong(stream, target: target, probe: probe) else { return false }
         let score = Score(stream, target: target, probe: probe, languages: audioLanguages)
-        return score.remux == 1 || score.megabits >= (target >= 2160 ? 32 : 12)
+        return score.remux == 1 || score.megabits >= (target >= 2160 ? 48 : 20)
+    }
+
+    /// Whether to play this one while some providers still haven't answered. Only a file that was opened, so it's
+    /// what it says it is: at once when it's about as good as it gets, after 3 seconds when it's strong.
+    static func canStartEarly(_ stream: StreamItem, target: Int, probe: ProbedFile?, after seconds: Double) -> Bool {
+        guard let probe, probe.video != nil else { return false }
+        return isTop(stream, target: target, probe: probe)
+            || (seconds >= 3 && isStrong(stream, target: target, probe: probe))
     }
 
     /// The picture height a stream's text names, for ranking, badges and when to start. Explicit
@@ -141,6 +149,10 @@ enum BestStream {
         let showsPicture: Int
         /// 0 when its sound is only in languages neither the viewer nor the film speaks (a dub).
         let speaks: Int
+        /// 0 for a movie file without any sound track.
+        let hasSound: Int
+        /// How high the sound's language is in the viewer's list; the top when that isn't known.
+        let languageFit: Int
         /// 1 when the file itself was opened and read; used after picture, decoder and language.
         let verified: Int
         /// The picture height it counts as: the next one down when the file is too small for its frame size.
@@ -184,6 +196,10 @@ enum BestStream {
             // film's Korean sound is never "the wrong one".
             let spoken = Set(LanguageCode.list(languages) + [stream.originalLanguage ?? "en"])
             speaks = (probe?.speaks(spoken) ?? labels.speaks(spoken)) ? 1 : 0
+            hasSound = probe?.videoOnlyFile == true ? 0 : 1
+            let wanted = LanguageCode.list(languages)
+            let place = LanguageCode.canonical(probe?.playedAudio(languages: languages)?.language).flatMap(wanted.firstIndex(of:))
+            languageFit = -(place ?? 0)
 
             if let probe, probe.size > 0 {
                 bytes = probe.size
@@ -235,8 +251,8 @@ enum BestStream {
             // A file that doesn't say its size counts as a usual one of its kind.
             weight = worth * (bytes > 0 ? Double(bytes) : Self.usualBytes(height: frame, source: source, episode: labels.isEpisode))
 
-            picture = [notJunk, decodable, showsPicture, speaks, verified, resolution, hdrClass, remux]
-            details = [source, hdr, surround, audio, channels, Int(bytes)]
+            picture = [notJunk, decodable, showsPicture, hasSound, speaks, verified, resolution, hdrClass, remux]
+            details = [languageFit, source, hdr, surround, audio, channels, Int(bytes)]
         }
 
         private static func usualBytes(height: Int?, source: Int, episode: Bool) -> Double {

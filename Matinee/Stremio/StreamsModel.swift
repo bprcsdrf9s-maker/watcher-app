@@ -15,31 +15,43 @@ final class StreamsModel {
 
     private(set) var groups: [AddonStreams] = []
     private(set) var started = false
+    private(set) var responseCount = 0
     /// The movie or show these streams are for, so the version picked for it (Theatrical, Unrated) applies.
     private(set) var titleId = ""
 
     /// The cuts the working streams come in, theatrical first. One or none means there's nothing to pick.
     var editions: [Edition] { Edition.available(in: groups.flatMap(\.streams).filter(\.isWorking)) }
 
-    /// The cut Play uses: the one picked for this title, else the theatrical cut. Nil when there's no choice.
     var edition: Edition? { EditionChoice.shared.current(for: titleId, available: editions) }
 
     var allLoaded: Bool { groups.allSatisfy { !$0.loading } }
 
-    /// The highest-quality stream that plays right away; see BestStream for the order of preference.
-    /// Files that were opened count by what they really contain, and dead ones are left out.
+    /// The user may deliberately choose an alternative in the manual picker.
+    var missingChoice: Edition? {
+        guard allLoaded, let wanted = EditionChoice.shared.picked(for: titleId),
+              !editions.isEmpty, !editions.contains(wanted) else { return nil }
+        return wanted
+    }
+
+    private var live = false
+
+    /// Select a cut before applying probe results. A failed probe may rule out a file,
+    /// but it cannot grant permission to switch versions.
+    func candidates(matching cut: Edition? = nil) -> [StreamItem] {
+        let working = groups.flatMap(\.streams).filter(\.isWorking)
+        let pool = live ? working : Edition.matching(working, preferred: cut ?? EditionChoice.shared.picked(for: titleId))
+        return pool.filter { !ProbeCache.shared.isUnplayable($0, isTitle: true, isLive: live) }
+    }
+
     var best: StreamItem? {
-        let probes = ProbeCache.shared
-        let pool = groups.flatMap(\.streams).filter {
-            $0.isWorking && !probes.isUnplayable($0, isTitle: true, isLive: false)
-        }
-        return BestStream.pick(EditionChoice.shared.filter(pool, for: titleId), probe: { probes.file(for: $0) })
+        BestStream.pick(candidates(), probe: { ProbeCache.shared.file(for: $0) })
     }
 
     /// The streams to list for an addon: only working ones unless everything is being shown.
     func visible(_ group: AddonStreams, showAll: Bool) -> [StreamItem] {
         let list = showAll ? group.streams : group.streams.filter(\.isWorking)
-        guard let edition else { return list }
+        // With one working cut there is no edition picker to reveal other hidden rows.
+        guard !showAll || editions.count > 1, let edition else { return list }
         return list.filter { Edition.of($0) == edition }
     }
 
@@ -57,31 +69,59 @@ final class StreamsModel {
             await lookup.value
             return
         }
+        live = target.meta.isLive
         started = true
         // The version picked is kept under the movie's or show's own id.
         titleId = EditionChoice.titleId(target.meta.id)
-        let type = target.meta.type, videoId = target.videoId
+        let type = target.meta.type
         let original = SpokenLanguages.ofCountry(target.meta.country), minutes = target.meta.minutes
         let names = [target.meta.displayName, target.video?.title ?? ""].filter { !$0.isEmpty }
-        let targets = AddonClient.streamAddons(addons, type: type, videoId: videoId)
-        groups = targets.map { AddonStreams(addon: $0) }
+        let ids = target.streamVideoIds
+        let plans = addons.compactMap { addon -> (addon: AddonDescriptor, ids: [String])? in
+            let accepted = ids.filter { addon.supports(resource: "stream", type: type, id: $0) }
+            guard !accepted.isEmpty else { return nil }
+            return (addon, accepted)
+        }
+        groups = plans.map { AddonStreams(addon: $0.addon) }
         let task = Task { @MainActor [weak self] in
-            await withTaskGroup(of: (Int, [StreamItem]?).self) { group in
-                for (i, addon) in targets.enumerated() {
-                    group.addTask {
-                        (i, try? await AddonClient.streams(addon, type: type, videoId: videoId))
+            // Fetch at most two files per provider at a time. Keep provider and file order
+            // stable even when the second answer arrives first.
+            await withTaskGroup(of: (Int, Int, [StreamItem]?).self) { group in
+                var answers = plans.map { Array<[StreamItem]?>(repeating: nil, count: $0.ids.count) }
+                var pending = plans.map { $0.ids.count }
+                var scheduled = plans.map { min(2, $0.ids.count) }
+                for i in plans.indices {
+                    for j in 0..<scheduled[i] {
+                        let plan = plans[i]
+                        group.addTask { (i, j, try? await AddonClient.streams(plan.addon, type: type, videoId: plan.ids[j])) }
                     }
                 }
-                for await (i, result) in group {
-                    guard let self else { continue }
-                    self.groups[i].loading = false
-                    guard var result else { self.groups[i].failed = true; continue }
-                    for j in result.indices {
-                        result[j].lookedUpFor = names
-                        result[j].originalLanguage = original
-                        result[j].minutes = minutes
+                while let (i, j, result) = await group.next() {
+                    guard let self, !Task.isCancelled else { group.cancelAll(); break }
+                    let plan = plans[i]
+                    if scheduled[i] < plan.ids.count {
+                        let k = scheduled[i]
+                        scheduled[i] += 1
+                        group.addTask { (i, k, try? await AddonClient.streams(plan.addon, type: type, videoId: plan.ids[k])) }
                     }
-                    self.groups[i].streams = result
+                    pending[i] -= 1
+                    self.responseCount += 1
+                    if var result {
+                        for index in result.indices {
+                            result[index].lookedUpFor = names
+                            result[index].sourceVideoId = plan.ids[j]
+                            result[index].originalLanguage = original
+                            result[index].minutes = minutes
+                        }
+                        answers[i][j] = result
+                        var seen = Set<URL>()
+                        self.groups[i].streams = answers[i].compactMap { $0 }.flatMap { $0 }.filter { stream in
+                            guard plan.ids.count > 1, let url = stream.playURL else { return true }
+                            return seen.insert(url).inserted
+                        }
+                    }
+                    self.groups[i].loading = pending[i] > 0
+                    self.groups[i].failed = pending[i] == 0 && answers[i].allSatisfy { $0 == nil }
                 }
             }
         }
@@ -104,11 +144,15 @@ final class StreamPrefetch {
     func model(for target: StreamTarget, addons: [AddonDescriptor]) -> StreamsModel {
         let now = Date()
         lists = lists.filter { now.timeIntervalSince($0.value.at) < lifetime }
-        let key = "\(target.meta.type)|\(target.videoId)|\(addons.map(\.transportUrl).joined(separator: ","))"
-        // An answer where every addon failed (offline a moment ago) is asked again.
-        if let found = lists[key], !(found.model.allLoaded && !found.model.groups.isEmpty
-                                     && found.model.groups.allSatisfy(\.failed)) {
-            return found.model
+        let key = MediaRules.badgeKey(type: target.meta.type, videoID: target.videoId, height: 0,
+                                      providers: [target.meta.id] + target.streamVideoIds + addons.map(\.transportUrl))
+        // An empty answer from one provider must not hide a temporary failure from
+        // the provider with the requested cut. Still share in-flight lookups.
+        if let found = lists[key] {
+            let model = found.model
+            if !model.allLoaded || !model.groups.contains(where: \.failed) || !model.candidates().isEmpty {
+                return model
+            }
         }
         let fresh = StreamsModel()
         lists[key] = (fresh, now)

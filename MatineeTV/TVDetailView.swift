@@ -91,7 +91,11 @@ struct TVDetailView: View {
     @State private var showSummary = false
     @FocusState private var playFocused: Bool
 
-    private var current: MetaItem { meta ?? TitleDetails.shared.enriched(preview) }
+    private var current: MetaItem {
+        guard var details = meta else { return TitleDetails.shared.enriched(preview) }
+        if !preview.alternateVideoIds.isEmpty { details.includeFiles(from: preview) }
+        return details
+    }
     /// A deep version of the artwork's color, once it's known.
     private var pageColor: Color { ArtworkTint.shared.tint(for: current.backdrop ?? current.poster) ?? Theme.background }
     private var entry: LibraryEntry? { model.entry(for: preview.id) }
