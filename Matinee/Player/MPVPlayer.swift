@@ -508,7 +508,10 @@ final class MPVPlayer: ObservableObject {
     func selectAudio(_ id: Int) { setString("aid", String(id)) }
     func selectSubtitle(_ id: Int?) {
         // The viewer's own choice (Off included) is never changed by subtitles that arrive later.
-        eventQueue.async { self.wantedSubtitles = [] }
+        eventQueue.async {
+            self.wantedSubtitles = []
+            self.autoSubtitles = false
+        }
         setString("sid", id.map(String.init) ?? "no")
     }
 

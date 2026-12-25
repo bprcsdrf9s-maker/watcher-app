@@ -618,6 +618,88 @@ private struct ScrubPreviewBubble: View {
     }
 }
 
+/// Lists to pick from, side by side, each scrolling by itself. Picking a row closes the panel. Drawn again only
+/// when the rows change, not with every tick of the video's clock.
+private struct ChoicePanel: View, Equatable {
+    struct Row: Identifiable, Equatable {
+        let id: String
+        let title: String
+        var selected = false
+        let pick: () -> Void
+
+        static func == (a: Row, b: Row) -> Bool { a.id == b.id && a.title == b.title && a.selected == b.selected }
+    }
+
+    struct Column: Equatable {
+        let title: String?
+        let rows: [Row]
+    }
+
+    let title: String
+    let columns: [Column]
+    let onClose: () -> Void
+
+    static func == (a: ChoicePanel, b: ChoicePanel) -> Bool { a.title == b.title && a.columns == b.columns }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(title).font(.headline)
+                Spacer()
+                Button(action: onClose) {
+                    Image(systemName: "xmark").font(.footnote.weight(.bold)).frame(width: 36, height: 36)
+                        .background(.white.opacity(0.14), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+            }
+            HStack(alignment: .top, spacing: 16) {
+                ForEach(columns, id: \.title) { column in
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let name = column.title {
+                            Text(name).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                        }
+                        // As tall as its rows, and scrolling when they don't fit.
+                        ViewThatFits(in: .vertical) {
+                            list(column.rows)
+                            ScrollView { list(column.rows) }
+                                .scrollIndicatorsFlash(onAppear: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .padding(16)
+        .foregroundStyle(.white)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func list(_ rows: [Row]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(rows) { row in
+                Button {
+                    Haptics.tap()
+                    row.pick()
+                    onClose()
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "checkmark").font(.footnote.weight(.bold)).opacity(row.selected ? 1 : 0)
+                        Text(row.title).font(.subheadline.weight(row.selected ? .semibold : .regular))
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(row.selected ? .isSelected : [])
+            }
+        }
+    }
+}
+
 struct PlayerControlsView<Player: PlayerControlling>: View {
     @ObservedObject var player: Player
     let title: String
@@ -646,12 +728,16 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
     @AppStorage(Pref.skipSeconds) private var skipSeconds = 10
     @State private var locked = false
     @State private var visible = true
-    @State private var checking = false
+    @State private var panel: Panel?
     @State private var scrubbing = false
     @State private var scrubValue: Double = 0
     @State private var interaction = 0
     @State private var flash: String?
     @State private var showNotice = true
+
+    /// A list over the video. It stays until something is picked or it's closed, however long that takes. (Not a
+    /// pop-up menu: those jump back to the top each time the clock ticks, and go away with the controls.)
+    private enum Panel { case check, tracks, speed, apps }
 
     var body: some View {
         GeometryReader { geo in
@@ -666,7 +752,7 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
                             }
                             .exclusively(before: TapGesture().onEnded {
                                 withAnimation(.easeOut(duration: 0.2)) {
-                                    if checking { checking = false } else { visible.toggle() }
+                                    if panel != nil { panel = nil } else { visible.toggle() }
                                 }
                                 poke()
                             })
@@ -687,25 +773,9 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
                         .transition(.opacity)
                 }
 
-                if visible && !checking && player.errorMessage == nil {
+                if visible && panel == nil && player.errorMessage == nil {
                     controls(geo)
                         .transition(.opacity)
-                }
-
-                if checking, let check, player.errorMessage == nil {
-                    ScrollView {
-                        StreamCheckView(check: check) { withAnimation(.easeOut(duration: 0.2)) { checking = false } }
-                            .padding(20)
-                    }
-                    .scrollBounceBehavior(.basedOnSize)
-                    .frame(width: min(380, geo.size.width - 24))
-                    .frame(maxHeight: min(620, geo.size.height - 24))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .environment(\.colorScheme, .dark)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-                    .padding(12)
-                    .transition(.opacity)
                 }
 
                 if upNext.visible, player.errorMessage == nil {
@@ -760,6 +830,14 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
                     .transition(.opacity)
                 }
 
+                // Over the Skip and Next Episode buttons, which would cover its last rows.
+                if let panel, player.errorMessage == nil {
+                    sidePanel(panel, in: geo.size)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                        .padding(12)
+                        .transition(.opacity)
+                }
+
                 if locked && player.errorMessage == nil {
                     Color.black.opacity(0.001).contentShape(Rectangle()).onTapGesture { }
                         .overlay(alignment: .topTrailing) {
@@ -791,7 +869,7 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
         }
         .foregroundStyle(.white)
         .onAppear { if startsHidden { visible = false } }
-        .onChange(of: visible || checking || scrubbing) { _, shown in onControls(shown) }
+        .onChange(of: visible || panel != nil || scrubbing) { _, shown in onControls(shown) }
         .task(id: interaction) {
             // Hide the controls a few seconds after the last touch while playing.
             try? await Task.sleep(for: .seconds(4))
@@ -856,25 +934,11 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
                     .accessibilityLabel("Picture in Picture")
                 }
                 if check != nil {
-                    Button {
-                        Haptics.tap()
-                        withAnimation(.easeOut(duration: 0.2)) { checking = true }
-                        poke()
-                    } label: {
-                        Image(systemName: "checkmark.seal").font(.title3).frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel("Stream Check")
+                    opener(.check, icon: "checkmark.seal", name: "Stream Check")
                 }
-                trackMenu
-                speedMenu
-                if canHandOff {
-                    Menu {
-                        Button("Open in Infuse") { onOpenIn(.infuse) }
-                        Button("Open in VLC") { onOpenIn(.vlc) }
-                    } label: {
-                        Image(systemName: "arrow.up.forward.app").font(.title3).frame(width: 44, height: 44)
-                    }
-                }
+                opener(.tracks, icon: "captions.bubble", name: "Audio and Subtitles")
+                opener(.speed, icon: "gauge.with.dots.needle.67percent", name: "Speed")
+                if canHandOff { opener(.apps, icon: "arrow.up.forward.app", name: "Open in Another App") }
             }
             .padding(.horizontal, 20)
             .padding(.top, 12)
@@ -957,53 +1021,74 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
         }
     }
 
-    private var trackMenu: some View {
-        Menu {
-            if !player.audioTracks.isEmpty {
-                Section("Audio") {
-                    ForEach(player.audioTracks) { track in
-                        Button {
-                            player.selectAudio(track.id)
-                        } label: {
-                            if track.selected { Label(track.title, systemImage: "checkmark") } else { Text(track.title) }
-                        }
-                    }
-                }
-            }
-            Section("Subtitles") {
-                Button {
-                    player.selectSubtitle(nil)
-                } label: {
-                    if player.subtitleTracks.contains(where: \.selected) { Text("Off") } else { Label("Off", systemImage: "checkmark") }
-                }
-                ForEach(player.subtitleTracks) { track in
-                    Button {
-                        player.selectSubtitle(track.id)
-                    } label: {
-                        if track.selected { Label(track.title, systemImage: "checkmark") } else { Text(track.title) }
-                    }
-                }
-            }
+    private func opener(_ kind: Panel, icon: String, name: String) -> some View {
+        Button {
+            Haptics.tap()
+            withAnimation(.easeOut(duration: 0.2)) { panel = kind }
+            poke()
         } label: {
-            Image(systemName: "captions.bubble").font(.title3).frame(width: 44, height: 44)
+            Image(systemName: icon).font(.title3).frame(width: 44, height: 44)
+        }
+        .accessibilityLabel(name)
+    }
+
+    private func closePanel() { withAnimation(.easeOut(duration: 0.2)) { panel = nil } }
+
+    @ViewBuilder
+    private func sidePanel(_ kind: Panel, in size: CGSize) -> some View {
+        switch kind {
+        case .check:
+            if let check {
+                ScrollView {
+                    StreamCheckView(check: check, onClose: closePanel).padding(20)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(width: min(380, size.width - 24))
+                .frame(maxHeight: min(620, size.height - 24))
+                .fixedSize(horizontal: false, vertical: true)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .environment(\.colorScheme, .dark)
+            }
+        case .tracks:
+            choices("Audio & Subtitles", audioChoices + [subtitleChoices], in: size)
+        case .speed:
+            choices("Speed", [ChoicePanel.Column(title: nil, rows: speedRows)], in: size)
+        case .apps:
+            choices("Open in Another App", [ChoicePanel.Column(title: nil, rows: [
+                ChoicePanel.Row(id: "infuse", title: "Infuse") { onOpenIn(.infuse) },
+                ChoicePanel.Row(id: "vlc", title: "VLC") { onOpenIn(.vlc) },
+            ])], in: size)
         }
     }
 
-    private var speedMenu: some View {
-        Menu {
-            Button("Lock Controls") { locked = true; visible = false }
-            Divider()
-            ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
-                Button {
-                    player.setSpeed(rate)
-                } label: {
-                    let label = rate == 1 ? "Normal" : String(format: "%gx", rate)
-                    if abs(player.speed - rate) < 0.01 { Label(label, systemImage: "checkmark") } else { Text(label) }
-                }
-            }
-        } label: {
-            Image(systemName: "gauge.with.dots.needle.67percent").font(.title3).frame(width: 44, height: 44)
+    private func choices(_ title: String, _ columns: [ChoicePanel.Column], in size: CGSize) -> some View {
+        ChoicePanel(title: title, columns: columns, onClose: closePanel)
+            .equatable()
+            .frame(width: min(columns.count > 1 ? 520 : 320, size.width - 24))
+            .frame(maxHeight: min(620, size.height - 24))
+    }
+
+    private var audioChoices: [ChoicePanel.Column] {
+        guard !player.audioTracks.isEmpty else { return [] }
+        return [ChoicePanel.Column(title: "Audio", rows: player.audioTracks.map { track in
+            ChoicePanel.Row(id: "a\(track.id)", title: track.title, selected: track.selected) { player.selectAudio(track.id) }
+        })]
+    }
+
+    private var subtitleChoices: ChoicePanel.Column {
+        let off = ChoicePanel.Row(id: "s-off", title: "Off", selected: !player.subtitleTracks.contains(where: \.selected)) {
+            player.selectSubtitle(nil)
         }
+        return ChoicePanel.Column(title: "Subtitles", rows: [off] + player.subtitleTracks.map { track in
+            ChoicePanel.Row(id: "s\(track.id)", title: track.title, selected: track.selected) { player.selectSubtitle(track.id) }
+        })
+    }
+
+    private var speedRows: [ChoicePanel.Row] {
+        [0.5, 0.75, 1.0, 1.25, 1.5, 2.0].map { rate in
+            ChoicePanel.Row(id: "r\(rate)", title: rate == 1 ? "Normal" : String(format: "%gx", rate),
+                            selected: abs(player.speed - rate) < 0.01) { player.setSpeed(rate) }
+        } + [ChoicePanel.Row(id: "lock", title: "Lock Controls") { locked = true; visible = false }]
     }
 
     private func errorOverlay(_ message: String) -> some View {
