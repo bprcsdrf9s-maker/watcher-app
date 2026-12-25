@@ -51,6 +51,8 @@ You need Xcode 16 or newer. The Xcode project is still named `Matinee` inside; t
 
 With a free Apple ID, apps installed this way stop opening after 7 days; running them again from Xcode renews them.
 
+**Releases install themselves:** the maintainer's Mac checks for a new release every few minutes and installs it on the Mac, iPhone, iPad and Apple TV, so publishing a release is all an update needs. The script that does this lives on that Mac, not in this repo. The two servers (`accounts-server`, `tmdb-proxy`) aren't part of it: deploy them separately when their code changes.
+
 To build an `.ipa` instead: `bash build-ipa.sh` writes `Watcher.ipa`, which you can install with AltServer (**menu-bar icon → Sideload .ipa…**).
 
 ---
