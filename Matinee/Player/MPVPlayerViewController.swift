@@ -693,6 +693,7 @@ private struct ChoicePanel: View, Equatable {
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
                     }
+                    .padding(.vertical, 5)
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
@@ -781,7 +782,7 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
                         .transition(.opacity)
                 }
 
-                if upNext.visible, player.errorMessage == nil {
+                if upNext.visible, panel == nil, player.errorMessage == nil {
                     VStack {
                         Spacer()
                         HStack(spacing: 10) {
@@ -814,7 +815,7 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
                     .transition(.opacity)
                 }
 
-                if let segment = skipState.segment, player.errorMessage == nil {
+                if let segment = skipState.segment, panel == nil, player.errorMessage == nil {
                     VStack {
                         Spacer()
                         HStack {
@@ -833,7 +834,7 @@ struct PlayerControlsView<Player: PlayerControlling>: View {
                     .transition(.opacity)
                 }
 
-                // Over the Skip and Next Episode buttons, which would cover its last rows.
+                // The Skip and Next Episode buttons wait until it's closed: they'd be under its last rows.
                 if let panel, player.errorMessage == nil {
                     sidePanel(panel, in: geo.size)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
