@@ -282,7 +282,7 @@ final class TitleQuality {
         var parts = addons.map(\.transportUrl) + [target.meta.id] + target.streamVideoIds
         let output = BestStream.Output.current
         parts.append("edition:" + (EditionChoice.shared.picked(for: target.meta.id)?.rawValue ?? ""))
-        parts.append("audio:" + BestStream.audioLanguages)
+        parts.append("audio-v2:" + BestStream.audioLanguages)
         parts.append("engine:" + Pref.currentEngine.rawValue)
         parts.append("subs:" + (output.subtitleLanguages ?? "off"))
         parts.append("nativeHDR:" + String(output.preferNativeHDR))
@@ -333,7 +333,9 @@ final class TitleQuality {
                 guard let best = streams.best,
                       let file = probes.file(for: best) else { return nil }
                 let text = [best.name ?? "", best.details, best.filename ?? ""].joined(separator: " ")
-                return file.badges(description: text, hardwareAV1: BestStream.hardwareAV1, languages: BestStream.audioLanguages)
+                let languages = BestStream.audioLanguages
+                let apple = BestStream.Output.current.usesApple(best, file: file, languages: languages)
+                return file.badges(description: text, hardwareAV1: BestStream.hardwareAV1, languages: languages, apple: apple)
             }
             let began = Date()
             @MainActor func note(_ step: String, _ found: [String]?) {

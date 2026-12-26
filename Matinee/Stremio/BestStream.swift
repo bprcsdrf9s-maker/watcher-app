@@ -54,9 +54,16 @@ enum BestStream {
             #endif
         }
 
+        func usesApple(_ stream: StreamItem, file: ProbedFile, languages: String) -> Bool {
+            guard !requiresMPV(stream) else { return false }
+            let av1 = BestStream.hardwareAV1
+            return appleFirst ? file.appleCanPlay(hardwareAV1: av1)
+                : file.prefersApple(hardwareAV1: av1, languages: languages, subtitles: subtitleLanguages)
+        }
+
         func requiresMPV(_ stream: StreamItem) -> Bool {
             universalOnly || (!appleFailures.isEmpty &&
-                appleFailures.contains((stream.filename ?? stream.playURL?.absoluteString ?? "").lowercased()))
+                appleFailures.contains(BestStream.appleFailureKey(filename: stream.filename, url: stream.playURL)))
         }
     }
 
@@ -98,6 +105,13 @@ enum BestStream {
               !name.isEmpty else { return nil }
         let stem = ((name as NSString).lastPathComponent as NSString).deletingPathExtension
         return ["video", "movie", "stream", "file", "index", "master"].contains(stem) ? nil : name
+    }
+
+    /// Generic filenames such as "video.mp4" are reused by unrelated providers.
+    /// Keep a failure specific to the link without persisting signed URL parameters.
+    static func appleFailureKey(filename: String?, url: URL?) -> String {
+        if let name = releaseName(filename) { return name }
+        return MediaRules.badgeKey(type: "applePlayback", videoID: url?.absoluteString ?? "", height: 0, providers: [])
     }
 
     /// Use the same distinct files for inspection and backup selection.
@@ -215,7 +229,8 @@ enum BestStream {
         let speaks: Int
         /// 0 for a movie file without any sound track, or with only a commentary.
         let hasSound: Int
-        /// How high the sound's language is in the viewer's list; the top when that isn't known.
+        /// How high the sound's language is in the viewer's list: the top when the file doesn't name one, 0 for one that
+        /// isn't in it.
         let languageFit: Int
         /// 1 when the file itself was opened and read; used after picture, decoder and language.
         let verified: Int
@@ -264,12 +279,15 @@ enum BestStream {
             let spoken = Set(LanguageCode.list(languages) + [stream.originalLanguage ?? "en"])
             // When the film's own language isn't known, its sound may well be the original: nothing is held against it.
             let unclear = stream.originalLanguage == SpokenLanguages.unclear
-            speaks = unclear || (probe?.speaks(spoken) ?? labels.speaks(spoken)) ? 1 : 0
-            let track = probe?.playedAudio(languages: languages)
+            let apple = probe.map { output.usesApple(stream, file: $0, languages: languages) } ?? false
+            let track = probe?.playedAudio(languages: languages, apple: apple)
+            let language = LanguageCode.canonical(track?.language)
+            let matches = apple ? language.map(spoken.contains) : probe?.speaks(spoken)
+            speaks = unclear || (matches ?? labels.speaks(spoken)) ? 1 : 0
             hasSound = probe?.videoOnlyFile == true || track?.isAside == true ? 0 : 1
             let wanted = LanguageCode.list(languages)
-            let place = LanguageCode.canonical(track?.language).flatMap(wanted.firstIndex(of:))
-            languageFit = -(place ?? 0)
+            let place = language.flatMap(wanted.firstIndex(of:))
+            languageFit = language == nil ? wanted.count : place.map { wanted.count - $0 } ?? 0
 
             if let probe, probe.size > 0 {
                 bytes = probe.size
@@ -316,9 +334,6 @@ enum BestStream {
             // slower MP4/HLS result even when several remuxes have already arrived.
             if output.preferNativeHDR, !requiresMPV, hdrClass == 1 {
                 if let probe, read {
-                    let av1 = BestStream.hardwareAV1
-                    let apple = output.appleFirst ? probe.appleCanPlay(hardwareAV1: av1)
-                        : probe.prefersApple(hardwareAV1: av1, languages: languages, subtitles: output.subtitleLanguages)
                     nativeHDR = apple && (probe.hdrRank(saysHDR10Plus: false) ?? 0) >= 2 ? 1 : 0
                 } else {
                     let ext = ((stream.filename ?? stream.playURL?.lastPathComponent ?? "") as NSString).pathExtension.lowercased()
@@ -332,8 +347,8 @@ enum BestStream {
             let fake = labels.source == 6 && megabits > 0 && megabits < (frame == 2160 ? 25 : frame == 1080 ? 9 : 2)
             source = fake ? 4 : labels.source
             remux = source == 6 ? 1 : 0
-            audio = probe?.audioRank(labelRank: labels.audio, languages: languages) ?? labels.audio
-            channels = probe?.channelsRank(languages: languages) ?? labels.channels
+            audio = probe?.audioRank(labelRank: labels.audio, languages: languages, apple: apple) ?? labels.audio
+            channels = probe?.channelsRank(languages: languages, apple: apple) ?? labels.channels
             // TrueHD and DTS-HD tracks are surround when nothing says how many channels they have.
             surround = channels >= 2 || (channels == 0 && [5, 6, 8, 9, 10].contains(audio)) ? 1 : 0
 

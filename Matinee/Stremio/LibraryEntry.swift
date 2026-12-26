@@ -315,3 +315,31 @@ enum MyListRules {
         }
     }
 }
+
+/// In-memory refresh protection. Only the latest confirmed edit per title matters.
+/// A profile can sign in again while a save from its previous session is finishing.
+struct LibraryWriteState {
+    struct Key: Hashable {
+        let session: String
+        let profile: String?
+        let title: String
+    }
+
+    private var pending: [Key: Int] = [:]
+    private var confirmed: [Key: String] = [:]
+
+    mutating func begin(_ key: Key) { pending[key, default: 0] += 1 }
+
+    mutating func end(_ key: Key) {
+        guard let count = pending[key] else { return }
+        pending[key] = count > 1 ? count - 1 : nil
+    }
+
+    mutating func confirm(_ key: Key, stamp: String) { confirmed[key] = stamp }
+
+    func shouldKeep(_ key: Key, stamp: String?) -> Bool {
+        if pending[key] != nil { return true }
+        guard let stamp else { return false }
+        return confirmed[key] == stamp
+    }
+}

@@ -89,6 +89,14 @@ enum MediaRules {
         return age >= 0 && age < 4 * 86_400
     }
 
+    /// Check both names since providers sometimes put a movie filename on a playlist URL.
+    static func isPlaylist(url: URL, filename: String?, container: String?) -> Bool {
+        if let format = container?.lowercased(), ["hls", "dash"].contains(format) { return true }
+        let extensions = ["m3u", "m3u8", "mpd"]
+        let hint = (filename ?? "").trimmingCharacters(in: .whitespacesAndNewlines) as NSString
+        return extensions.contains(url.pathExtension.lowercased()) || extensions.contains(hint.pathExtension.lowercased())
+    }
+
     /// A missing or malformed size cannot establish that a file fits the download limit.
     static func bytes(in text: String) -> Int64? {
         guard let r = text.range(of: #"(?<![0-9])(?<![0-9][.,])([0-9]+(?:[.,][0-9]+)?)\s*(GiB|GB|MiB|MB)\b"#,

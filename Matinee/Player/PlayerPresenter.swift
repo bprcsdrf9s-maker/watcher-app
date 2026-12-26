@@ -54,7 +54,7 @@ struct PlaybackRequest {
 
     /// Let live and adaptive players keep the audio aligned with their rendition.
     var chooseFileAudio: Bool {
-        !isLive && probe?.isHLS != true && !["m3u8", "mpd"].contains(url.pathExtension.lowercased())
+        !isLive && !MediaRules.isPlaylist(url: url, filename: filenameHint, container: probe?.container)
     }
 
     /// Key for the on-device resume point.
@@ -95,7 +95,7 @@ enum AppleCantShow {
     private static let limit = 300
 
     private static func name(_ request: PlaybackRequest) -> String {
-        (request.filenameHint ?? request.url.absoluteString).lowercased()
+        BestStream.appleFailureKey(filename: request.filenameHint, url: request.url)
     }
 
     static var known: Set<String> { Set(UserDefaults.standard.stringArray(forKey: key) ?? []) }
@@ -211,6 +211,11 @@ final class PlaybackSession {
     /// Fixed when playback starts, so a profile switch mid-video (say, during Picture in Picture)
     /// can't send this video's progress to the other profile's account.
     let account: AppModel.SyncAccount?
+
+    var isCurrentProfile: Bool {
+        guard let account, let model else { return false }
+        return account.key == model.authKey && account.profileId == model.activeProfileId
+    }
 
     init(request: PlaybackRequest, model: AppModel?) {
         self.request = request
@@ -356,16 +361,17 @@ final class PlaybackSession {
     /// the backup order, so a strong late result moves ahead of weaker earlier ones.
     func addLateBackups(_ ranked: [PlaybackRequest]) {
         guard !finished, !recovering else { return }
-        var seenURLs: Set<URL> = [request.url]
-        var seenFiles = Set([BestStream.releaseName(request.filenameHint)].compactMap { $0 })
+        var excluded = request.failed + [request.stream].compactMap { $0 }
         var merged: [PlaybackRequest] = []
         for item in ranked + backups where item.edition == request.edition {
             if merged.count >= 3 { break }
-            let file = BestStream.releaseName(item.filenameHint)
-            guard !seenURLs.contains(item.url), !(file.map { seenFiles.contains($0) } ?? false),
-                  !BadStreams.isBad(item.url) else { continue }
-            seenURLs.insert(item.url)
-            if let file { seenFiles.insert(file) }
+            guard !BadStreams.isBad(item.url) else { continue }
+            if let stream = item.stream {
+                guard BetterStream.isNewCandidate(stream, excluding: excluded) else { continue }
+                excluded.append(stream)
+            } else if item.url == request.url || merged.contains(where: { $0.url == item.url }) {
+                continue
+            }
             var copy = item
             copy.alternatives = []
             merged.append(copy)
@@ -890,9 +896,12 @@ final class PlayerPresenter {
         if byHand {
             // The viewer's choice comes before one that's being got ready by itself.
             changing?.stop()
-            while changing != nil { try? await Task.sleep(for: .milliseconds(50)) }
+            while changing != nil {
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
+            }
         }
-        guard self.session === session, !session.finished, !session.recovering, changing == nil else { return false }
+        guard self.session === session, session.isCurrentProfile, !session.finished, !session.recovering,
+              changing == nil, byHand || Self.mayChange else { return false }
         guard Self.usesMPV(request), let old = screen as? any HandsOver, old.session === session, !old.isElsewhere else {
             return byHand && session.reopen(with: request)
         }
@@ -943,7 +952,7 @@ final class PlayerPresenter {
             }
             // A few minutes on: files that a service was still fetching, and add-ons that failed the first time.
             try? await Task.sleep(for: .seconds(150))
-            guard !Task.isCancelled, Self.mayChange,
+            guard !Task.isCancelled, session?.isCurrentProfile == true, Self.mayChange,
                   !BestStream.isTop(current, target: BestStream.targetHeight, probe: StreamFinder.probe(for: request)(current)) else { return }
             let fresh = StreamsModel()
             await fresh.load(addons: model.addons, for: target)
@@ -956,6 +965,7 @@ final class PlayerPresenter {
     /// the video was closed.
     private func look(for session: PlaybackSession, in streams: StreamsModel, upTo seconds: Double, target: StreamTarget,
                       model: AppModel, tried: inout [StreamItem]) async -> Bool {
+        guard session.isCurrentProfile else { return false }
         guard Self.mayChange else { return true }
         await UpNext.checkFiles(target, streams: streams, upTo: seconds, matching: session.request.edition)
         if let current = session.request.stream { await ProbeCache.shared.check([current], upTo: 6) }
@@ -964,7 +974,7 @@ final class PlayerPresenter {
     }
 
     /// Never on cellular data or in Low Data Mode, where a second download costs the viewer, or on a hot device.
-    private static var mayChange: Bool {
+    static var mayChange: Bool {
         UserDefaults.standard.bool(forKey: Pref.upgrade) && !Pref.manual && Pref.currentEngine != .apple
             && !NetworkStatus.shared.isCellular && !NetworkStatus.shared.isConstrained
             && ![.serious, .critical].contains(ProcessInfo.processInfo.thermalState)
@@ -985,7 +995,7 @@ final class PlayerPresenter {
             // The right moment: playing undisturbed, with enough loaded to share the connection.
             var ready = false
             for _ in 0..<150 {
-                guard !Task.isCancelled, self.session === session, !session.finished, !session.recovering,
+                guard !Task.isCancelled, self.session === session, session.isCurrentProfile, !session.finished, !session.recovering,
                       let old = screen as? any HandsOver else { return false }
                 guard BetterStream.isWorthIt(position: session.position, duration: session.duration) else { return false }
                 if Self.mayChange, changing == nil, old.isSteady, !old.isInUse, await old.hasPlenty() {

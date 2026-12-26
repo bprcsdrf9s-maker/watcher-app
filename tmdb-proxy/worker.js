@@ -17,15 +17,30 @@ const WEB_ORIGIN = "https://bprcsdrf9s-maker.github.io";
 
 const isIdLookup = (path) => path.includes("/find/") || path.endsWith("/external_ids");
 
-// Reject broken lookup responses before either cache mistakes them for a real match or miss.
-function validLookup(path, answer) {
+// Check the required fields read by Recommendations.swift before a successful
+// response enters either cache. An empty list is a valid answer.
+function validResponse(path, answer) {
+  const resource = path.match(/^\/3\/(?:movie|tv|collection)\/(\d+)(?:\/|$)/);
+  if (resource && answer.id !== undefined && answer.id !== Number(resource[1])) return false;
+  const hasId = item => Number.isSafeInteger(item?.id) && item.id > 0;
+  const list = (items, valid) => Array.isArray(items) && items.every(valid);
+  const country = item => typeof item?.iso_3166_1 === "string";
+  if (path.endsWith("/videos")) return list(answer.results, v => typeof v?.key === "string");
+  if (path.endsWith("/release_dates")) return list(answer.results, row =>
+    country(row) && list(row.release_dates, d => d !== null && typeof d === "object" && !Array.isArray(d)));
+  if (path.endsWith("/content_ratings")) return list(answer.results, country);
+  if (path.includes("/trending/") || path.endsWith("/recommendations")) return list(answer.results, hasId);
+  if (path.startsWith("/3/collection/")) return list(answer.parts, hasId);
+  if (/^\/3\/movie\/\d+$/.test(path)) {
+    return hasId(answer) && (answer.belongs_to_collection === null || hasId(answer.belongs_to_collection));
+  }
   if (path.endsWith("/external_ids")) {
     return answer.imdb_id === null || answer.imdb_id === "" ||
       (typeof answer.imdb_id === "string" && /^tt\d+$/.test(answer.imdb_id));
   }
   if (path.includes("/find/")) {
     return [answer.movie_results, answer.tv_results].every(list =>
-      Array.isArray(list) && list.every(item => Number.isSafeInteger(item?.id) && item.id > 0));
+      Array.isArray(list) && list.every(hasId));
   }
   return true;
 }
@@ -60,8 +75,8 @@ export default {
       const v = url.searchParams.get(k);
       if (v) params.set(k, v.slice(0, 20));
     }
-    // v3 excludes successful responses with non-JSON bodies previously cached as a missing title.
-    const cacheKey = new Request(`https://watcher-tmdb.cache/v3${url.pathname}?${params}`);
+    // Do not reuse responses stored before per-endpoint validation.
+    const cacheKey = new Request(`https://watcher-tmdb.cache/v4${url.pathname}?${params}`);
     const cache = caches.default;
     const unavailable = (status = 502, retryAfter = null) => {
       const headers = { ...cors, "Cache-Control": "no-store", "Content-Type": "application/json" };
@@ -86,7 +101,7 @@ export default {
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
           return unavailable(upstream.status >= 400 ? upstream.status : 502, upstream.headers.get("Retry-After"));
         }
-        if (upstream.ok && (parsed.success === false || !validLookup(url.pathname, parsed))) return unavailable();
+        if (upstream.ok && (parsed.success === false || !validResponse(url.pathname, parsed))) return unavailable();
       } catch {
         return unavailable(upstream?.status >= 400 ? upstream.status : 502, upstream?.headers.get("Retry-After"));
       }

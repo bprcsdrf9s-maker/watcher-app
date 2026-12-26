@@ -406,7 +406,7 @@ final class MPVPlayer: ObservableObject {
     }
 
     /// The languages of the sound and the subtitles that are on.
-    struct TracksOn {
+    struct TracksOn: Equatable {
         var audio: String?
         /// Subtitles are showing, in this language when the file names it.
         var subtitles = false
@@ -1155,7 +1155,7 @@ final class MPVPlayer: ObservableObject {
 
     private func getDouble(_ h: OpaquePointer, _ name: String) -> Double? {
         var v: Double = 0
-        return mpv_get_property(h, name, MPV_FORMAT_DOUBLE, &v) >= 0 ? v : nil
+        return mpv_get_property(h, name, MPV_FORMAT_DOUBLE, &v) >= 0 && v.isFinite ? v : nil
     }
 
     private func getFlag(_ h: OpaquePointer, _ name: String) -> Bool {

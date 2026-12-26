@@ -175,17 +175,34 @@ static CVPixelBufferRef copy_to_buffer(WatcherOutput *output, const struct AVFra
     if (!output->scaler) return NULL;
     CVPixelBufferRef buffer = new_buffer(output, frame->width, frame->height, format);
     if (!buffer) return NULL;
-    CVPixelBufferLockBaseAddress(buffer, 0);
+    if (CVPixelBufferLockBaseAddress(buffer, 0) != kCVReturnSuccess) {
+        CVPixelBufferRelease(buffer);
+        return NULL;
+    }
+    if (CVPixelBufferGetPlaneCount(buffer) < 2 ||
+        !CVPixelBufferGetBaseAddressOfPlane(buffer, 0) || !CVPixelBufferGetBaseAddressOfPlane(buffer, 1)) {
+        CVPixelBufferUnlockBaseAddress(buffer, 0);
+        CVPixelBufferRelease(buffer);
+        return NULL;
+    }
     uint8_t *to[4] = { CVPixelBufferGetBaseAddressOfPlane(buffer, 0), CVPixelBufferGetBaseAddressOfPlane(buffer, 1) };
     int stride[4] = { (int)CVPixelBufferGetBytesPerRowOfPlane(buffer, 0), (int)CVPixelBufferGetBytesPerRowOfPlane(buffer, 1) };
     int rows = sws_scale(output->scaler, (const uint8_t *const *)frame->data, frame->linesize, 0, frame->height, to, stride);
     CVPixelBufferUnlockBaseAddress(buffer, 0);
-    if (rows <= 0) { CVPixelBufferRelease(buffer); return NULL; }
+    if (rows != frame->height) { CVPixelBufferRelease(buffer); return NULL; }
     return buffer;
 }
 
 /// mpv draws white subtitles at the format's very brightest, which in HDR is far brighter than the film's own white.
 static void calm_subtitles(const struct AVFrame *with, const struct AVFrame *without, double brightest) {
+    // A failed download of the comparison frame must not turn a hardware
+    // surface into a CPU-readable luma plane. Leave that frame unchanged.
+    if (!with || !without || with->format != without->format ||
+        with->width != without->width || with->height != without->height ||
+        !with->data[0] || !without->data[0] || with->width <= 0 || with->height <= 0) return;
+    int64_t bytes = (int64_t)with->width * 2;
+    if ((with->linesize[0] > -bytes && with->linesize[0] < bytes) ||
+        (without->linesize[0] > -bytes && without->linesize[0] < bytes)) return;
     const char *name = av_get_pix_fmt_name(with->format);
     if (!name || (strcmp(name, "p010le") && strcmp(name, "yuv420p10le"))) return;
     uint16_t limit = (uint16_t)((int)(64 + 876 * brightest) << (name[0] == 'p' ? 6 : 0));
@@ -215,7 +232,7 @@ static bool hand_over(WatcherOutput *output, WatcherPicture show, void *context)
             struct AVFrame *with = mp_image_to_av_frame(drawn);
             struct AVFrame *without = plain ? mp_image_to_av_frame(plain) : NULL;
             if (with && (transfer == TRANSFER_PQ || transfer == TRANSFER_HLG))
-                calm_subtitles(with, without ? without : frame, transfer == TRANSFER_PQ ? 0.58 : 0.75);
+                calm_subtitles(with, decoded_by_chip ? without : frame, transfer == TRANSFER_PQ ? 0.58 : 0.75);
             av_frame_free(&without);
             if (with) {
                 av_frame_free(&frame);
@@ -228,8 +245,11 @@ static bool hand_over(WatcherOutput *output, WatcherPicture show, void *context)
     }
     CVPixelBufferRef buffer = NULL;
     if (frame) {
-        buffer = decoded_by_chip ? CVPixelBufferRetain((CVPixelBufferRef)(void *)frame->data[3])
-                                 : copy_to_buffer(output, frame, full_range);
+        if (decoded_by_chip) {
+            if (frame->data[3]) buffer = CVPixelBufferRetain((CVPixelBufferRef)(void *)frame->data[3]);
+        } else {
+            buffer = copy_to_buffer(output, frame, full_range);
+        }
     }
     if (buffer) {
         av_vt_pixbuf_set_attachments(NULL, buffer, frame);   // the film's own colors and shape
