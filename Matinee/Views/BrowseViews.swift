@@ -84,11 +84,10 @@ struct SearchView: View {
             guard q.count >= 2 else { found = []; resultsFor = ""; return }
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled else { return }
-            let sections = await AddonClient.search(q, addons: model.addons)
+            let titles = await AddonClient.searchTitles(q, addons: model.addons)
             // An answer for a query that has since changed is dropped, never shown.
             guard !Task.isCancelled, q == trimmed else { return }
-            // (Two addons can list one title under different ids.)
-            found = MetaItem.unique(sections.flatMap(\.items))
+            found = titles
             resultsFor = q
         }
     }
