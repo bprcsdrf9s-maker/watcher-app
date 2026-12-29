@@ -5,35 +5,39 @@ import SwiftUI
 struct TVSearchView: View {
     @Environment(AppModel.self) private var model
     @State private var query = ""
-    @State private var sections: [AddonClient.SearchSection] = []
-    /// The trimmed query `sections` answer. Rows show only while it matches what's typed now.
+    /// Every addon's answers in one grid, each title once, as on iPhone and iPad.
+    @State private var found: [MetaItem] = []
+    /// The trimmed query `found` answers. Results show only while it matches what's typed now.
     @State private var resultsFor = ""
+    /// Popular titles to browse before typing. Kept here, so they're still there when the box is cleared.
+    @State private var popular = RecommendationsModel()
     /// The genre being browsed, from the drop-down. Typing searches everything, whatever it's set to.
     @State private var genre: BrowseGenre?
 
     private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var typing: Bool { trimmed.count >= 2 }
-    /// Typing something new hides the old rows at once (nothing from the old search can be picked)
+    /// Typing something new hides the old results at once (nothing from the old search can be picked)
     /// and shows loading until the new answer arrives.
     private var upToDate: Bool { resultsFor == trimmed }
-    private var shown: [AddonClient.SearchSection] { typing && upToDate ? sections : [] }
+    private var results: [MetaItem] { upToDate ? found : [] }
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: TVSize.rowSpacing) {
-                if !typing { TVSearchBrowse(genre: $genre) }
-                ForEach(shown) { section in
-                    TVPosterRow(title: section.catalog.title(addonName: section.addon.manifest.name),
-                                items: section.items)
+            VStack(alignment: .leading, spacing: 20) {
+                if !typing {
+                    TVSearchBrowse(genre: $genre, popular: popular)
+                } else if !upToDate {
+                    ShimmerGrid(columns: tvPosterColumns(for: []), count: 6).padding(.vertical, 20)
+                } else {
+                    TVPosterGrid(items: results)
                 }
             }
             .padding(.bottom, 60)
         }
-        .searchable(text: $query, prompt: "Movies, series, channels")
+        .tvKeepsHighlightOnScreen()
+        .searchable(text: $query, prompt: "Movies and shows")
         .overlay {
-            if typing && !upToDate {
-                ProgressView()
-            } else if typing && shown.isEmpty {
+            if typing && upToDate && results.isEmpty {
                 EmptyStateView(symbol: Connectivity.shared.offline ? "wifi.slash" : "magnifyingglass",
                                title: Connectivity.shared.offline ? "You're offline" : "No results for “\(trimmed)”",
                                message: Connectivity.shared.offline
@@ -43,17 +47,30 @@ struct TVSearchView: View {
         }
         .background(Theme.background.ignoresSafeArea())
         .tvFocusSummary()
+        .task(id: "\(model.activeProfileId ?? "")|\(Connectivity.shared.offline)") {
+            await untilAnswered { await popular.loadCharts(profile: model.activeProfileId) }
+        }
         .task(id: trimmed) {
-            let q = trimmed
-            // Clearing the box drops the old results.
-            guard q.count >= 2 else { sections = []; resultsFor = ""; return }
-            try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled else { return }
-            let found = await AddonClient.search(q, addons: model.addons)
-            // An answer for a query that has since changed is dropped, never shown.
-            guard !Task.isCancelled, q == trimmed else { return }
-            sections = found
-            resultsFor = q
+            // The summary of a title from before this query would cover the new results.
+            if resultsFor != trimmed { TVFocus.shared.meta = nil }
+            // SwiftUI skips a change that lands in the same frame as the one before (dictation, fast typing)
+            // and never restarts this for it. So it looks at the box again before it stops.
+            while !Task.isCancelled {
+                let q = trimmed
+                // Clearing the box drops the old results, so the suggestions come back.
+                if q.count < 2 { found = []; resultsFor = "" }
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled else { return }
+                guard q == trimmed else { continue }
+                guard q.count >= 2 else { return }
+                let titles = await AddonClient.searchTitles(q, addons: model.addons)
+                // An answer for a query that has since changed is dropped, never shown.
+                guard !Task.isCancelled else { return }
+                guard q == trimmed else { continue }
+                found = titles
+                resultsFor = q
+                return
+            }
         }
     }
 }
@@ -61,8 +78,8 @@ struct TVSearchView: View {
 /// Search before anything is typed: the Genre drop-down over that genre's popular titles, or today's.
 private struct TVSearchBrowse: View {
     @Binding var genre: BrowseGenre?
+    let popular: RecommendationsModel
     @Environment(AppModel.self) private var model
-    @State private var popular = RecommendationsModel()
 
     private var suggestions: [MetaItem] {
         var seen = NotInterested.ids(profile: model.activeProfileId)
@@ -91,9 +108,6 @@ private struct TVSearchBrowse: View {
                 Text("Popular Today").font(.watcher(.title3, .semibold))
                 TVPosterGrid(items: suggestions)
             }
-        }
-        .task(id: "\(model.activeProfileId ?? "")|\(Connectivity.shared.offline)") {
-            await untilAnswered { await popular.loadCharts(profile: model.activeProfileId) }
         }
     }
 }

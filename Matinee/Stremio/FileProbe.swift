@@ -170,18 +170,18 @@ struct ProbedFile: Equatable, Sendable {
     // MARK: Sound
 
     /// The track that plays for a viewer with this audio language setting ("en,eng"): see `SoundChoice`.
-    func playedAudio(languages: String) -> Audio? {
+    func playedAudio(languages: String, apple: Bool = false) -> Audio? {
         // A Dolby Vision-only MP4 needs Apple's player to show its picture: only the sound that one decodes counts.
         let needsApple = !mpvShowsPicture(hardwareAV1: true) && appleCanPlay(hardwareAV1: true)
-        let tracks = needsApple ? audio.filter(\.supportedByApple) : audio
+        let tracks = (apple || needsApple) ? audio.filter(\.supportedByApple) : audio
         return SoundChoice.best(tracks, languages: languages).map { tracks[$0] }
     }
 
     /// The sound that will play, on `BestStream.Score.audio`'s scale. The header gives the codec and
     /// channel count; Atmos, DTS:X and DTS-HD MA ride inside the stream and the header often doesn't name
     /// them, so `labelRank` (the description's rank) only lifts a track of the same codec family.
-    func audioRank(labelRank: Int, languages: String = "en,eng") -> Int? {
-        guard let track = playedAudio(languages: languages) else { return nil }
+    func audioRank(labelRank: Int, languages: String = "en,eng", apple: Bool = false) -> Int? {
+        guard let track = playedAudio(languages: languages, apple: apple) else { return nil }
         let own = track.rank
         guard isDescribed(track) else { return own }
         let family: Set<Int>
@@ -196,8 +196,8 @@ struct ProbedFile: Equatable, Sendable {
     }
 
     /// How wide the sound that will play is, on `BestStream.Score.channels`' scale (3 7.1, 2 5.1, 1 stereo).
-    func channelsRank(languages: String = "en,eng") -> Int? {
-        guard let channels = playedAudio(languages: languages)?.channels, channels > 0 else { return nil }
+    func channelsRank(languages: String = "en,eng", apple: Bool = false) -> Int? {
+        guard let channels = playedAudio(languages: languages, apple: apple)?.channels, channels > 0 else { return nil }
         return channels >= 8 ? 3 : channels >= 6 ? 2 : channels >= 2 ? 1 : 0
     }
 
@@ -213,7 +213,9 @@ struct ProbedFile: Equatable, Sendable {
     /// The description's "Atmos" or "DTS:X" is about the first of the film's own tracks with that codec, not about
     /// a dub further down the file.
     private func isDescribed(_ track: Audio) -> Bool {
-        audio.first { $0.codec == track.codec && !$0.isAside } == track
+        // An Atmos label on a TrueHD release does not establish Atmos on its DD+ fallback.
+        if track.codec == "eac3", audio.contains(where: { $0.codec == "truehd" && !$0.isAside }) { return false }
+        return audio.first { $0.codec == track.codec && !$0.isAside } == track
     }
 
     /// Apple's player would leave out the track that should play (TrueHD, DTS) and has only a lesser one: stereo
@@ -234,7 +236,7 @@ struct ProbedFile: Equatable, Sendable {
     /// What a title page shows next to Play, from the file itself: "4K", "Dolby Vision", "Dolby Atmos" and so on.
     /// `description` (the stream's name and details) only adds what a header can't say: HDR10+ on a real HDR10
     /// picture, Atmos or DTS:X on sound that can carry them.
-    func badges(description: String, hardwareAV1: Bool, languages: String = "en,eng") -> [String] {
+    func badges(description: String, hardwareAV1: Bool, languages: String = "en,eng", apple: Bool = false) -> [String] {
         let text = description.lowercased()
         var out: [String] = []
         switch heightClass {
@@ -256,7 +258,7 @@ struct ProbedFile: Equatable, Sendable {
                 out.append("HLG")
             }
         }
-        if let track = playedAudio(languages: languages) {
+        if let track = playedAudio(languages: languages, apple: apple) {
             let detail = ((track.profile ?? "") + " " + (track.title ?? "")).lowercased()
             let tagged = isDescribed(track) ? text : ""
             if ["truehd", "eac3"].contains(track.codec) && (detail.contains("atmos") || tagged.contains("atmos")) {

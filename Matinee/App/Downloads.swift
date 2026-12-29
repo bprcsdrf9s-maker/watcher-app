@@ -101,10 +101,10 @@ enum DownloadFiles {
     static func url(_ fileName: String) -> URL { folder.appendingPathComponent(fileName) }
 
     /// Live streams and HLS playlists are many small pieces, not one file: they can't be saved this way.
-    static func isDownloadable(_ stream: StreamItem) -> Bool {
+    @MainActor static func isDownloadable(_ stream: StreamItem) -> Bool {
         guard let url = stream.playURL, !url.isFileURL else { return false }
-        let name = (stream.filename ?? url.path).lowercased()
-        return !name.hasSuffix(".m3u8") && !name.hasSuffix(".m3u") && !url.path.lowercased().hasSuffix(".m3u8")
+        let file = ProbeCache.shared.file(for: stream)
+        return !MediaRules.isPlaylist(url: url, filename: stream.filename, container: file?.container)
     }
 
     /// Space left for downloads, in bytes.
@@ -294,7 +294,7 @@ final class Downloads {
 
     /// Downloads this stream's file (the stream list's Download).
     func start(_ stream: StreamItem, for target: StreamTarget, model: AppModel) {
-        guard model.isSignedIn, model.activeProfileId != nil,
+        guard !target.meta.isLive, model.isSignedIn, model.activeProfileId != nil,
               let url = stream.playURL, DownloadFiles.isDownloadable(stream) else {
             model.notice = "This stream can't be downloaded. Try another one."
             return
@@ -487,6 +487,11 @@ final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked S
         var problem: String?
         if !(200..<300).contains(status) {
             problem = "The server said no (error \(status))."
+        } else if let response = downloadTask.response,
+                  MediaRules.isPlaylist(url: response.url ?? location, filename: response.suggestedFilename, container: nil)
+                    || ["application/dash+xml", "application/vnd.apple.mpegurl", "application/x-mpegurl",
+                        "audio/mpegurl", "audio/x-mpegurl"].contains(response.mimeType?.lowercased() ?? "") {
+            problem = "This stream is a playlist. Choose a single video file to download."
         } else if size < 5_000_000 {
             // An error page or a "not ready yet" clip, not the movie.
             problem = "The file wasn't ready. Try again later."

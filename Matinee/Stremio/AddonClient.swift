@@ -168,6 +168,12 @@ enum AddonClient {
             return results.sorted { $0.0 < $1.0 }.compactMap(\.1)
         }
     }
+
+    /// Every addon's answers as one list, each title once: what Search shows on every device.
+    static func searchTitles(_ query: String, addons: [AddonDescriptor]) async -> [MetaItem] {
+        // (Two addons can list one title under different ids.)
+        MetaItem.unique(await search(query, addons: addons).flatMap(\.items))
+    }
 }
 
 extension ManifestCatalog {

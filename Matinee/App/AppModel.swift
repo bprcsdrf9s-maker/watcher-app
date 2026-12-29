@@ -77,7 +77,7 @@ final class AppModel {
                         server ?? LibraryEntry.newRaw(id: seed.id, type: seed.type, name: seed.name, poster: seed.poster), true)
                     try await StremioAPI.putLibraryItems(authKey: key, [updated])
                     guard self.ownsSession(key, profileId: profileId) else { return }
-                    self.confirm(updated)
+                    self.confirm(updated, key: key, profileId: profileId)
                     self.replaceLocal(updated, profileId: profileId)
                 }
                 self.dropFavorite(seed.id, profile: profileId)
@@ -121,13 +121,12 @@ final class AppModel {
 
     /// One save queue per Stremio account, so one account retrying offline never holds up another.
     @ObservationIgnored private var syncChains: [String: Task<Void, Never>] = [:]
-    /// Library items with a save on the way, and saves Stremio has confirmed ("id|_mtime").
-    /// A refresh only keeps this device's copy of an item for these.
-    @ObservationIgnored private var pendingWrites: [String: Int] = [:]
-    @ObservationIgnored private var confirmedWrites: Set<String> = []
+    /// A pending write for one viewer must never suppress another viewer's library refresh.
+    @ObservationIgnored private var writes = LibraryWriteState()
 
-    private func confirm(_ raw: [String: Any]) {
-        if let id = raw["_id"] as? String, let stamp = raw["_mtime"] as? String { confirmedWrites.insert(id + "|" + stamp) }
+    private func confirm(_ raw: [String: Any], key: String, profileId: String?) {
+        guard let id = raw["_id"] as? String, let stamp = raw["_mtime"] as? String else { return }
+        writes.confirm(.init(session: key, profile: profileId, title: id), stamp: stamp)
     }
 
     // MARK: Profiles
@@ -705,9 +704,9 @@ final class AppModel {
     /// This device's copy of an item counts only while its save is on the way or once Stremio confirmed it.
     /// A change that failed (or another account's leftovers) gives way to what Stremio has.
     private func isOursToKeep(_ entry: LibraryEntry) -> Bool {
-        if pendingWrites[entry.id] != nil { return true }
-        guard let stamp = entry.raw["_mtime"] as? String else { return false }
-        return confirmedWrites.contains(entry.id + "|" + stamp)
+        guard let key = authKey else { return false }
+        return writes.shouldKeep(.init(session: key, profile: activeProfileId, title: entry.id),
+                                 stamp: entry.raw["_mtime"] as? String)
     }
 
     // MARK: Library views
@@ -767,7 +766,8 @@ final class AppModel {
                          _ work: @escaping @MainActor (_ key: String, _ profileId: String?) async throws -> Void) {
         guard let key = account?.key ?? authKey else { return }
         let profileId = account != nil ? account?.profileId : activeProfileId
-        if let itemId { pendingWrites[itemId, default: 0] += 1 }
+        let write = itemId.map { LibraryWriteState.Key(session: key, profile: profileId, title: $0) }
+        if let write { writes.begin(write) }
         let previous = syncChains[key]
         syncChains[key] = Task { @MainActor [weak self] in
             await previous?.value
@@ -792,10 +792,7 @@ final class AppModel {
                     }
                 }
             }
-            if let itemId, let self {
-                self.pendingWrites[itemId, default: 1] -= 1
-                if self.pendingWrites[itemId] == 0 { self.pendingWrites[itemId] = nil }
-            }
+            if let write { self?.writes.end(write) }
         }
     }
 
@@ -832,7 +829,7 @@ final class AppModel {
             let updated = ProgressRules.setInLibrary(latest, adding, kickoff: seed.kickoff)
             try await StremioAPI.putLibraryItems(authKey: key, [updated])
             guard self.ownsSession(key, profileId: profileId) else { return }
-            self.confirm(updated)
+            self.confirm(updated, key: key, profileId: profileId)
             self.replaceLocal(updated, profileId: profileId)
         }
     }
@@ -859,7 +856,7 @@ final class AppModel {
             let fresh = ProgressRules.dismissFromContinueWatching(latest)
             try await StremioAPI.putLibraryItems(authKey: key, [fresh])
             guard self.ownsSession(key, profileId: profileId) else { return }
-            self.confirm(fresh)
+            self.confirm(fresh, key: key, profileId: profileId)
             self.replaceLocal(fresh, profileId: profileId)
         }
     }
@@ -1130,7 +1127,7 @@ final class AppModel {
                     expected = updated
                     try await StremioAPI.putLibraryItems(authKey: key, [updated])
                     guard self.ownsSession(key, profileId: profileId) else { return }
-                    self.confirm(updated)
+                    self.confirm(updated, key: key, profileId: profileId)
                     self.replaceLocal(updated, profileId: profileId)
                     settleOwed()
                     confirmed()
@@ -1232,7 +1229,7 @@ extension AppModel {
             item["state"] = state
             try await StremioAPI.putLibraryItems(authKey: key, [item])
             guard self.ownsSession(key, profileId: profile) else { return }
-            self.confirm(item)
+            self.confirm(item, key: key, profileId: profile)
             self.replaceLocal(item, profileId: profile)
             // Finished on this device too, and nothing left waiting for Stremio.
             LocalResume.record(nil, for: entry.videoId ?? entry.id, profile: profile, pending: false)

@@ -25,10 +25,38 @@ enum BetterStream {
         guard let file = probe(a), file.heightClass != nil, !isSame(a, b) else { return nil }
         let target = BestStream.targetHeight, languages = BestStream.audioLanguages
         let x = BestStream.Score(a, target: target, probe: file, languages: languages)
+        // A higher resolution or a cleaner source cannot compensate for losing the picture or sound.
+        guard x.decodable == 1, x.showsPicture == 1, x.hasSound == 1 else { return nil }
         let y = BestStream.Score(b, target: target, probe: probe(b), languages: languages)
         func basics(_ s: BestStream.Score) -> [Int] { [s.notJunk, s.decodable, s.showsPicture, s.hasSound, s.speaks] }
         let order = basics(x) == basics(y) ? 0 : basics(y).lexicographicallyPrecedes(basics(x)) ? 1 : -1
         return (order, x.surround >= y.surround && x.languageFit >= y.languageFit, x, y)
+    }
+
+    /// The first one that may be an improvement on `current` by what it says, but whose file hasn't been read: it timed
+    /// out, or wasn't among the ones that were opened. Never one that `improves` would turn down once it's open, too:
+    /// an upscale, a theater recording, a dub, or a file without a picture.
+    static func unverifiedImprovement(in candidates: [StreamItem], over current: StreamItem,
+                                      probe: (StreamItem) -> ProbedFile?) -> StreamItem? {
+        let target = BestStream.targetHeight, languages = BestStream.audioLanguages
+        // (Not `showsPicture`: a name that only says "DV" doesn't tell whether there's an HDR10 picture under it.)
+        func basics(_ stream: StreamItem) -> [Int] {
+            let score = BestStream.Score(stream, target: target, probe: probe(stream), languages: languages)
+            return [score.notJunk, score.decodable, score.speaks]
+        }
+        let playing = basics(current)
+        return candidates.first { stream in
+            let file = probe(stream)
+            guard file?.heightClass == nil, file?.audioOnlyFile != true, !isSame(stream, current) else { return false }
+            let says = basics(stream)
+            return says == playing ? BestStream.clearlyBetter(stream, than: current, probe: probe)
+                : playing.lexicographicallyPrecedes(says)
+        }
+    }
+
+    /// A late provider answer cannot reintroduce a failed link or a mirror of it.
+    static func isNewCandidate(_ stream: StreamItem, excluding tried: [StreamItem]) -> Bool {
+        !tried.contains { isSame(stream, $0) }
     }
 
     /// The same link, or the same release from two add-ons.
@@ -56,8 +84,28 @@ enum BetterStream {
 
     /// Whether the stream standing by loads fast enough to play without stopping: `gained` seconds of video in
     /// `time` seconds. A full buffer says it does.
-    static func keepsUp(gained: Double, in time: Double, full: Bool) -> Bool {
-        full || (time >= 1 && gained >= time * 1.5)
+    static func keepsUp(gained: Double, in time: Double, full: Bool, speed: Double = 1) -> Bool {
+        full || (time >= 1 && gained >= time * 1.5 * max(1, speed))
+    }
+
+    /// Notices a video that stands still although its player says it's playing.
+    struct StillWatch {
+        private var place: Double
+        private var since: Date
+
+        init(at place: Double, now: Date = Date()) {
+            self.place = place
+            since = now
+        }
+
+        /// True once it hasn't moved for 5 seconds.
+        mutating func isStill(at place: Double, now: Date = Date()) -> Bool {
+            if place != self.place {
+                self.place = place
+                since = now
+            }
+            return now.timeIntervalSince(since) >= 5
+        }
     }
 
     /// Enough of it is there to start: 10 seconds, or as much as it will hold.
@@ -71,7 +119,10 @@ enum BetterStream {
     /// "4K · Dolby Vision · Dolby Atmos", for a message or a button.
     static func label(_ stream: StreamItem, file: ProbedFile?) -> String {
         let text = [stream.name ?? "", stream.details, stream.filename ?? ""].joined(separator: " ")
-        let badges = file?.badges(description: text, hardwareAV1: BestStream.hardwareAV1, languages: BestStream.audioLanguages) ?? []
+        guard let file else { return "" }
+        let languages = BestStream.audioLanguages
+        let apple = BestStream.Output.current.usesApple(stream, file: file, languages: languages)
+        let badges = file.badges(description: text, hardwareAV1: BestStream.hardwareAV1, languages: languages, apple: apple)
         return badges.joined(separator: " · ")
     }
 }
@@ -133,7 +184,7 @@ struct StreamFacts: Equatable {
         let full = [named, audioLanguage].filter { !$0.isEmpty }.joined(separator: ", ")
         if !full.isEmpty { out.append(Row(name: "Sound", value: full)) }
         if size > 0 { out.append(Row(name: "File size", value: String(format: "%.1f GB", Double(size) / 1_000_000_000))) }
-        if buffered >= 1 { out.append(Row(name: "Loaded ahead", value: "\(Int(buffered)) seconds")) }
+        if buffered >= 1, let seconds = Int(exactly: buffered.rounded(.down)) { out.append(Row(name: "Loaded ahead", value: "\(seconds) seconds")) }
         if !engine.isEmpty { out.append(Row(name: "Player", value: engine)) }
         return out
     }

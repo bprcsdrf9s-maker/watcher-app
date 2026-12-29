@@ -69,7 +69,9 @@ final class StreamSwitch {
     func stop() { stopped = true }
 
     private var canGoOn: Bool {
-        !stopped && !Task.isCancelled && !old.session.finished && !old.session.recovering && old.viewIfLoaded?.window != nil
+        !stopped && !Task.isCancelled && !old.session.finished && !old.session.recovering
+            && old.viewIfLoaded?.window != nil && !old.isElsewhere && old.session.isCurrentProfile
+            && (byHand || PlayerPresenter.mayChange)
     }
 
     private func spot(attempt: Int) -> Double {
@@ -113,7 +115,7 @@ final class StreamSwitch {
             observers = []
         }
 
-        if let place = await waitUntilReady(new) {
+        if let place = await waitUntilReady(new), await old.tracksOn() == tracks, canGoOn {
             await withCheckedContinuation { done in old.letGo { done.resume() } }
             if canGoOn {
                 CATransaction.begin()
@@ -148,7 +150,8 @@ final class StreamSwitch {
             let since = began ?? (Date(), standing.buffered)
             began = since
             let ready = BetterStream.isLoaded(standing.buffered, full: standing.full)
-                && BetterStream.keepsUp(gained: standing.buffered - since.buffered, in: Date().timeIntervalSince(since.at), full: standing.full)
+                && BetterStream.keepsUp(gained: standing.buffered - since.buffered, in: Date().timeIntervalSince(since.at),
+                                        full: standing.full, speed: old.speedNow)
             let ahead = standing.place - old.place
             if byHand, !old.isSteady {
                 // Asked for while this stream is stuck (or paused): no use waiting for it to get anywhere.
@@ -174,9 +177,14 @@ final class StreamSwitch {
         return nil
     }
 
+    /// The new stream is ready by now, so the time limit for loading doesn't count here: it only waits for the video
+    /// to get there, for as long as that one moves.
     private func videoReaches(_ place: Double) async -> Bool {
+        var watch = BetterStream.StillWatch(at: old.place)
         while canGoOn, old.isSteady, byHand || !old.isInUse {
+            if watch.isStill(at: old.place) { return false }
             let left = (place - old.place) / max(0.25, old.speedNow)
+            guard left.isFinite else { return false }
             if left <= 0.02 { return left > -0.5 }
             if left > 120 { return false }
             try? await Task.sleep(for: .milliseconds(Int(min(max(left * 500, 8), 250))))
@@ -201,7 +209,8 @@ enum StreamFinder {
         guard let current = request.stream else { return nil }
         let probe = Self.probe(for: request)
         return BestStream.ranked(streams.candidates(matching: request.edition), probe: probe).first { stream in
-            guard let file = probe(stream), BetterStream.improves(stream, on: current, probe: probe)
+            guard BetterStream.isNewCandidate(stream, excluding: request.failed),
+                  let file = probe(stream), BetterStream.improves(stream, on: current, probe: probe)
                     || (orRicher && BetterStream.isRicher(stream, than: current, probe: probe)) else { return false }
             return fits(stream, file)
         }
@@ -216,6 +225,7 @@ enum StreamFinder {
         out.edition = request.edition
         out.isAutomatic = request.isAutomatic
         out.isUpgrade = true
+        out.failed = request.failed
         out.streams = request.streams
         var back = request
         back.alternatives = []
@@ -272,18 +282,32 @@ final class StreamCheck: ObservableObject {
         message = nil
         guard !request.url.isFileURL else { answer = .cannot("This one plays from this device, so nothing needs to be streamed."); return }
         guard !request.isLive else { answer = .cannot("Live streams can't be compared while they're on."); return }
+        guard session.isCurrentProfile else {
+            answer = .cannot("Switch back to the profile that started this video to compare streams.")
+            return
+        }
         guard let target = request.target, let current = request.stream else {
             answer = .cannot("There's nothing to compare this video with.")
             return
         }
+        let addons = model.addons
         answer = .looking
         looking = Task { [weak self] in
             // Asked again, not from what was found before playing.
             let streams = StreamsModel()
-            let load = Task { await streams.load(addons: model.addons, for: target) }
+            guard !Task.isCancelled else { return }
+            let load = Task { await streams.load(addons: addons, for: target) }
             for _ in 0..<200 {
                 try? await Task.sleep(for: .milliseconds(100))
                 if Task.isCancelled || (streams.started && streams.allLoaded) { break }
+            }
+            guard !Task.isCancelled, self?.session?.isCurrentProfile == true else {
+                load.cancel()
+                if !Task.isCancelled {
+                    self?.looking = nil
+                    self?.answer = .cannot("The active profile changed. Check again from the original profile.")
+                }
+                return
             }
             async let own: Void = ProbeCache.shared.check([current], upTo: 6)
             await UpNext.checkFiles(target, streams: streams, upTo: 10, count: 6, matching: request.edition)
@@ -291,23 +315,31 @@ final class StreamCheck: ObservableObject {
             if !streams.allLoaded { load.cancel() }
             guard let self, !Task.isCancelled else { return }
             self.looking = nil
+            guard self.session?.isCurrentProfile == true else {
+                self.answer = .cannot("The active profile changed. Check again from the original profile.")
+                return
+            }
             let probe = StreamFinder.probe(for: request)
-            let count = streams.candidates(matching: request.edition).count
+            let candidates = streams.candidates(matching: request.edition).filter {
+                BetterStream.isNewCandidate($0, excluding: request.failed)
+            }
             if let better = StreamFinder.better(than: request, in: streams, orRicher: true),
                let replacement = StreamFinder.replacement(for: request, with: better, model: model) {
                 self.found = replacement
                 let label = BetterStream.label(better, file: probe(better))
                 self.answer = BetterStream.improves(better, on: current, probe: probe) ? .better(label) : .richer(label)
-            } else if count == 0 {
-                self.answer = .cannot("Your add-ons didn't answer. Try again in a moment.")
-            } else if let unread = UpNext.contenders(target, streams: streams, count: 3, matching: request.edition).first(where: {
-                !ProbeCache.shared.isChecked($0) && !BetterStream.isSame($0, current)
-                    && BestStream.clearlyBetter($0, than: current, probe: probe)
-            }) {
+            } else if candidates.isEmpty {
+                self.answer = .cannot("No playable matches came back for this version. Try again in a moment.")
+            } else if let unread = BetterStream.unverifiedImprovement(
+                in: BestStream.ranked(candidates, probe: probe, unread: { probe($0) == nil }), over: current, probe: probe) {
                 let info = StreamInfo(unread)
                 self.answer = .unsure([info.resolution, info.hdr].compactMap { $0 }.joined(separator: " · "))
+            } else if probe(current)?.heightClass == nil {
+                self.answer = .cannot("Watcher couldn't verify the current stream's picture quality. Try again in a moment.")
+            } else if !streams.allLoaded || streams.groups.contains(where: \.failed) {
+                self.answer = .cannot("No better match found so far. Some add-ons didn't answer.")
             } else {
-                self.answer = .best(count)
+                self.answer = .best(candidates.filter { probe($0)?.heightClass != nil }.count)
             }
         }
     }
@@ -397,9 +429,9 @@ struct StreamCheckView: View {
                 Text("Asking every add-on and opening the best files…").font(.subheadline)
             }
         case .best(let count):
-            Label("You're watching the best one", systemImage: "checkmark.seal.fill")
+            Label("No better stream found", systemImage: "checkmark.seal.fill")
                 .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accent)
-            Text(count == 1 ? "It's the only stream there is right now." : "Nothing better among \(count) streams.")
+            Text(count == 0 ? "No other files could be verified." : count == 1 ? "Watcher verified one file." : "Watcher verified \(count) files.")
                 .font(.footnote).foregroundStyle(.secondary)
             again
         case .better(let label):
@@ -408,7 +440,7 @@ struct StreamCheckView: View {
             offer("There's one with more detail", label.isEmpty ? "The same kind of picture in a much bigger file." : "\(label), in a much bigger file.")
         case .unsure(let label):
             Label("Nothing better that opens", systemImage: "questionmark.circle.fill").font(.subheadline.weight(.semibold))
-            Text("One stream says it's \(label.isEmpty ? "better" : label), but its file didn't open, so Watcher can't tell yet.")
+            Text("One stream says it's \(label.isEmpty ? "better" : label), but Watcher couldn't verify its picture quality yet.")
                 .font(.footnote).foregroundStyle(.secondary)
             again
         case .cannot(let why):

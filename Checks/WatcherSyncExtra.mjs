@@ -202,7 +202,7 @@ const ages = Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, v.ag
 check(ages.released===2592000 && ages.found===2592000 && ages.tooNew===21600 && ages.blank===21600 && ages.notFound===21600 &&
   ages.down===0 && answers.down.status===503 && ages.daily===86400, 'TMDB ids: a match is kept 30 days, "none yet" 6 hours', ages);
 const again = await tmdb('/movie/2/external_ids', {id:2,imdb_id:'tt2'});
-check(again.body.imdb_id===null && sent.length===7 && [...kept.keys()].every(key => key.includes('/v3/3/')) && kept.size===6,
+check(again.body.imdb_id===null && sent.length===7 && [...kept.keys()].every(key => key.includes('/v4/3/')) && kept.size===6,
   'Kept answers are reused, never ones from before this change', {again, sent, kept:[...kept.keys()]});
 // Exercise the real proxy using local responses. A failed lookup must never poison a later one.
 const probeProxy = async (path, reply) => {
@@ -242,6 +242,27 @@ for (const [path, body, expected] of [
   invalidIds.push(bad.status===502 && bad.cache==='no-store' && good.status===200 && JSON.stringify(good.data)===JSON.stringify(expected));
 }
 check(invalidIds.every(Boolean), 'Malformed ID objects cannot become cached matches or misses', invalidIds);
+// A successful HTTP status can still carry a partial response. Check the same URL again
+// with valid data so a stale cache entry cannot hide behind the first status code.
+for (const [path, broken, good] of [
+  ['/movie/21/videos', {}, {results:[{key:'clip'}]}],
+  ['/tv/22/videos', {results:[{}]}, {results:[]}],
+  ['/trending/all/week', {results:null}, {results:[{id:23}]}],
+  ['/movie/24/recommendations', {results:[{id:0}]}, {results:[]}],
+  ['/tv/25/content_ratings', {results:[{}]}, {results:[{iso_3166_1:'US',rating:'TV-PG'}]}],
+  ['/movie/26/release_dates', {results:[{iso_3166_1:'US'}]}, {results:[{iso_3166_1:'US',release_dates:[]}]}],
+  ['/collection/27', {parts:[{}]}, {parts:[{id:270}]}],
+  ['/movie/28', {id:29,belongs_to_collection:null}, {id:28,belongs_to_collection:null}],
+  ['/movie/29', {id:29,belongs_to_collection:{}}, {id:29,belongs_to_collection:{id:27}}],
+  ['/movie/30/external_ids', {id:31,imdb_id:'tt31'}, {id:30,imdb_id:'tt30'}],
+]) {
+  const failed = await probeProxy(path, async () => Response.json(broken));
+  const retried = await probeProxy(path, async () => Response.json(good));
+  const cached = await probeProxy(path, async () => { throw Error('offline'); });
+  check(failed.status===502 && failed.cache==='no-store' && retried.status===200 &&
+    JSON.stringify(retried.data)===JSON.stringify(good) && JSON.stringify(cached.data)===JSON.stringify(good),
+    'Broken response does not replace valid metadata for '+path, {failed,retried,cached});
+}
 const beforeCache = globalThis.caches.default;
 globalThis.caches.default = {match:async()=>{throw Error('cache read');},put:async()=>{throw Error('cache write');}};
 const fallback = await probeProxy('/movie/14/videos', async () => Response.json({results:[]}));

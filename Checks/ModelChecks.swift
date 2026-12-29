@@ -490,6 +490,15 @@ do {
     func both(_ s: StreamItem) -> ProbedFile? { s.id == two.id ? inEs : inEn }
     let inSpanish = BestStream.Score(two, target: 2160, probe: inEs, languages: "es,en")
     let inEnglish = BestStream.Score(twoAtmos, target: 2160, probe: inEn, languages: "es,en")
+    let unlisted = BestStream.Score(twoAtmos, target: 2160, probe: inEn, languages: "fr,es")
+    let secondChoice = BestStream.Score(two, target: 2160, probe: inEs, languages: "fr,es")
+    check(secondChoice.languageFit > unlisted.languageFit &&
+          unlisted.details.lexicographicallyPrecedes(secondChoice.details),
+          "an unrequested original language cannot outrank the viewer's second choice on a picture tie")
+    var unnamed = inEn
+    unnamed.audio = unnamed.audio.map { .init(codec: $0.codec, channels: $0.channels, profile: $0.profile, language: "und") }
+    check(BestStream.Score(twoAtmos, target: 2160, probe: unnamed, languages: "es,en").languageFit == inSpanish.languageFit,
+          "sound that doesn't name its language isn't held back: it counts like the viewer's first")
     check(inSpanish.picture == inEnglish.picture && inEnglish.details.lexicographicallyPrecedes(inSpanish.details)
           && BestStream.pick([two, twoAtmos], probe: both) == twoAtmos,
           "between equal pictures the viewer's first language wins")
@@ -555,6 +564,16 @@ do {
     mixedMP4.audio = [enAAC, .init(codec: "truehd", channels: 8, profile: "Atmos", language: "eng")]
     check(BestStream.Score(native, target: 2160, probe: mixedMP4, output: tv).nativeHDR == 0,
           "a stereo fallback cannot promise native HDR with the main TrueHD track")
+    var dualMix = mixedMP4
+    dualMix.audio[0] = .init(codec: "eac3", channels: 6, profile: nil, language: "eng")
+    let nativeMix = BestStream.Score(native, target: 2160, probe: dualMix, output: tv)
+    let universalMix = BestStream.Score(native, target: 2160, probe: dualMix, output: universal)
+    check(nativeMix.nativeHDR == 1 && nativeMix.audio == 4 && nativeMix.channels == 2 &&
+          universalMix.audio == 10 && universalMix.channels == 3,
+          "an Apple-compatible DD+ track is scored separately from the Universal player's TrueHD Atmos track")
+    check(dualMix.badges(description: "TrueHD Atmos", hardwareAV1: true, apple: true).last == "5.1" &&
+          dualMix.badges(description: "TrueHD Atmos", hardwareAV1: true).last == "Dolby Atmos",
+          "a TrueHD Atmos label never appears on the plain DD+ fallback")
     mixedMP4.video = p5mp4.video
     check(mixedMP4.playedAudio(languages: "en") == enAAC &&
           !mixedMP4.badges(description: "Atmos", hardwareAV1: true, languages: "en").contains("Dolby Atmos"),
@@ -583,6 +602,11 @@ do {
     check(BestStream.distinct([dupA, dupB, dupA, modest, mirror, native], count: 4) == [dupA, dupB, modest, native],
           "generic filenames do not merge different files, duplicate links and named mirrors do")
     check(BestStream.distinct([dupA, dupB], count: 0).isEmpty, "zero inspection budget")
+    let failedGeneric = BestStream.appleFailureKey(filename: "video.mp4", url: dupA.playURL)
+    check(failedGeneric != BestStream.appleFailureKey(filename: "VIDEO.mp4", url: dupB.playURL) &&
+          !failedGeneric.contains("files.example"), "one generic Apple failure cannot block an unrelated movie")
+    check(BestStream.appleFailureKey(filename: "Native.mp4", url: dupB.playURL) == "native.mp4",
+          "named releases still match existing failure entries")
     func routed(_ route: String) -> StreamItem {
         let json: [String: Any] = [
             "url": "https://routes.example/video.mkv",
@@ -1242,8 +1266,37 @@ do {
     check(!BetterStream.improves(uhd, on: uhd, probe: probe), "never the one that's playing")
     let copy = stream("Movie.2024.1080p.WEB-DL.DDP5.1.mkv", 6, host: "c.example")
     check(BetterStream.isSame(copy, hd) && !BetterStream.isSame(uhd, hd), "the same release from another add-on is the same file")
+    check(!BetterStream.isNewCandidate(copy, excluding: [hd, cam]) &&
+          !BetterStream.isNewCandidate(hd, excluding: [hd, cam]) &&
+          BetterStream.isNewCandidate(uhd, excluding: [hd, cam]),
+          "a late backup may be new but cannot be a failed link or a mirror of one")
     files[uhd.id] = nil
     check(!BetterStream.improves(uhd, on: hd, probe: probe), "only a file that was opened")
+    check(BetterStream.unverifiedImprovement(in: [hd, copy, cam, uhd], over: hd, probe: probe) == uhd,
+          "an unverified 4K file outside the first three results makes a 1080p comparison inconclusive")
+    check(BetterStream.unverifiedImprovement(in: [hd, copy], over: hd, probe: probe) == nil,
+          "a mirror of the playing file does not prevent a comparison")
+    let never = ["Movie.2024.2160p.AI.Upscaled.WEB.H265.mkv", "Movie.2024.2160p.HDTS.H265.mkv", "Movie.2024.2160p.WEB-DL.iTALiAN.DDP5.1.H265.mkv"]
+        .map { stream($0, 18, host: "d.example") }
+    check(BetterStream.unverifiedImprovement(in: never, over: hd, probe: probe) == nil
+          && BetterStream.unverifiedImprovement(in: never + [uhd], over: hd, probe: probe) == uhd,
+          "an upscale, a theater recording or a dub that says 4K doesn't make it inconclusive")
+    let onlyDV = stream("Movie.2024.2160p.WEB-DL.DV.H265.mkv", 18, host: "d.example")
+    check(BetterStream.unverifiedImprovement(in: [onlyDV], over: hd, probe: probe) == onlyDV, "Dolby Vision that hasn't been read might do")
+    check(BetterStream.unverifiedImprovement(in: [copy], over: cam, probe: probe) == copy, "a clean copy that wasn't read, over a theater recording")
+    var soundOnly = file(3840, 18)
+    soundOnly.video = nil
+    files[uhd.id] = soundOnly
+    check(BetterStream.unverifiedImprovement(in: [uhd], over: hd, probe: probe) == nil, "a file that was read and has no picture isn't pending")
+    files[uhd.id] = file(3840, 18, .pq, 6, nil)
+    check(BetterStream.improves(uhd, on: hd, probe: probe), "a verified 4K file is offered when its sound doesn't name a language")
+    var silent = file(3840, 18, .pq)
+    silent.audio = []
+    files[uhd.id] = silent
+    check(!BetterStream.improves(uhd, on: cam, probe: probe),
+          "a cleaner video without audio must never replace a playing movie")
+    check(BetterStream.unverifiedImprovement(in: [uhd], over: hd, probe: probe) == nil,
+          "an inspected file with known dimensions is no longer a pending result")
     files[uhd.id] = file(3840, 18, .pq, 2)
     check(!BetterStream.improves(uhd, on: hd, probe: probe), "not from surround to stereo")
     files[uhd.id] = file(3840, 18, .pq, 6, "ita")
@@ -1262,8 +1315,16 @@ do {
     check(!BetterStream.keepsTracks(file(3840, 18, .pq, 6, nil), audio: "en", subtitles: nil, addonSubtitles: true), "a track with no language could be anything")
     check(BetterStream.keepsUp(gained: 8, in: 4, full: false) && !BetterStream.keepsUp(gained: 4, in: 4, full: false)
           && !BetterStream.keepsUp(gained: 1, in: 0.2, full: false) && BetterStream.keepsUp(gained: 0, in: 0, full: true), "it has to load faster than it plays")
+    check(!BetterStream.keepsUp(gained: 8, in: 4, full: false, speed: 2) &&
+          BetterStream.keepsUp(gained: 12, in: 4, full: false, speed: 2),
+          "at double speed, require enough headroom for double the playback rate")
     check(BetterStream.isLoaded(10, full: false) && !BetterStream.isLoaded(5, full: false) && BetterStream.isLoaded(5, full: true)
           && !BetterStream.isLoaded(0, full: true), "and enough of it has to be there")
+    let start = Date(timeIntervalSince1970: 0)
+    var watch = BetterStream.StillWatch(at: 100, now: start)
+    check((1...300).allSatisfy { !watch.isStill(at: 100 + Double($0) * 0.5, now: start + Double($0)) }, "a slow video that moves is waited for")
+    check(!watch.isStill(at: 250, now: start + 304.9) && watch.isStill(at: 250, now: start + 305), "one that stands still for 5 seconds isn't")
+    check(!watch.isStill(at: 240, now: start + 306), "going back counts as moving")
     check(BetterStream.lead(attempt: 0, speed: 1) == 12 && BetterStream.lead(attempt: 1, speed: 2) == 40 && BetterStream.lead(attempt: 9, speed: 0.5) == 60, "more time after each miss")
     check(BetterStream.label(remux, file: files[remux.id]) == "4K · HDR10 · 5.1", "what it's called")
 
@@ -1271,10 +1332,51 @@ do {
                             audioCodec: "truehd", audioProfile: "Dolby TrueHD + Dolby Atmos", audioChannels: 8, audioLanguage: "English", buffered: 42.7, size: 18_000_000_000)
     check(facts.rows.map(\.value) == ["4K (3840 × 1600)", "HDR10", "HEVC, 24.3 Mbps", "Dolby TrueHD Atmos 7.1, English", "18.0 GB", "42 seconds", "Universal Engine"],
           "what's playing, in words")
+    for invalid in [Double.infinity, .nan, .greatestFiniteMagnitude] {
+        facts.buffered = invalid
+        check(!facts.rows.contains { $0.name == "Loaded ahead" }, "invalid buffer durations are omitted safely")
+    }
     facts.showsHDR = false; facts.dolbyVision = true
     check(facts.rows[1].value == "Dolby Vision, shown in standard color", "says when the screen doesn't get HDR")
     facts.dolbyVision = false; facts.transfer = "bt.1886"
     check(facts.rows[1].value == "Standard" && StreamFacts().rows.isEmpty, "standard color, and nothing made up")
+}
+
+// A playlist saved as if it were a movie cannot play offline.
+do {
+    let plain = URL(string: "https://example.invalid/stream")!
+    let playlist = URL(string: "https://example.invalid/show.M3U?part=1")!
+    check(MediaRules.isPlaylist(url: playlist, filename: "episode.mkv", container: nil),
+          "a filename hint cannot conceal a playlist URL")
+    check(MediaRules.isPlaylist(url: plain, filename: "show.MPD", container: nil) &&
+          MediaRules.isPlaylist(url: plain, filename: "show.m3u8", container: nil),
+          "DASH and HLS in the filename are streaming-only")
+    check(MediaRules.isPlaylist(url: plain, filename: nil, container: "hls") &&
+          MediaRules.isPlaylist(url: plain, filename: nil, container: "dash"),
+          "extensionless manifests are identified by their probed format")
+    check(!MediaRules.isPlaylist(url: plain, filename: "show.m3u8.mp4", container: "mov,mp4"),
+          "ordinary movies remain downloadable")
+}
+
+do {
+    var writes = LibraryWriteState()
+    let mine = LibraryWriteState.Key(session: "one", profile: "A", title: "movie")
+    let other = LibraryWriteState.Key(session: "one", profile: "B", title: "movie")
+    let signedInAgain = LibraryWriteState.Key(session: "two", profile: "A", title: "movie")
+    writes.begin(mine)
+    writes.begin(mine)
+    writes.end(mine)
+    check(writes.shouldKeep(mine, stamp: nil), "one of two queued saves is still pending")
+    check(!writes.shouldKeep(other, stamp: "t") && !writes.shouldKeep(signedInAgain, stamp: "t"),
+          "a pending write cannot protect a stale entry in a different profile or login")
+    writes.end(mine)
+    check(!writes.shouldKeep(mine, stamp: "t"), "a failed write is no longer protected")
+    writes.confirm(mine, stamp: "t")
+    check(writes.shouldKeep(mine, stamp: "t") && !writes.shouldKeep(other, stamp: "t")
+          && !writes.shouldKeep(signedInAgain, stamp: "t"), "confirmation belongs to the original profile and login")
+    writes.confirm(mine, stamp: "u")
+    check(!writes.shouldKeep(mine, stamp: "t") && writes.shouldKeep(mine, stamp: "u"),
+          "only the latest confirmed revision is protected")
 }
 
 print("\(passes) passed, \(failures) failed")
