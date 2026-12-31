@@ -1,0 +1,47 @@
+name: Subtitle size probe
+
+# Test branch only: photographs the subtitles in simulators. Publishes nothing.
+on:
+  push:
+    branches: ['probe/subtitle-size']
+
+permissions:
+  contents: read
+
+jobs:
+  subs:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Photograph the subtitles
+        run: |
+          set +e
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -1)"
+          command -v xcodegen >/dev/null || brew install xcodegen
+          cp SubProbe/SubHost.swift Matinee/
+          sed -i '' 's/^            RootView()$/            SubHost().ignoresSafeArea()/' Matinee/App/MatineeApp.swift
+          xcodegen generate
+          for k in UISupportedInterfaceOrientations "UISupportedInterfaceOrientations~ipad"; do
+            /usr/libexec/PlistBuddy -c "Delete :$k" Matinee/Info.plist; /usr/libexec/PlistBuddy -c "Add :$k array" -c "Add :$k:0 string UIInterfaceOrientationLandscapeRight" Matinee/Info.plist
+          done
+          /usr/libexec/PlistBuddy -c "Delete :UIRequiresFullScreen" Matinee/Info.plist; /usr/libexec/PlistBuddy -c "Add :UIRequiresFullScreen bool true" Matinee/Info.plist
+          mkdir -p shots
+          pick() { xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for r in sorted(d) if 'iOS' in r for x in d[r] if x['name'].startswith(sys.argv[1])][-1])" "$1"; }
+          pad=$(pick "iPad mini"); phone=$(pick "iPhone 1")
+          for d in $pad $phone; do xcrun simctl boot $d; done
+          xcodebuild build -project Matinee.xcodeproj -scheme Matinee -destination "id=$pad" -derivedDataPath build CODE_SIGN_IDENTITY=- > shots/build.log 2>&1 || { grep -E "error:" shots/build.log | sort -u | head -12 | sed 's/^/::error::/'; exit 1; }
+          app=$(ls -d build/Build/Products/Debug-iphonesimulator/*.app | head -1)
+          for d in $pad:ipad $phone:iphone; do
+            id=${d%%:*}; n=${d##*:}; xcrun simctl bootstatus $id -b > /dev/null; xcrun simctl install $id "$app"
+            for f in wide film; do
+              SIMCTL_CHILD_FILM="$PWD/SubProbe/$f.mkv" xcrun simctl launch --terminate-running-process $id com.daniel.matinee; sleep 9
+              xcrun simctl io $id screenshot "shots/$n-$f.png"
+            done
+          done
+          ls shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: shots
