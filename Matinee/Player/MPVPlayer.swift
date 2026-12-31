@@ -242,6 +242,11 @@ final class MPVPlayer: ObservableObject {
         set("hwdec", options.hardwareDecoding ? "videotoolbox" : "no")
         set("video-rotate", "no")
         set("sub-use-margins", "no")
+        #if os(iOS)
+        // The layer is a square bigger than the screen: subtitles go by the picture inside it (see `fitSubtitles`).
+        set("sub-scale-with-window", "no")
+        set("sub-margin-y", "68")
+        #endif
         applyMargins(set)
         // mpv stops at the end of the file and says so; `fileEnded` tells the real end from a lost connection.
         set("keep-open", "yes")
@@ -298,6 +303,9 @@ final class MPVPlayer: ObservableObject {
         mpv_observe_property(h, 0, "eof-reached", MPV_FORMAT_FLAG)
         mpv_observe_property(h, 0, "speed", MPV_FORMAT_DOUBLE)
         mpv_observe_property(h, 0, "container-fps", MPV_FORMAT_DOUBLE)
+        #if os(iOS)
+        mpv_observe_property(h, 0, "video-params/aspect", MPV_FORMAT_DOUBLE)
+        #endif
         mpv_observe_property(h, 0, "track-list/count", MPV_FORMAT_NONE)
         mpv_observe_property(h, 0, "aid", MPV_FORMAT_NONE)
         mpv_observe_property(h, 0, "sid", MPV_FORMAT_NONE)
@@ -631,6 +639,9 @@ final class MPVPlayer: ObservableObject {
     /// Keeps the picture inside the on-screen part of the square video layer. Cheap and instant:
     /// no output rebuild, so rotation doesn't interrupt playback.
     func setVisibleMargins(x: Double, y: Double) {
+        #if os(iOS)
+        defer { fitSubtitles() }
+        #endif
         guard margins.x != x || margins.y != y else { return }
         margins = (x, y)
         guard let h = mpv else { return }
@@ -642,6 +653,21 @@ final class MPVPlayer: ObservableObject {
         let zoom = getString(h, "video-zoom") ?? "0"
         mpv_set_property_string(h, "video-zoom", zoom)
     }
+
+    #if os(iOS)
+    /// The film's width by its height, once known. Main thread.
+    private var aspect: Double = 0
+
+    /// Subtitles look the same size in every film on this screen. Main thread.
+    private func fitSubtitles() {
+        let side = Double(layer.bounds.width)
+        guard let h = mpv, let size = MediaRules.subtitleSize(width: side * (1 - 2 * margins.x), height: side * (1 - 2 * margins.y),
+                                                              aspect: aspect) else { return }
+        // Without waiting for it: while a film opens, mpv may itself be waiting for the main thread.
+        var value = size
+        mpv_set_property_async(h, 0, "sub-font-size", MPV_FORMAT_DOUBLE, &value)
+    }
+    #endif
 
     private func applyMargins(_ apply: (String, String) -> Void) {
         let x = String(format: "%.5f", margins.x), y = String(format: "%.5f", margins.y)
@@ -1221,6 +1247,15 @@ final class MPVPlayer: ObservableObject {
                     atEnd = false
                     onMain { self.ended = false }
                 }
+            #if os(iOS)
+            case "video-params/aspect":
+                if let v = double(prop) {
+                    onMain {
+                        self.aspect = v
+                        self.fitSubtitles()
+                    }
+                }
+            #endif
             case "track-list/count", "aid", "sid":
                 refreshTracks(h)
             case "video-params/gamma":

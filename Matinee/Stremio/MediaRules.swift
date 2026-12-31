@@ -122,4 +122,14 @@ enum MediaRules {
         let start = max(0, offset) % ids.count
         return (0..<min(limit, ids.count)).map { ids[(start + $0) % ids.count] }
     }
+
+    /// How big mpv has to draw subtitles for the same letters on screen whatever the film's shape, in mpv's measure:
+    /// 720ths of the picture's height. `width` and `height` are what the player fills, in points; `aspect` is the
+    /// film's width by its height. In a small player, upright on a phone, they don't get smaller than 20 points.
+    static func subtitleSize(width: Double, height: Double, aspect: Double) -> Double? {
+        guard width > 1, height > 1, aspect.isFinite, aspect > 0.1 else { return nil }
+        let points = max(38 * min(height, width * 9 / 16) / 720, 20)
+        let picture = min(height, width / aspect)
+        return min(points / picture * 720, 120)
+    }
 }

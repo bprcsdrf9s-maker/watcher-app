@@ -1379,6 +1379,19 @@ do {
           "only the latest confirmed revision is protected")
 }
 
+do {
+    let film = 1280.0 / 536
+    func points(_ w: Double, _ h: Double, _ aspect: Double) -> Double {
+        (MediaRules.subtitleSize(width: w, height: h, aspect: aspect) ?? 0) / 720 * min(h, w / aspect)
+    }
+    check(abs((MediaRules.subtitleSize(width: 1133, height: 744, aspect: 16.0 / 9) ?? 0) - 38) < 0.01, "subtitles on a wide iPad")
+    check(abs(points(1133, 744, film) - points(1133, 744, 16.0 / 9)) < 0.01, "a widescreen film doesn't get smaller subtitles")
+    check(abs(points(1133, 744, 4.0 / 3) - points(1133, 744, 16.0 / 9)) < 0.01, "an old show doesn't get bigger ones")
+    check(abs(points(440, 956, 16.0 / 9) - 20) < 0.01, "they stay readable on an upright phone")
+    check(MediaRules.subtitleSize(width: 0, height: 744, aspect: film) == nil
+          && MediaRules.subtitleSize(width: 1133, height: 744, aspect: 0) == nil, "no size without a screen or a picture")
+}
+
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)
 
