@@ -20,7 +20,10 @@ final class StreamsModel {
     private(set) var titleId = ""
 
     /// The cuts the working streams come in, theatrical first. One or none means there's nothing to pick.
-    var editions: [Edition] { Edition.available(in: groups.flatMap(\.streams).filter(\.isWorking)) }
+    var editions: [Edition] { Edition.available(in: working) }
+
+    /// What Play can choose from. (The stream list still shows a file named after another title, and says so.)
+    private var working: [StreamItem] { TitleNames.fitting(groups.flatMap(\.streams).filter(\.isWorking), by: \.fit) }
 
     var edition: Edition? { EditionChoice.shared.current(for: titleId, available: editions) }
 
@@ -38,7 +41,7 @@ final class StreamsModel {
     /// Select a cut before applying probe results. A failed probe may rule out a file,
     /// but it cannot grant permission to switch versions.
     func candidates(matching cut: Edition? = nil) -> [StreamItem] {
-        let working = groups.flatMap(\.streams).filter(\.isWorking)
+        let working = working
         let pool = live ? working : Edition.matching(working, preferred: cut ?? EditionChoice.shared.picked(for: titleId))
         return pool.filter { !ProbeCache.shared.isUnplayable($0, isTitle: true, isLive: live) }
     }
@@ -77,12 +80,24 @@ final class StreamsModel {
         let original = SpokenLanguages.ofCountry(target.meta.country), minutes = target.meta.minutes
         let names = [target.meta.displayName, target.video?.title ?? ""].filter { !$0.isEmpty }
         let ids = target.streamVideoIds
+        // A video without its numbers can't be told from its neighbors by name.
+        let unnumbered = target.video != nil && (target.video?.season == nil || target.video?.episode == nil)
+        let known = live || unnumbered ? (names: [], years: []) : OfficialNames.shared.all(for: target.meta)
         let plans = addons.compactMap { addon -> (addon: AddonDescriptor, ids: [String])? in
             let accepted = ids.filter { addon.supports(resource: "stream", type: type, id: $0) }
             guard !accepted.isEmpty else { return nil }
             return (addon, accepted)
         }
         groups = plans.map { AddonStreams(addon: $0.addon) }
+        let season = target.video?.season, episode = target.video?.episode
+        // Hundreds of file names can come back: they're compared here, off the main thread.
+        let fetch: @Sendable (AddonDescriptor, String) async -> [StreamItem]? = { addon, id in
+            guard var list = try? await AddonClient.streams(addon, type: type, videoId: id) else { return nil }
+            for i in list.indices {
+                list[i].fit = TitleNames.fit(file: list[i].filename ?? "", names: known.names, years: known.years, season: season, episode: episode)
+            }
+            return list
+        }
         let task = Task { @MainActor [weak self] in
             // Fetch at most two files per provider at a time. Keep provider and file order
             // stable even when the second answer arrives first.
@@ -93,7 +108,7 @@ final class StreamsModel {
                 for i in plans.indices {
                     for j in 0..<scheduled[i] {
                         let plan = plans[i]
-                        group.addTask { (i, j, try? await AddonClient.streams(plan.addon, type: type, videoId: plan.ids[j])) }
+                        group.addTask { (i, j, await fetch(plan.addon, plan.ids[j])) }
                     }
                 }
                 while let (i, j, result) = await group.next() {
@@ -102,7 +117,7 @@ final class StreamsModel {
                     if scheduled[i] < plan.ids.count {
                         let k = scheduled[i]
                         scheduled[i] += 1
-                        group.addTask { (i, k, try? await AddonClient.streams(plan.addon, type: type, videoId: plan.ids[k])) }
+                        group.addTask { (i, k, await fetch(plan.addon, plan.ids[k])) }
                     }
                     pending[i] -= 1
                     self.responseCount += 1

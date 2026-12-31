@@ -97,6 +97,9 @@ struct DetailView: View {
 
     @State private var didAutoplay = false
     @State private var showFullDescription = false
+    /// The story's height as shown and in full, so More is there exactly when some of it is hidden.
+    @State private var storyHeight: CGFloat = 0
+    @State private var fullStoryHeight: CGFloat = 0
     @State private var similar: [MetaItem] = []
     @State private var people: [Person] = []
     /// The cast was looked up. (Until then it's the names the addon sent, and asked for again.)
@@ -129,7 +132,7 @@ struct DetailView: View {
     private var current: MetaItem {
         guard var details = meta else { return TitleDetails.shared.enriched(preview) }
         if !preview.alternateVideoIds.isEmpty { details.includeFiles(from: preview) }
-        return details
+        return details.named(like: preview).officiallyNamed
     }
     private var entry: LibraryEntry? { model.entry(for: preview.id) }
 
@@ -469,8 +472,13 @@ struct DetailView: View {
                         .font(.body)
                         .foregroundStyle(.secondary)
                         .lineLimit(showFullDescription ? nil : 4)
+                        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { storyHeight = $0 }
+                        .background(alignment: .top) {
+                            Text(d).font(.body).fixedSize(horizontal: false, vertical: true).hidden()
+                                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { fullStoryHeight = $0 }
+                        }
                         .onTapGesture { withAnimation { showFullDescription.toggle() } }
-                    if d.count > 180 {
+                    if showFullDescription || fullStoryHeight > storyHeight + 1 {
                         Button(showFullDescription ? "Less" : "More") {
                             withAnimation { showFullDescription.toggle() }
                         }

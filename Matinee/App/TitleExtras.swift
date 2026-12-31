@@ -1,6 +1,7 @@
 import SwiftUI
 import ImageIO
 import Observation
+import Vision
 
 // MARK: - Age ratings
 
@@ -43,6 +44,188 @@ final class ContentRatings {
         ratings[k] = found
         if ratings.count > Self.limit { ratings = [k: found] }
         UserDefaults.standard.set(ratings, forKey: Self.storeKey)
+    }
+}
+
+// MARK: - Official names
+
+/// What TMDB calls each title in English, and originally. Posters carry the English name; catalogs sometimes list the
+/// original one ("En nombre de otro" under a poster that says PROXIES), so the English one is shown wherever a title is.
+@MainActor
+@Observable
+final class OfficialNames {
+    static let shared = OfficialNames()
+
+    /// The year, the English name and the original one, with tabs between: "2026", "Proxies", "En nombre de otro".
+    private var names: [String: String]
+    @ObservationIgnored private var missing: Set<String> = []
+    @ObservationIgnored private var inFlight: Set<String> = []
+    /// Comparisons already made: a poster is drawn many times.
+    @ObservationIgnored private var compared: [String: String?] = [:]
+    private static let storeKey = "watcher.officialNames"
+    private static let limit = 2500
+
+    private init() {
+        names = UserDefaults.standard.dictionary(forKey: Self.storeKey) as? [String: String] ?? [:]
+    }
+
+    /// The IMDb id names are kept under; nil for titles TMDB can't look up (channels, games, other ids).
+    nonisolated static func key(type: String, id: String) -> String? {
+        guard type == "movie" || type == "series" else { return nil }
+        let base = id.split(separator: ":").first.map(String.init) ?? id
+        return base.hasPrefix("tt") ? base : nil
+    }
+
+    /// The official name, when the catalog's is another one altogether.
+    func name(for meta: MetaItem) -> String? {
+        guard let key = Self.key(type: meta.type, id: meta.id), let official = names[key]?.split(separator: "\t", omittingEmptySubsequences: false).dropFirst().first else { return nil }
+        let catalog = meta.displayName, pair = "\(official)\t\(catalog)"
+        if let known = compared[pair] { return known }
+        let better = TitleNames.better(String(official), than: catalog)
+        if compared.count > 5000 { compared = [:] }
+        compared[pair] = .some(better)
+        return better
+    }
+
+    /// Every name and year known for a title, to tell its files by.
+    func all(for meta: MetaItem) -> (names: [String], years: [Int]) {
+        let official = Self.key(type: meta.type, id: meta.id).flatMap { names[$0] }?
+            .split(separator: "\t", omittingEmptySubsequences: false).map(String.init) ?? []
+        let year = meta.releaseInfo.flatMap { info in
+            info.range(of: #"(19|20)\d{2}"#, options: .regularExpression).map { String(info[$0]) }
+        }
+        return ([meta.displayName] + official.dropFirst(), [year, official.first].compactMap { $0.flatMap(Int.init) })
+    }
+
+    func remember(_ facts: TMDB.Facts, for key: String) {
+        func line(_ text: String) -> String { text.replacingOccurrences(of: "\t", with: " ") }
+        var value = facts.year + "\t" + line(facts.name)
+        if let original = facts.original, original != facts.name { value += "\t" + line(original) }
+        guard names[key] != value else { return }
+        names[key] = value
+        if names.count > Self.limit { names = [key: value] }
+        UserDefaults.standard.set(names, forKey: Self.storeKey)
+    }
+
+    func load(_ meta: MetaItem) async {
+        guard let key = Self.key(type: meta.type, id: meta.id), names[key] == nil, !missing.contains(key),
+              inFlight.insert(key).inserted else { return }
+        defer { inFlight.remove(key) }
+        // No answer (no connection, say) isn't "no name": it's asked for again the next time the title is shown.
+        do {
+            if let facts = try await TMDB.facts(imdb: key, type: meta.type) { remember(facts, for: key) } else { missing.insert(key) }
+        } catch { return }
+    }
+}
+
+extension MetaItem {
+    /// The name to show for this title, everywhere: the one on its poster.
+    @MainActor var shownName: String { OfficialNames.shared.name(for: self) ?? displayName }
+
+    /// This title under that name, for what's kept or played from it.
+    @MainActor var officiallyNamed: MetaItem {
+        guard let name = OfficialNames.shared.name(for: self) else { return self }
+        var m = self
+        m.name = name
+        return m
+    }
+}
+
+// MARK: - Title art
+
+/// Title art (a film's logo) is shown only when it says the title's own name; otherwise the name is written out.
+/// The art is read on the device, once for each logo and name, and the answer is kept.
+@MainActor
+@Observable
+final class TitleArt {
+    static let shared = TitleArt()
+
+    enum Choice: Equatable { case art(URL), name, checking }
+
+    private var fits: [String: Bool]
+    @ObservationIgnored private var inFlight: Set<String> = []
+    private static let storeKey = "watcher.titleArt"
+    private static let limit = 3000
+
+    private init() {
+        fits = UserDefaults.standard.dictionary(forKey: Self.storeKey) as? [String: Bool] ?? [:]
+    }
+
+    /// The logo's address isn't kept: an add-on's can hold private parts.
+    private static func key(_ logo: URL, _ name: String) -> String {
+        String(MediaRules.badgeKey(type: "titleArt", videoID: logo.absoluteString, height: 0, providers: [name]).prefix(16))
+    }
+
+    func choice(for meta: MetaItem) -> Choice {
+        guard let logo = meta.logo else { return .name }
+        // Channels and games have a badge there, not a name.
+        guard meta.type == "movie" || meta.type == "series" else { return .art(logo) }
+        switch fits[Self.key(logo, meta.shownName)] {
+        case true?: return .art(logo)
+        case false?: return .name
+        case nil: return .checking
+        }
+    }
+
+    func check(_ meta: MetaItem) async {
+        guard let logo = meta.logo, choice(for: meta) == .checking else { return }
+        let name = meta.shownName, key = Self.key(logo, name)
+        guard inFlight.insert(key).inserted else { return }
+        defer { inFlight.remove(key) }
+        // (No connection isn't an answer: the name stays, and it's tried again the next time the title is shown.)
+        guard let image = await ImagePipeline.shared.image(logo, maxPixel: 1280)?.cgImage else { return }
+        let answer = await Task.detached(priority: .userInitiated) { Self.says(name, in: image) }.value
+        withAnimation(.easeOut(duration: 0.2)) { fits[key] = answer ?? true }
+        guard answer != nil else { return }
+        if fits.count > Self.limit { fits = [key: fits[key] ?? true] }
+        UserDefaults.standard.set(fits, forKey: Self.storeKey)
+    }
+
+    /// Nil when the device can't read images.
+    nonisolated static func says(_ name: String, in logo: CGImage) -> Bool? {
+        var reads: [[TitleNames.Reading]] = []
+        // As it looks on a dark page, then only its shape, for dark or busy lettering.
+        for shape in [false, true] {
+            guard let picture = drawn(logo, shape: shape), let read = words(in: picture) else { return nil }
+            reads.append(read)
+            // Most logos match at first sight.
+            if TitleNames.read(read, matches: name) { return true }
+        }
+        return TitleNames.art(reads: reads, matches: name)
+    }
+
+    nonisolated private static func words(in picture: CGImage) -> [TitleNames.Reading]? {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        do { try VNImageRequestHandler(cgImage: picture).perform([request]) } catch { return nil }
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first }
+            .map { .init(text: $0.string, confidence: Double($0.confidence)) }
+    }
+
+    nonisolated private static func drawn(_ logo: CGImage, shape: Bool) -> CGImage? {
+        let scale = min(1, 800 / Double(max(logo.width, logo.height, 1))), margin = 40
+        let width = Int(Double(logo.width) * scale), height = Int(Double(logo.height) * scale)
+        guard width > 0, height > 0,
+              let ctx = CGContext(data: nil, width: width + 2 * margin, height: height + 2 * margin, bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let all = CGRect(x: 0, y: 0, width: width + 2 * margin, height: height + 2 * margin)
+        let place = CGRect(x: margin, y: margin, width: width, height: height)
+        if shape {
+            ctx.draw(logo, in: place)
+            ctx.setBlendMode(.sourceIn)
+            ctx.setFillColor(gray: 0, alpha: 1)
+            ctx.fill(all)
+            ctx.setBlendMode(.destinationOver)
+            ctx.setFillColor(gray: 1, alpha: 1)
+            ctx.fill(all)
+        } else {
+            ctx.setFillColor(gray: 0.12, alpha: 1)
+            ctx.fill(all)
+            ctx.draw(logo, in: place)
+        }
+        return ctx.makeImage()
     }
 }
 

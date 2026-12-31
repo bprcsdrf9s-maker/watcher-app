@@ -1392,6 +1392,113 @@ do {
           && MediaRules.subtitleSize(width: 1133, height: 744, aspect: 0) == nil, "no size without a screen or a picture")
 }
 
+// Title art is only shown when it says the title's own name. (Readings are what the device really read in each logo.)
+do {
+    func says(_ name: String, _ readings: [(String, Double)]...) -> Bool {
+        TitleNames.art(reads: readings.map { $0.map { TitleNames.Reading(text: $0.0, confidence: $0.1) } }, matches: name)
+    }
+    check(!says("The Invisible Guest", [("L'ACCUSE", 1)], [("L'ACCUSÉ", 1)]), "title art: a French logo on an English title")
+    check(!says("God's Crooked Lines", [("LES LIGNES COURBES", 1), ("DE DIEU", 1)]), "title art: another French logo")
+    check(!says("En nombre de otro", [("PROXIES", 1)]), "title art: an English logo under a Spanish name")
+    check(says("Proxies", [("PROXIES", 1)]) && says("L'accusé", [("L'ACCUSE", 1)]), "title art: the same name, whatever its capitals and accents")
+    check(says("Shutter Island", [("SHUTTER", 1), ("ISLAND", 1)]) && says("Pulp Fiction", [("PULP", 1), ("FICTION", 1)]),
+          "title art: a name on two lines")
+    check(says("Seven", [("SE7EN", 1)]) && says("Spider-Man: Brand New Day", [("SPIDER-MAN", 1)])
+          && says("Dune", [("DUNE: PART ONE", 1)]), "title art: a stylized, shorter or longer form of the name is kept")
+    check(says("Digger", [("PuRgo", 0.3)]) && says("Anything", []) && says("Anything", [], []),
+          "title art: unsure or unreadable lettering is kept")
+    check(says("Bugonia", [], [("OHIA", 1)]) && says("War", [("HBO ORIGINAL", 1), ("W", 1), ("R", 1)]),
+          "title art: too few letters, or only the network's name, decide nothing")
+    check(says("Crime 101", [("QRXVZ", 1)], [("CRIME 101", 0.5)]), "title art: one reading that matches is enough")
+    check(says("千と千尋の神隠し", [("SPIRITED AWAY", 1)]), "title art: a name in another script isn't compared")
+
+    // The page keeps the name on the poster that was picked.
+    let card = MetaItem(id: "tt1", type: "movie", name: "Proxies", poster: nil)
+    let page = MetaItem(id: "tt1", type: "movie", name: "En nombre de otro", poster: nil)
+    check(page.named(like: card).name == "Proxies", "page name: the one on the poster")
+    check(page.named(like: MetaItem(id: "tt1", type: "movie", name: "", poster: nil)).name == "En nombre de otro", "page name: a card without one changes nothing")
+    let file = MetaItem(id: "x:1", type: "movie", name: "Step.Brothers.2008.UNRATED.2160p.UHD.BluRay", poster: nil)
+    check(MetaItem(id: "x:1", type: "movie", name: "Step Brothers", poster: nil).named(like: file).name == "Step Brothers", "page name: never a file name")
+    let game = MetaItem(id: "g", type: "sports", name: "TBD vs Reds", poster: nil)
+    check(MetaItem(id: "g", type: "sports", name: "Blues vs Reds", poster: nil).named(like: game).name == "Blues vs Reds", "page name: a game's comes from its details")
+}
+
+// Cinemeta shortens long stories to 233 characters and "...": the whole one replaces it.
+do {
+    func movie(_ story: String?) -> MetaItem {
+        var m = MetaItem(id: "tt1", type: "movie", name: "A", poster: nil)
+        m.description = story
+        return m
+    }
+    let cut = "A young businessman wakes up in a hotel room locked from the inside with the dead body of his lover next to him. He hires a prestigious lawyer, and over one night they work together to clarify what happened in a frenetic race agai..."
+    let whole = "Barcelona, Spain. A young and successful businessman accused of murder meets one night with an expert lawyer to devise a defense strategy."
+    check(movie(cut).summaryCutOff && movie(cut).needsSummary, "story: a shortened one is noticed")
+    check(!movie(whole).needsSummary && !movie("And then there was one...").summaryCutOff, "story: a whole one, or a short one ending in dots, is left alone")
+    check(movie(nil).needsSummary && movie("  ").needsSummary, "story: a missing one is asked for")
+    check(movie(cut).filling(from: movie(whole)).summary == whole, "story: the whole one replaces a shortened one")
+    check(movie(whole).filling(from: movie(cut)).summary == whole && movie(cut).filling(from: movie(cut + " ")).summary == cut
+          && movie(cut).filling(from: movie(nil)).summary == cut && movie(cut).filling(from: movie("TBA")).summary == cut,
+          "story: never replaced by a shortened, missing or empty-handed one")
+    check(!movie(whole).needsDetails && !movie(cut).needsDetails, "story: a shortened one doesn't send the page to more add-ons")
+}
+
+// Play goes by what a file is named after: never another film, a sequel or another episode while the right one is there.
+do {
+    func fit(_ file: String, _ names: [String], year: Int? = nil, official: Int? = nil, _ season: Int? = nil, _ episode: Int? = nil) -> TitleNames.Fit {
+        TitleNames.fit(file: file, names: names, years: [year, official].compactMap { $0 }, season: season, episode: episode)
+    }
+    let right: [(String, [String], Int)] = [
+        ("The.Invisible.Guest.2016.1080p.BluRay.x264.mkv", ["The Invisible Guest", "Contratiempo"], 2017),
+        ("Contratiempo.2016.2160p.WEB-DL.mkv", ["The Invisible Guest", "Contratiempo"], 2017),
+        ("Spiderman.No.Way.Home.2021.2160p.WEB-DL.mkv", ["Spider-Man: No Way Home"], 2021),
+        ("Leon.1994.REMASTERED.1080p.BluRay.mkv", ["Léon: The Professional"], 1994),
+        ("Marvels.The.Avengers.2012.2160p.UHD.mkv", ["The Avengers"], 2012), ("1917.2019.2160p.BluRay.mkv", ["1917"], 2019),
+        ("Blade.Runner.2049.2017.2160p.mkv", ["Blade Runner 2049"], 2017), ("Wonder.Woman.1984.2020.1080p.mkv", ["Wonder Woman 1984"], 2020),
+        ("Se7en.1995.2160p.UHD.BluRay.mkv", ["Seven", "Se7en"], 1995), ("Rocky.4.1985.1080p.mkv", ["Rocky IV"], 1985),
+        ("Kill.Bill.Vol.2.2004.1080p.mkv", ["Kill Bill: Vol. 2"], 2004), ("[Group] Pulp Fiction (1994) [1080p].mkv", ["Pulp Fiction"], 1994),
+        ("Shutter.Island.1080p.BluRay.mkv", ["Shutter Island"], 2010), ("Movies/Alien (1979)/Alien.1979.Directors.Cut.2003.2160p.mkv", ["Alien"], 1979),
+    ]
+    for (file, names, year) in right { check(fit(file, names, year: year) == .right, "file name: \(file)") }
+    let other: [(String, [String], Int)] = [
+        ("The.Matrix.Reloaded.2003.2160p.mkv", ["The Matrix"], 1999), ("The.Matrix.Revolutions.2003.2160p.mkv", ["The Matrix Reloaded"], 2003),
+        ("The.Lord.of.the.Rings.The.Two.Towers.2002.2160p.mkv", ["The Lord of the Rings: The Fellowship of the Ring"], 2001),
+        ("Kill.Bill.Vol.1.2003.1080p.mkv", ["Kill Bill: Vol. 2"], 2004), ("Dune.1984.1080p.BluRay.mkv", ["Dune"], 2021),
+        ("Harry.Potter.and.the.Deathly.Hallows.Part.1.2010.1080p.mkv", ["Harry Potter and the Deathly Hallows: Part 2"], 2011),
+        ("Deadpool.2.2018.2160p.mkv", ["Deadpool"], 2016), ("Gone.Girl.2014.1080p.mkv", ["The Invisible Guest", "Contratiempo"], 2016),
+        ("Fargo.S01E02.1080p.mkv", ["Fargo"], 1996),
+    ]
+    for (file, names, year) in other { check(fit(file, names, year: year) == .other, "another title's file: \(file)") }
+    check(fit("a8f3e1.mkv", ["Dune"], year: 2021) == .unsure && fit("", ["Dune"], year: 2021) == .unsure && fit("Dune.2021.1080p.mkv", [], year: 2021) == .unsure,
+          "file name: one that says nothing decides nothing")
+    check(fit("Star.Wars.1977.1080p.mkv", ["Star Wars: Episode IV - A New Hope"], year: 1977) != .other, "file name: a short form isn't another film")
+
+    check(fit("Spirited.Away.2001.1080p.BluRay.mkv", ["Spirited Away"], year: 2003, official: 2001) == .right
+          && fit("Mirage.2015.1080p.mkv", ["Mirage"], year: 2019, official: 2018) == .other, "file name: the year it came out at home, or here")
+
+    let heist = ["Money Heist", "La casa de papel"]
+    check(fit("Money.Heist.S02E03.1080p.NF.WEB-DL.mkv", heist, 2, 3) == .right && fit("La.Casa.de.Papel.2x03.720p.mkv", heist, 2, 3) == .right
+          && fit("Money Heist - S02E02-E03 - Title.mkv", heist, 2, 3) == .right, "file name: the right episode")
+    check(fit("Money.Heist.S02E04.1080p.mkv", heist, 2, 3) == .other && fit("Money.Heist.S01E03.1080p.mkv", heist, 2, 3) == .other
+          && fit("Dark.S02E03.1080p.mkv", heist, 2, 3) == .other, "file name: another episode, season or show")
+    check(fit("Money.Heist.S02E01-1080p.mkv", heist, 2, 3) == .other && fit("Money.Heist.S02E01-05.1080p.mkv", heist, 2, 3) == .right, "file name: a range of episodes, not its picture size")
+    check(fit("S02E03.mkv", heist, 2, 3) == .unsure && fit("03 - Episodio.mkv", heist, 2, 3) == .unsure
+          && fit("Money.Heist.S01E03.mkv", heist, 0, 3) == .unsure, "file name: no show's name, or a special's numbers, decide nothing")
+
+    typealias Fit = TitleNames.Fit
+    func kept(_ fits: Fit...) -> [Int] { TitleNames.fitting(Array(fits.enumerated())) { $0.element }.map(\.offset) }
+    check(kept(.other, .right, .unsure) == [1, 2], "Play leaves out another title's file")
+    check(kept(.other, .unsure) == [0, 1] && kept(.other, .other) == [0, 1] && kept() == [], "but not when nothing says it's the right one (it may be a name we don't know)")
+}
+
+// The official English name, when the catalog's is another one altogether.
+do {
+    check(TitleNames.better("Proxies", than: "En nombre de otro") == "Proxies" && TitleNames.better("Silent Night", than: "Wsrod nocnej ciszy") == "Silent Night"
+          && TitleNames.better("The Drop: A Snowfall Saga", than: "Untitled Snowfall Spinoff") == "The Drop: A Snowfall Saga", "name: the one on the poster")
+    check(TitleNames.better("Shutter Island", than: "Shutter Island") == nil && TitleNames.better("WALL·E", than: "WALL-E") == nil
+          && TitleNames.better("Star Wars", than: "Star Wars: Episode IV - A New Hope") == nil && TitleNames.better(" ", than: "Dune") == nil
+          && TitleNames.better(nil, than: "Dune") == nil, "name: kept when it's the same one, longer or shorter")
+}
+
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)
 

@@ -35,12 +35,13 @@ final class TitleDetails {
 
     /// The item with any looked-up details filled in.
     func enriched(_ meta: MetaItem) -> MetaItem {
-        guard let found = details[key(meta)] else { return meta }
-        return meta.filling(from: found)
+        guard let found = details[key(meta)] else { return meta.officiallyNamed }
+        return meta.filling(from: found).officiallyNamed
     }
 
     func summary(for meta: MetaItem) -> String? {
-        meta.summary ?? details[key(meta)]?.summary
+        guard meta.needsSummary, let found = details[key(meta)] else { return meta.summary }
+        return meta.filling(from: found).summary
     }
 
     func isLookingUp(_ meta: MetaItem) -> Bool { inFlight.contains(key(meta)) }
@@ -97,7 +98,7 @@ final class TitleDetails {
         return (action, requested)
     }
 
-    /// Looks the title up if it has no summary yet (or, with `episodes`, a series with no episode list yet).
+    /// Looks the title up if it has no summary yet, or only the start of one (or, with `episodes`, a series with no episode list yet).
     func ensure(_ meta: MetaItem, addons: [AddonDescriptor], episodes: Bool = false, generation expected: UUID? = nil) async {
         guard expected == nil || expected == generation else { return }
         let epoch = generation
@@ -105,7 +106,8 @@ final class TitleDetails {
         // A series needs its episode list once: details already looked up with no episodes are the answer.
         let needsEpisodes = episodes && meta.type == "series" && meta.videos.isEmpty && details[k] == nil
         let recentlyFailed = missing[k].map { Date().timeIntervalSince($0) < retryAfter } ?? false
-        guard summary(for: meta) == nil || needsEpisodes, !inFlight.contains(k), !recentlyFailed,
+        let shortened = meta.summaryCutOff && details[k] == nil
+        guard summary(for: meta) == nil || shortened || needsEpisodes, !inFlight.contains(k), !recentlyFailed,
               !addons.isEmpty else { return }
         guard !Task.isCancelled else { return }
         inFlight.insert(k)

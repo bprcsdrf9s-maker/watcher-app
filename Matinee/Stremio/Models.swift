@@ -586,6 +586,8 @@ struct StreamItem: Decodable, Identifiable, Hashable {
     var originalLanguage: String? = nil
     /// How long the movie or episode runs, when its title page says.
     var minutes: Double? = nil
+    /// Whether its file is named after the title it was looked up for, or after another one.
+    var fit = TitleNames.Fit.unsure
 
     struct Hints: Decodable {
         let filename: String?

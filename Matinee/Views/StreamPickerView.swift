@@ -305,6 +305,11 @@ struct StreamRow: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(4)
             }
+            if stream.fit == .other {
+                Text("This file is named after another title or episode.")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+            }
             if !stream.isPlayableInApp {
                 Text(stream.openURL != nil ? "Opens outside the app" : "Torrent only. Needs a debrid service to play here.")
                     .font(.caption2)

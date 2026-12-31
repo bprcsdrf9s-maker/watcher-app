@@ -30,7 +30,7 @@ struct TVPosterArt: View {
         Color.clear
             .aspectRatio(1 / meta.posterAspect, contentMode: .fit)
             .frame(width: width)
-            .overlay { RemoteImage(url: meta.poster, placeholderText: meta.displayName) }
+            .overlay { RemoteImage(url: meta.poster, placeholderText: meta.shownName) }
             .clipped()
             .watcherFocusRing(focused)
             .overlay(alignment: .topLeading) {
@@ -49,7 +49,7 @@ struct TVPosterArt: View {
                     onFocus?(meta)
                 }
             }
-            .accessibilityLabel(fresh.map { "\(meta.displayName), \($0)" } ?? meta.displayName)
+            .accessibilityLabel(fresh.map { "\(meta.shownName), \($0)" } ?? meta.shownName)
     }
 }
 
@@ -296,10 +296,11 @@ struct TVPosterName: View {
     var width: CGFloat? = nil
 
     var body: some View {
-        Text(meta.displayName)
+        Text(meta.shownName)
             .font(.callout.weight(.semibold))
             .lineLimit(2, reservesSpace: true)
             .frame(maxWidth: width ?? .infinity, alignment: .leading)
             .accessibilityHidden(true)
+            .task(id: meta.id) { await OfficialNames.shared.load(meta) }
     }
 }

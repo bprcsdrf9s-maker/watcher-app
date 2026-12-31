@@ -667,20 +667,27 @@ struct WatcherTitle: View {
 
     var body: some View {
         Group {
-            if let logo = meta.logo {
+            switch TitleArt.shared.choice(for: meta) {
+            case .art(let logo):
                 // Through the image cache: a logo seen before is there at once, without the name flashing first.
                 CachedImage(url: logo, maxPixel: 1280) { $0.resizable().scaledToFit() } placeholder: { name }
                     .frame(height: logoHeight, alignment: centered ? .bottom : .bottomLeading)
-            } else { name }
+            case .checking:
+                // In the logo's place, so nothing moves when it takes over.
+                name.frame(height: logoHeight, alignment: centered ? .bottom : .bottomLeading)
+            case .name:
+                name
+            }
         }
+        .task(id: "\(meta.logo?.absoluteString ?? "")|\(meta.shownName)") { await TitleArt.shared.check(meta) }
         .shadow(color: .black.opacity(0.5), radius: 8, y: 3)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(meta.name)
+        .accessibilityLabel(meta.shownName)
         .accessibilityAddTraits(.isHeader)
     }
 
     private var name: some View {
-        Text(meta.name).font(.watcher(size: size, .heavy)).tracking(-size * 0.015)
+        Text(meta.shownName).font(.watcher(size: size, .heavy)).tracking(-size * 0.015)
             .multilineTextAlignment(centered ? .center : .leading)
             .foregroundStyle(.white)
             .lineLimit(2).minimumScaleFactor(0.62)

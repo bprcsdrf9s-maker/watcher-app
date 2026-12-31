@@ -20,7 +20,8 @@ struct ResumeCard: View {
                 }
                 .clipShape(shape)
                 .overlay { if highlighted { shape.strokeBorder(.white, lineWidth: 2) } }
-            Text(entry.name).font(.subheadline.bold()).lineLimit(1)
+            Text(entry.asMeta.shownName).font(.subheadline.bold()).lineLimit(1)
+                .task(id: entry.id) { await OfficialNames.shared.load(entry.asMeta) }
             Text([entry.episodeLabel, entry.watcherTimeLabel].compactMap { $0 }.joined(separator: " · "))
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }

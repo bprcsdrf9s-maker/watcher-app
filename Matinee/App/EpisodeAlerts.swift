@@ -90,7 +90,7 @@ enum EpisodeAlerts {
             for _ in 0..<min(4, queue.count) {
                 let id = queue.removeFirst()
                 started += 1
-                group.addTask { (id, await AddonClient.meta(addons: addons, type: "series", id: id)) }
+                group.addTask { (id, await AddonClient.meta(addons: addons, type: "series", id: id, facts: false)) }
             }
             while let (id, meta) = await group.next() {
                 guard !Task.isCancelled, enabled, profile == currentProfile else {
@@ -100,7 +100,7 @@ enum EpisodeAlerts {
                 if !queue.isEmpty {
                     started += 1
                     let nextId = queue.removeFirst()
-                    group.addTask { (nextId, await AddonClient.meta(addons: addons, type: "series", id: nextId)) }
+                    group.addTask { (nextId, await AddonClient.meta(addons: addons, type: "series", id: nextId, facts: false)) }
                 }
                 guard let meta, let newest = meta.newestReleasedEpisode(now: now) else { continue }
                 let before = seen[id]

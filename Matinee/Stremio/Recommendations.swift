@@ -14,6 +14,8 @@ enum TMDB {
         let mediaType: String?
         let title: String?
         let name: String?
+        var originalTitle: String? = nil
+        var originalName: String? = nil
         let overview: String?
         let posterPath: String?
         let backdropPath: String?
@@ -25,6 +27,8 @@ enum TMDB {
         enum CodingKeys: String, CodingKey {
             case id, title, name, overview, popularity
             case mediaType = "media_type"
+            case originalTitle = "original_title"
+            case originalName = "original_name"
             case posterPath = "poster_path"
             case backdropPath = "backdrop_path"
             case releaseDate = "release_date"
@@ -47,14 +51,15 @@ enum TMDB {
     enum Failure: Error { case http(Int) }
 
     /// `fresh`: not from this device's own cache of web answers.
-    private static func get<T: Decodable>(_ path: String, _ query: [String: String] = [:], fresh: Bool = false) async throws -> T {
+    private static func get<T: Decodable>(_ path: String, _ query: [String: String] = [:], fresh: Bool = false,
+                                          timeout: TimeInterval = 15) async throws -> T {
         // An id with a character a URL can't hold fails this lookup instead of the app.
         guard var parts = URLComponents(string: proxyBase + path) else { throw URLError(.badURL) }
         let items = query.map { URLQueryItem(name: $0.key, value: $0.value) }
         parts.queryItems = items.isEmpty ? nil : items
         guard let url = parts.url else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
-        request.timeoutInterval = 15
+        request.timeoutInterval = timeout
         if fresh { request.cachePolicy = .reloadIgnoringLocalCacheData }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -156,6 +161,19 @@ enum TMDB {
         }
         tmdbForImdb.set(imdb, "\(kind):\(item.id)")
         return (kind, item.id)
+    }
+
+    /// What TMDB calls an IMDb title in English, its original name, the year it first came out, and its story in English.
+    struct Facts { let name: String; let original: String?; let year: String; let story: String? }
+
+    /// Nil when TMDB doesn't have the title. A page waits for this, so not for long.
+    static func facts(imdb: String, type: String) async throws -> Facts? {
+        let found: FindResult = try await get("/find/\(imdb)", ["external_source": "imdb_id", "language": "en-US"], timeout: 4)
+        guard let item = (type == "series" ? found.tvResults : found.movieResults).first,
+              let name = item.title ?? item.name else { return nil }
+        let story = item.overview?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Facts(name: name, original: item.originalTitle ?? item.originalName,
+                     year: String((item.releaseDate ?? item.firstAirDate ?? "").prefix(4)), story: story?.isEmpty == false ? story : nil)
     }
 
     static func imdbId(kind: String, id: Int) async -> String? {

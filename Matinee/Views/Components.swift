@@ -61,7 +61,7 @@ struct PosterCard: View {
         Color.clear
             .aspectRatio(1 / meta.posterAspect, contentMode: .fit)
             .frame(width: width)
-            .overlay { RemoteImage(url: meta.poster, placeholderText: meta.displayName) }
+            .overlay { RemoteImage(url: meta.poster, placeholderText: meta.shownName) }
             .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
             .overlay(alignment: .topLeading) {
                 if watched { WatchedBadge().padding(6) }
@@ -77,7 +77,7 @@ struct PosterCard: View {
             }
             .contentShape(Rectangle())
             .accessibilityElement()
-            .accessibilityLabel(fresh.map { "\(meta.displayName), \($0)" } ?? meta.displayName)
+            .accessibilityLabel(fresh.map { "\(meta.shownName), \($0)" } ?? meta.shownName)
     }
 }
 
@@ -88,7 +88,7 @@ struct PosterName: View {
     var width: CGFloat? = nil
 
     var body: some View {
-        Text(meta.displayName)
+        Text(meta.shownName)
             .font(.footnote.weight(.semibold))
             .foregroundStyle(.primary)
             .lineLimit(2, reservesSpace: true)
@@ -96,6 +96,7 @@ struct PosterName: View {
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: width ?? .infinity, alignment: .topLeading)
             .accessibilityHidden(true)   // PosterCard already reads the name out
+            .task(id: meta.id) { await OfficialNames.shared.load(meta) }
     }
 }
 

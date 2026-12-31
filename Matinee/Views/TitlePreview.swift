@@ -15,7 +15,7 @@ struct TitlePreview: View {
                 .overlay { RemoteImage(url: m.backdrop ?? m.poster, fallback: m.poster) }
                 .clipped()
                 .overlay(alignment: .bottomLeading) {
-                    if let logo = m.logo {
+                    if case .art(let logo) = TitleArt.shared.choice(for: m) {
                         RemoteImage(url: logo, contentMode: .fit)
                             .frame(maxWidth: 200, maxHeight: 60, alignment: .leading)
                             .shadow(color: .black.opacity(0.6), radius: 6)
@@ -49,6 +49,7 @@ struct TitlePreview: View {
         .frame(width: 320, alignment: .leading)
         .background(Theme.background)
         .task { await details.ensure(meta, addons: addons) }
+        .task(id: "\(m.logo?.absoluteString ?? "")|\(m.shownName)") { await TitleArt.shared.check(m) }
     }
 }
 

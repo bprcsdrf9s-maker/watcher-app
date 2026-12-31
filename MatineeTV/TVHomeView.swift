@@ -372,7 +372,8 @@ struct TVContinueCard: View {
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(meta.name).font(.caption.weight(.semibold)).lineLimit(1)
+                Text(meta.shownName).font(.caption.weight(.semibold)).lineLimit(1)
+                    .task(id: meta.id) { await OfficialNames.shared.load(meta) }
                 Text([entry.episodeLabel, entry.watcherTimeLabel].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -399,7 +400,7 @@ struct TVContinueCard: View {
                     }
                 }
                 .watcherFocusRing(focused)
-                .accessibilityLabel(entry.name)
+                .accessibilityLabel(entry.asMeta.shownName)
                 .onChange(of: focused) { _, isFocused in
                     if isFocused { onFocus(entry.asMeta) }
                 }

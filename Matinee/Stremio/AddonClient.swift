@@ -79,8 +79,21 @@ enum AddonClient {
 
     /// Asks each addon that serves meta for this id, in addon order. The first answer wins, and later
     /// addons (then Cinemeta, for IMDb ids) only fill in what it left out: the summary, episode
-    /// summaries, artwork, rating and cast.
-    static func meta(addons: [AddonDescriptor], type: String, id: String) async -> MetaItem? {
+    /// summaries, artwork, rating and cast. TMDB (`facts`) has the official name, kept in `OfficialNames`, and the
+    /// story when it's missing or was shortened.
+    static func meta(addons: [AddonDescriptor], type: String, id: String, facts: Bool = true) async -> MetaItem? {
+        guard facts, let imdb = OfficialNames.key(type: type, id: id) else { return await details(addons: addons, type: type, id: id) }
+        async let asked = try? TMDB.facts(imdb: imdb, type: type)
+        guard let found = await details(addons: addons, type: type, id: id) else { return nil }
+        guard let facts = await asked else { return found }
+        await OfficialNames.shared.remember(facts, for: imdb)
+        guard found.needsSummary, let story = facts.story else { return found }
+        var other = found
+        other.description = story
+        return found.filling(from: other)
+    }
+
+    private static func details(addons: [AddonDescriptor], type: String, id: String) async -> MetaItem? {
         var result: MetaItem?
         var askedCinemeta = false
         var extraLookups = 0
